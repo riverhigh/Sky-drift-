@@ -1,0 +1,6 @@
+{
+  "name": "Skyline Drift",
+  "description": "First-person 3D futuristic flying-car free-roam game with rooftop courier runs, aerial checkpoint dashes, living sky-traffic, and dynamic dusk, sunset, and daylight lighting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,226 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { MinimapData } from '../game/types';
+
+interface MinimapProps {
+  getData: () => MinimapData | null;
+  altitudeZone: string;
+}
+
+/**
+ * Lightweight HTML5 2D Canvas tactical radar minimap.
+ * Rotates with player heading, shows building footprints, Safe House diamond,
+ * active mission target, energy shards, Aero-Taxis, and a vertical altitude bar.
+ * Tap/click toggles radar zoom range (480m / 880m).
+ */
+export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [zoomedOut, setZoomedOut] = useState(false);
+
+  useEffect(() => {
+    let raf = 0;
+    const render = () => {
+      const canvas = canvasRef.current;
+      const data = getData();
+      if (canvas && data) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const w = canvas.width;
+          const h = canvas.height;
+          const r = Math.min(w - 16, h) * 0.46;
+          const cx = (w - 14) * 0.5;
+          const cy = h * 0.5;
+          const range = zoomedOut ? 880 : 480;
+          const scale = r / range;
+
+          ctx.clearRect(0, 0, w, h);
+
+          // Clipped circular radar dish
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(7, 13, 24, 0.84)';
+          ctx.fill();
+          ctx.clip();
+
+          // Subtle concentric range rings
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+          ctx.lineWidth = 1;
+          for (const f of [0.38, 0.72]) {
+            ctx.beginPath();
+            ctx.arc(cx, cy, r * f, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+
+          // Rotate world relative to player heading (heading up!)
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(data.headingRad);
+
+          // Subtle avenue road grid lines aligned with world road coordinates
+          if (data.roadCoords && data.roadCoords.length > 0) {
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+            ctx.lineWidth = Math.max(1, 18 * scale);
+            const span = range + 140;
+            for (let i = 0; i < data.roadCoords.length; i++) {
+              const rc = data.roadCoords[i];
+              const lx = (rc - data.playerX) * scale;
+              if (Math.abs(lx) <= span * scale) {
+                ctx.beginPath();
+                ctx.moveTo(lx, -span * scale);
+                ctx.lineTo(lx, span * scale);
+                ctx.stroke();
+              }
+              const lz = (rc - data.playerZ) * scale;
+              if (Math.abs(lz) <= span * scale) {
+                ctx.beginPath();
+                ctx.moveTo(-span * scale, lz);
+                ctx.lineTo(span * scale, lz);
+                ctx.stroke();
+              }
+            }
+          }
+
+          // Building footprints (regular towers)
+          ctx.fillStyle = 'rgba(100, 116, 139, 0.42)';
+          for (let i = 0; i < data.buildings.length; i++) {
+            const b = data.buildings[i];
+            if (b.isBridge) continue;
+            const dx = (b.x - data.playerX) * scale;
+            const dz = (b.z - data.playerZ) * scale;
+            if (dx * dx + dz * dz > (r + 36) * (r + 36)) continue;
+            const bw = b.w * scale;
+            const bd = b.d * scale;
+            ctx.fillRect(dx - bw * 0.5, dz - bd * 0.5, bw, bd);
+          }
+
+          // Validated elevated sky-bridges & ramps
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.34)';
+          for (let i = 0; i < data.buildings.length; i++) {
+            const b = data.buildings[i];
+            if (!b.isBridge) continue;
+            const dx = (b.x - data.playerX) * scale;
+            const dz = (b.z - data.playerZ) * scale;
+            if (dx * dx + dz * dz > (r + 48) * (r + 48)) continue;
+            const bw = b.w * scale;
+            const bd = b.d * scale;
+            ctx.fillRect(dx - bw * 0.5, dz - bd * 0.5, bw, bd);
+          }
+
+          // Blips (shards, taxis, Safe House, active target)
+          for (let i = 0; i < data.blips.length; i++) {
+            const blip = data.blips[i];
+            let dx = (blip.x - data.playerX) * scale;
+            let dz = (blip.z - data.playerZ) * scale;
+            const d = Math.hypot(dx, dz);
+
+            // Clamp important markers cleanly to radar rim
+            if (d > r - 5) {
+              if (blip.kind === 'target' || blip.kind === 'safehouse') {
+                dx = (dx / d) * (r - 5);
+                dz = (dz / d) * (r - 5);
+              } else {
+                continue;
+              }
+            }
+
+            if (blip.kind === 'safehouse') {
+              ctx.save();
+              ctx.translate(dx, dz);
+              ctx.beginPath();
+              ctx.arc(0, 0, 8, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(34, 211, 238, 0.25)';
+              ctx.fill();
+              ctx.rotate(Math.PI * 0.25);
+              ctx.fillStyle = '#22d3ee';
+              ctx.fillRect(-4.5, -4.5, 9, 9);
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 1;
+              ctx.strokeRect(-4.5, -4.5, 9, 9);
+              ctx.restore();
+            } else if (blip.kind === 'target') {
+              ctx.beginPath();
+              ctx.arc(dx, dz, 4.2, 0, Math.PI * 2);
+              ctx.fillStyle = blip.color;
+              ctx.fill();
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 1;
+              ctx.stroke();
+            } else if (blip.kind === 'shard') {
+              ctx.beginPath();
+              ctx.arc(dx, dz, 2.3, 0, Math.PI * 2);
+              ctx.fillStyle = blip.color;
+              ctx.fill();
+            } else if (blip.kind === 'taxi') {
+              ctx.fillStyle = blip.color;
+              ctx.fillRect(dx - 1.5, dz - 1.5, 3, 3);
+            }
+          }
+
+          ctx.restore();
+          ctx.restore();
+
+          // Outer radar ring stroke
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(226, 232, 240, 0.32)';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+
+          // Center-locked player directional arrow
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.fillStyle = '#f8fafc';
+          ctx.beginPath();
+          ctx.moveTo(0, -6);
+          ctx.lineTo(4.5, 4.5);
+          ctx.lineTo(0, 2);
+          ctx.lineTo(-4.5, 4.5);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+
+          // Side Vertical Altitude Bar (0m Ground -> Clouds 250m -> Upper Sky 480m)
+          const barX = w - 10;
+          const barTop = 10;
+          const barH = h - 20;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+          ctx.fillRect(barX, barTop, 5, barH);
+
+          // Cloud layer band marker (~225-275m)
+          const cTop = barTop + barH * (1 - 275 / data.maxAltitude);
+          const cBot = barTop + barH * (1 - 225 / data.maxAltitude);
+          ctx.fillStyle = 'rgba(226, 232, 240, 0.32)';
+          ctx.fillRect(barX, cTop, 5, Math.max(3, cBot - cTop));
+
+          const altRatio = Math.max(0, Math.min(1, data.playerY / data.maxAltitude));
+          const fillH = Math.max(2, altRatio * barH);
+          ctx.fillStyle = data.playerY > 258 ? '#fde047' : data.playerY < 20 ? '#34d399' : '#38bdf8';
+          ctx.fillRect(barX, barTop + barH - fillH, 5, fillH);
+        }
+      }
+      raf = requestAnimationFrame(render);
+    };
+    raf = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(raf);
+  }, [getData, zoomedOut]);
+
+  return (
+    <button
+      type="button"
+      onClick={() => setZoomedOut((z) => !z)}
+      className="flex flex-col items-center pointer-events-auto cursor-pointer group"
+      title="Tap to toggle radar range"
+      aria-label="Toggle radar zoom"
+    >
+      <canvas
+        ref={canvasRef}
+        width={116}
+        height={102}
+        className="w-[92px] h-[82px] sm:w-[116px] sm:h-[102px] block"
+      />
+      <span className="text-[10px] font-display text-white/75 tracking-wide -mt-0.5 whitespace-nowrap">
+        {altitudeZone} · {zoomedOut ? '880m' : '480m'}
+      </span>
+    </button>
+  );
+};

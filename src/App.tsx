@@ -1,0 +1,1125 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Car,
+  Crosshair,
+  Eye,
+  Flag,
+  Home,
+  Menu,
+  Moon,
+  Navigation,
+  Package,
+  RotateCcw,
+  Shield,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
+  Wind,
+  X,
+  Zap,
+} from 'lucide-react';
+import { SkylineEngine, TAXI_DESTINATIONS } from './game/engine';
+import type { HudSnapshot, MinimapData, SeatPosition } from './game/types';
+import { CompassBar } from './components/CompassBar';
+import { Minimap } from './components/Minimap';
+import { Thumbstick } from './components/Thumbstick';
+import { TerminalModal } from './components/TerminalModal';
+import { WardrobeModal } from './components/WardrobeModal';
+
+const INITIAL_HUD: HudSnapshot = {
+  mode: 'title',
+  speedKmh: 0,
+  altitudeM: 48,
+  altitudeZone: 'Mid City',
+  headingDeg: 0,
+  boostCharge: 1,
+  boosting: false,
+  credits: 0,
+  streak: 0,
+  missionsCompleted: 0,
+  shardsCollected: 0,
+  shardsTotal: 12,
+  timeOfDay: 'dusk',
+  dayTime: 0.78,
+  clockLabel: '18:40',
+  phaseLabel: 'Sunset',
+  weather: 'clear',
+  accent: 'cyan',
+  activeVehicle: 'spectre',
+  ownedVehicles: ['spectre'],
+  equippedSuit: 'standard',
+  ownedSuits: ['standard'],
+  equippedWeapon: 'pistol',
+  ownedWeapons: ['pistol'],
+  ownedTechModules: [],
+  muted: false,
+  speedUpgradeLevel: 0,
+  boostUpgradeLevel: 0,
+  switches: {
+    lights: true,
+    hoverLock: true,
+    stealth: false,
+    scanner: false,
+    boostArmed: true,
+    autopilot: false,
+    windowsDown: false,
+    weaponsArmed: true,
+  },
+  seat: 'driver',
+  cameraMode: 'cockpit',
+  throttleSetting: 0,
+  autopilotLabel: '',
+  taxiDuty: false,
+  canLandPad: null,
+  approachingSafeHouse: false,
+  autoLanded: false,
+  safeHouseDist: 0,
+  nearTerminal: false,
+  nearWardrobe: false,
+  nearBed: false,
+  nearParkedVehicle: false,
+  landedOnSafeHouse: true,
+  sleepFade: 0,
+  wakingUp: false,
+  taxiSummoned: false,
+  taxiArrived: false,
+  nearSummonedTaxi: false,
+  taxiRideProgress: 0,
+  taxiDestinationLabel: '',
+  weaponEquipped: true,
+  ammo: 24,
+  maxAmmo: 24,
+  targetLocked: false,
+  targetLockDist: 0,
+  targetsDestroyed: 0,
+  isSprinting: false,
+  mission: {
+    active: false,
+    kind: null,
+    phase: 'idle',
+    label: 'Free Roam',
+    timeRemaining: 0,
+    timeLimit: 0,
+    stepCurrent: 0,
+    stepTotal: 0,
+    targetDistance: 0,
+    targetBearingDeg: 0,
+    targetColor: 'cyan',
+  },
+  banner: null,
+  webglError: null,
+};
+
+function formatTime(sec: number): string {
+  const s = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+function formatWeather(w: HudSnapshot['weather']): string {
+  return w === 'rain' ? 'Rain' : w === 'haze' ? 'Haze' : 'Clear';
+}
+
+const SEAT_OPTIONS: { id: SeatPosition; label: string }[] = [
+  { id: 'driver', label: 'Driver' },
+  { id: 'passenger', label: 'Pass' },
+  { id: 'rear', label: 'Rear' },
+];
+
+type SheetKind = 'none' | 'missions' | 'safe' | 'menu';
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<SkylineEngine | null>(null);
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [activeSheet, setActiveSheet] = useState<SheetKind>('none');
+  const [showControls, setShowControls] = useState(true);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [wardrobeOpen, setWardrobeOpen] = useState(false);
+  const [taxiMenuOpen, setTaxiMenuOpen] = useState(false);
+  const [isTouch, setIsTouch] = useState(false);
+
+  useEffect(() => {
+    const coarse = window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+    setIsTouch(coarse);
+
+    if (!mountRef.current) return;
+    const engine = new SkylineEngine(mountRef.current, (snapshot) => {
+      setHud(snapshot);
+    });
+    engineRef.current = engine;
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        setTerminalOpen(false);
+        setWardrobeOpen(false);
+        setTaxiMenuOpen(false);
+        setActiveSheet('none');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  // Contextual [E] shortcut for Terminal & Tech Wardrobe when standing nearby
+  useEffect(() => {
+    const onInteractKey = (e: KeyboardEvent) => {
+      if (e.code !== 'KeyE' || hud.mode !== 'onfoot' || hud.wakingUp) return;
+      if (hud.nearWardrobe) {
+        setWardrobeOpen(true);
+        setActiveSheet('none');
+      } else if (hud.nearTerminal) {
+        setTerminalOpen(true);
+        setActiveSheet('none');
+      }
+    };
+    window.addEventListener('keydown', onInteractKey);
+    return () => window.removeEventListener('keydown', onInteractKey);
+  }, [hud.mode, hud.nearTerminal, hud.nearWardrobe, hud.wakingUp]);
+
+  const getMinimapData = useCallback((): MinimapData | null => {
+    return engineRef.current ? engineRef.current.getMinimapData() : null;
+  }, []);
+
+  const handleThumbChange = useCallback((throttle: number, steer: number) => {
+    engineRef.current?.setTouchInput({ throttle, steer });
+  }, []);
+
+  const toggleSheet = (next: SheetKind) => {
+    setActiveSheet((cur) => (cur === next ? 'none' : next));
+  };
+
+  const activeVehicleLabel =
+    hud.activeVehicle === 'viperx'
+      ? 'Viper-X'
+      : hud.activeVehicle === 'phantomgt'
+        ? 'Phantom-GT'
+        : 'Spectre V1';
+
+  const anyModalOpen = terminalOpen || wardrobeOpen || taxiMenuOpen;
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-slate-950 text-slate-100">
+      {/* Dedicated WebGL Mount Container */}
+      <div
+        ref={mountRef}
+        className="fixed inset-0 w-full h-full cursor-grab active:cursor-grabbing touch-none"
+      />
+
+      {/* Sleep / Rest Transition Fade */}
+      {hud.sleepFade > 0.01 && (
+        <div
+          className="fixed inset-0 z-50 bg-black pointer-events-none flex items-center justify-center"
+          style={{ opacity: Math.min(1, hud.sleepFade) }}
+        >
+          <div className="font-display text-sm tracking-[0.22em] text-amber-200/85 uppercase">
+            Resting · +6 Hours
+          </div>
+        </div>
+      )}
+
+      {/* Graceful WebGL fallback */}
+      {hud.webglError && (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950 p-6 text-center">
+          <h1 className="font-display text-3xl font-bold text-white mb-2">Skyline Drift</h1>
+          <p className="text-sm text-slate-300 max-w-md">{hud.webglError}</p>
+        </div>
+      )}
+
+      {/* Subtle top-edge gradient scrim for legible HUD text */}
+      <div
+        className="fixed inset-x-0 top-0 h-28 pointer-events-none z-10"
+        style={{
+          background:
+            'linear-gradient(to bottom, rgba(2, 6, 23, 0.62) 0%, rgba(2, 6, 23, 0.2) 65%, rgba(2, 6, 23, 0) 100%)',
+        }}
+      />
+
+      {/* TITLE OVERLAY */}
+      {hud.mode === 'title' && !hud.webglError && (
+        <div className="fixed inset-0 z-20 flex flex-col justify-between p-6 md:p-10 pointer-events-none">
+          <div className="flex items-start justify-between gap-4">
+            <div className="pointer-events-auto">
+              <h1 className="font-display text-4xl md:text-6xl font-bold tracking-tight text-white drop-shadow-md">
+                Skyline Drift
+              </h1>
+              <p className="mt-1.5 text-sm md:text-base text-slate-100/90 max-w-md drop-shadow">
+                3D cockpit hovercars, a walk-in sky-penthouse safe house, living weather, and skies above the clouds.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => engineRef.current?.toggleMute()}
+              className="pointer-events-auto w-10 h-10 flex items-center justify-center rounded-lg bg-slate-950/75 border border-white/15 text-slate-100 hover:bg-slate-900 cursor-pointer shrink-0"
+              aria-label={hud.muted ? 'Unmute audio' : 'Mute audio'}
+            >
+              {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-start sm:items-end justify-between gap-4 pb-2">
+            <button
+              type="button"
+              onClick={() => engineRef.current?.launchFlight()}
+              className="pointer-events-auto font-display px-8 py-3.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-base tracking-wide transition-colors cursor-pointer w-fit whitespace-nowrap"
+            >
+              Enter Safe House
+            </button>
+
+            <div className="text-xs text-slate-100/85 flex flex-wrap items-center gap-x-2 gap-y-1 drop-shadow">
+              <span>WASD / Stick move</span>
+              <span aria-hidden="true" className="text-white/40">·</span>
+              <span>Drag 3D throttle lever</span>
+              <span aria-hidden="true" className="text-white/40">·</span>
+              <span>Drag 360° look</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ACTIVE HUD (Playing / On-Foot / Taxi Ride) */}
+      {hud.mode !== 'title' && !hud.webglError && (
+        <>
+          {/* Center Holographic Targeting Crosshair Reticle */}
+          {((hud.mode === 'playing' && hud.switches.weaponsArmed) ||
+            (hud.mode === 'onfoot' && hud.weaponEquipped && !hud.wakingUp)) &&
+            !anyModalOpen && (
+              <div className="fixed inset-0 z-10 pointer-events-none flex items-center justify-center">
+                <div className="relative flex flex-col items-center">
+                  <div
+                    className={`relative flex items-center justify-center transition-all duration-100 ${
+                      hud.targetLocked
+                        ? 'w-11 h-11 rounded-sm border-2 border-rose-400 scale-110'
+                        : 'w-9 h-9 rounded-full border border-cyan-300/75'
+                    }`}
+                  >
+                    <span
+                      className={`absolute w-1.5 h-1.5 rounded-full ${
+                        hud.targetLocked ? 'bg-rose-400' : 'bg-cyan-300'
+                      }`}
+                    />
+                    <span
+                      className={`absolute -top-1.5 w-px h-2 ${
+                        hud.targetLocked ? 'bg-amber-300' : 'bg-cyan-300/80'
+                      }`}
+                    />
+                    <span
+                      className={`absolute -bottom-1.5 w-px h-2 ${
+                        hud.targetLocked ? 'bg-amber-300' : 'bg-cyan-300/80'
+                      }`}
+                    />
+                    <span
+                      className={`absolute -left-1.5 h-px w-2 ${
+                        hud.targetLocked ? 'bg-amber-300' : 'bg-cyan-300/80'
+                      }`}
+                    />
+                    <span
+                      className={`absolute -right-1.5 h-px w-2 ${
+                        hud.targetLocked ? 'bg-amber-300' : 'bg-cyan-300/80'
+                      }`}
+                    />
+                  </div>
+                  {hud.targetLocked && (
+                    <div className="absolute top-12 px-1.5 py-0.5 rounded bg-slate-950/85 border border-rose-400/60 font-display text-[10px] font-bold tracking-wider text-rose-300 tabular-nums whitespace-nowrap">
+                      LOCK · {hud.targetLockDist}m
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+          {/* Top Bar: Left Quiet Unboxed Stats · Center Compass · Right Live Minimap */}
+          <div className="fixed inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-3 sm:px-5 pt-3 pointer-events-none">
+            <div className="min-w-0 max-w-[56vw] sm:max-w-[32vw] space-y-0.5 drop-shadow">
+              {/* Quiet unboxed time/phase/weather status */}
+              <div className="text-[11px] font-display tabular-nums text-sky-100/90 tracking-wide whitespace-nowrap">
+                <span>{hud.clockLabel}</span>
+                <span aria-hidden="true" className="mx-1.5 text-white/35">·</span>
+                <span>{hud.phaseLabel}</span>
+                <span aria-hidden="true" className="mx-1.5 text-white/35">·</span>
+                <span className={hud.weather === 'rain' ? 'text-cyan-300' : 'text-slate-200/85'}>
+                  {formatWeather(hud.weather)}
+                </span>
+              </div>
+
+              {/* Credits / Streak / Shards */}
+              <div className="text-[11px] font-display tabular-nums text-white whitespace-nowrap">
+                <span className="font-semibold text-amber-300">{hud.credits.toLocaleString()} CR</span>
+                <span aria-hidden="true" className="mx-1.5 text-white/35">·</span>
+                <span>{hud.streak}x</span>
+                <span aria-hidden="true" className="mx-1.5 text-white/35">·</span>
+                <span className="text-emerald-300">{hud.shardsCollected}/{hud.shardsTotal}</span>
+              </div>
+
+              {/* Active Mode / Vehicle Line */}
+              <div className="text-xs font-medium text-white/95 truncate">
+                {hud.mode === 'onfoot'
+                  ? hud.landedOnSafeHouse
+                    ? 'On Foot · AEGIS SAFE-01'
+                    : 'On Foot · City Rooftop'
+                  : hud.mode === 'taxiRide'
+                    ? `Aero-Taxi → ${hud.taxiDestinationLabel}`
+                    : `${activeVehicleLabel} · ${hud.mission.label}`}
+              </div>
+
+              {hud.mode === 'playing' && hud.switches.autopilot && (
+                <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-400/90 text-slate-950 text-[10px] font-display font-bold tracking-wide whitespace-nowrap mt-0.5">
+                  <Navigation className="w-2.5 h-2.5" />
+                  <span>AUTOPILOT · {hud.autopilotLabel || 'Active'}</span>
+                </div>
+              )}
+
+              {hud.mode === 'playing' && hud.mission.active && (
+                <div className="flex items-center gap-2 font-display tabular-nums text-xs">
+                  <span className={hud.mission.timeRemaining < 10 ? 'text-rose-400 font-semibold' : 'text-amber-300 font-semibold'}>
+                    {formatTime(hud.mission.timeRemaining)}
+                  </span>
+                  <span aria-hidden="true" className="text-white/35">·</span>
+                  <span className="text-white/85">
+                    {hud.mission.kind === 'checkpoint'
+                      ? `Ring ${hud.mission.stepCurrent + 1}/${hud.mission.stepTotal}`
+                      : hud.mission.phase === 'pickup'
+                        ? hud.mission.kind === 'taxi'
+                          ? 'Pickup Fare'
+                          : 'Pickup'
+                        : 'Drop-off'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Center Compass (desktop & landscape screens) */}
+            {hud.mode === 'playing' && (
+              <div className="hidden md:flex justify-center">
+                <CompassBar
+                  headingDeg={hud.headingDeg}
+                  targetBearingDeg={hud.mission.targetBearingDeg}
+                  targetColor={hud.mission.targetColor === 'emerald' ? 'cyan' : hud.mission.targetColor}
+                  targetDistance={hud.mission.targetDistance}
+                />
+              </div>
+            )}
+
+            {/* Right: Live Tactical 2D Canvas Radar Minimap */}
+            <div className="flex items-start gap-2 shrink-0">
+              <Minimap getData={getMinimapData} altitudeZone={hud.altitudeZone} />
+            </div>
+          </div>
+
+          {/* Transient Toast Banner */}
+          {hud.banner && (
+            <div className="fixed top-24 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-2 rounded-lg bg-slate-950/90 border border-white/20 text-center min-w-[200px] max-w-[82vw]">
+              <div
+                className={`font-display text-xs sm:text-sm font-bold tracking-wide ${
+                  hud.banner.kind === 'fail'
+                    ? 'text-rose-400'
+                    : hud.banner.kind === 'shard'
+                      ? 'text-sky-300'
+                      : hud.banner.kind === 'info'
+                        ? 'text-emerald-300'
+                        : 'text-amber-300'
+                }`}
+              >
+                {hud.banner.title}
+                {hud.banner.reward ? ` · +${hud.banner.reward} CR` : ''}
+              </div>
+              <div className="text-[11px] text-slate-300 mt-0.5">{hud.banner.detail}</div>
+            </div>
+          )}
+
+          {/* Contextual Action Prompts (Land/Exit, Board, Terminal, Wardrobe, Rest Bed, Taxi) */}
+          {!anyModalOpen && !hud.wakingUp && (
+            <div className="fixed left-1/2 -translate-x-1/2 bottom-[72px] z-30 flex flex-col items-center gap-2 max-w-[92vw]">
+              {hud.mode === 'playing' && hud.approachingSafeHouse && !hud.autoLanded && (
+                <div className="font-display px-3 py-1 rounded-md bg-slate-950/88 border border-sky-400/50 text-[11px] font-bold tracking-wider text-sky-300 whitespace-nowrap">
+                  SAFE-01 — SLOW DOWN TO LAND ({hud.safeHouseDist}m)
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {hud.mode === 'playing' && hud.canLandPad && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.exitToOnFoot()}
+                    className="font-display px-4 py-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                  >
+                    {hud.autoLanded ? 'EXIT VEHICLE [E]' : `LAND & EXIT · ${hud.canLandPad}`}
+                  </button>
+                )}
+
+                {hud.mode === 'onfoot' && hud.nearParkedVehicle && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.boardVehicle()}
+                    className="font-display px-4 py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                  >
+                    BOARD VEHICLE [E]
+                  </button>
+                )}
+
+                {hud.mode === 'onfoot' && hud.nearWardrobe && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWardrobeOpen(true);
+                      setActiveSheet('none');
+                    }}
+                    className="font-display px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                  >
+                    OPEN WARDROBE [E/TAP]
+                  </button>
+                )}
+
+                {hud.mode === 'onfoot' && hud.nearBed && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.restOnBed()}
+                    className="font-display px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                  >
+                    REST / SLEEP [E/TAP]
+                  </button>
+                )}
+
+                {hud.mode === 'onfoot' && hud.nearTerminal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTerminalOpen(true);
+                      setActiveSheet('none');
+                    }}
+                    className="font-display px-4 py-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                  >
+                    OPEN TERMINAL [E/TAP]
+                  </button>
+                )}
+
+                {hud.mode === 'onfoot' && hud.nearSummonedTaxi && (
+                  <button
+                    type="button"
+                    onClick={() => setTaxiMenuOpen(true)}
+                    className="font-display px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                  >
+                    RIDE AERO-TAXI
+                  </button>
+                )}
+
+                {hud.mode === 'taxiRide' && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.skipTaxiRide()}
+                    className="font-display px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                  >
+                    Skip / Arrive ({Math.round(hud.taxiRideProgress * 100)}%)
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Taxi Destination Selector Popover */}
+          {taxiMenuOpen && (
+            <div className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-slate-950/65">
+              <div className="w-[min(360px,92vw)] rounded-xl bg-slate-950 border border-amber-400/40 p-4 space-y-2">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="font-display text-sm font-bold text-amber-300">
+                    Aero-Taxi Destinations
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTaxiMenuOpen(false)}
+                    className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+                {TAXI_DESTINATIONS.map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => {
+                      setTaxiMenuOpen(false);
+                      engineRef.current?.startTaxiRide(d.id);
+                    }}
+                    className="w-full text-left p-2.5 rounded-lg bg-slate-900 border border-white/10 hover:border-amber-400/60 cursor-pointer"
+                  >
+                    <div className="text-sm font-semibold text-white">{d.label}</div>
+                    <div className="text-[11px] text-slate-400">{d.subtitle}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Safe House Garage & Mission Terminal Modal */}
+          {terminalOpen && (
+            <TerminalModal
+              hud={hud}
+              onClose={() => setTerminalOpen(false)}
+              onSelectVehicle={(id) => engineRef.current?.buyOrSelectVehicle(id)}
+              onPurchaseUpgrade={(t) => engineRef.current?.purchaseUpgrade(t)}
+              onSetAccent={(a) => engineRef.current?.setAccent(a)}
+              onStartMission={(k) => engineRef.current?.startMission(k)}
+              onCallTaxi={() => engineRef.current?.callTaxi()}
+              onFlyHome={() => engineRef.current?.flyToSafeHouse()}
+            />
+          )}
+
+          {/* Tech-Stack Wardrobe & Live 3D Preview Modal */}
+          {wardrobeOpen && (
+            <WardrobeModal
+              hud={hud}
+              onClose={() => setWardrobeOpen(false)}
+              onSelectSuit={(id) => engineRef.current?.buyOrEquipSuit(id)}
+              onSelectWeapon={(id) => engineRef.current?.buyOrEquipWeapon(id)}
+              onBuyTechModule={(id) => engineRef.current?.buyTechModule(id)}
+            />
+          )}
+
+          {/* On-Foot Blaster Energy Cell Readout (compact bottom-right above bar) */}
+          {hud.mode === 'onfoot' && !anyModalOpen && !hud.wakingUp && (
+            <div className="fixed right-3 sm:right-5 bottom-[74px] z-20 flex flex-col items-end gap-1.5 pointer-events-auto">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.toggleHolster()}
+                  className={`px-2.5 py-1 rounded-md border text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap ${
+                    hud.weaponEquipped
+                      ? 'bg-slate-950/85 border-cyan-400/50 text-cyan-300 hover:bg-slate-900'
+                      : 'bg-slate-950/85 border-white/20 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {hud.weaponEquipped ? 'HOLSTER [H]' : 'EQUIP [H]'}
+                </button>
+                {hud.weaponEquipped && hud.ammo < hud.maxAmmo && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.reloadWeapon()}
+                    className="px-2 py-1 rounded-md border border-amber-400/50 bg-slate-950/85 text-amber-300 text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap"
+                  >
+                    RECHARGE [R]
+                  </button>
+                )}
+              </div>
+              {hud.weaponEquipped && (
+                <div className="px-2.5 py-1.5 rounded-lg bg-slate-950/85 border border-cyan-400/35 text-right pointer-events-none">
+                  <div className="flex items-center justify-end gap-0.5 mb-1">
+                    {Array.from({ length: 6 }).map((_, i) => {
+                      const threshold = (i + 1) / 6;
+                      const lit = hud.ammo / hud.maxAmmo >= threshold - 0.1;
+                      return (
+                        <span
+                          key={i}
+                          className={`w-3 h-1.5 rounded-[1px] ${
+                            lit
+                              ? hud.ammo <= Math.ceil(hud.maxAmmo * 0.25)
+                                ? 'bg-rose-400'
+                                : 'bg-cyan-300'
+                              : 'bg-slate-700'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <div className="font-display text-[11px] font-bold tracking-wider text-cyan-100 tabular-nums whitespace-nowrap">
+                    {Math.round((hud.ammo / hud.maxAmmo) * 100)}%
+                    <span className="text-white/35 mx-1.5">|</span>
+                    {hud.ammo}/{hud.maxAmmo}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Mobile Touch Controls (Floating Thumbstick + Vertical Rocker + Boost + Fire / Sprint) */}
+          {isTouch && showControls && hud.mode !== 'taxiRide' && !anyModalOpen && !hud.wakingUp && (
+            <div className="fixed inset-x-4 bottom-[86px] z-20 flex items-end justify-between pointer-events-none">
+              <div className="pointer-events-auto">
+                <Thumbstick
+                  onChange={handleThumbChange}
+                  label={hud.mode === 'onfoot' ? 'WALK' : 'FLY'}
+                />
+              </div>
+
+              {hud.mode === 'onfoot' && (
+                <div className="flex flex-col items-center gap-2 pointer-events-auto touch-none mb-[74px]">
+                  {hud.weaponEquipped && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.fireWeapon();
+                      }}
+                      className={`w-16 h-14 rounded-xl border flex flex-col items-center justify-center text-[11px] font-display font-bold tracking-wider touch-none ${
+                        hud.targetLocked
+                          ? 'bg-rose-500 border-amber-300 text-white active:bg-rose-400'
+                          : 'bg-cyan-400/90 border-white/60 text-slate-950 active:bg-white'
+                      }`}
+                      aria-label="Fire Blaster"
+                    >
+                      <Crosshair className="w-4 h-4" />
+                      <span>FIRE</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchSprint(true);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchSprint(false);
+                    }}
+                    onPointerCancel={() => engineRef.current?.setTouchSprint(false)}
+                    className={`w-16 h-11 rounded-xl border flex items-center justify-center text-[10px] font-display font-bold tracking-wider touch-none ${
+                      hud.isSprinting
+                        ? 'bg-emerald-400 border-white/60 text-slate-950'
+                        : 'bg-slate-900/80 border-white/25 text-slate-100 active:bg-emerald-500/40'
+                    }`}
+                    aria-label="Sprint"
+                  >
+                    SPRINT
+                  </button>
+                </div>
+              )}
+
+              {hud.mode === 'playing' && (
+                <div className="flex flex-col items-center gap-2 pointer-events-auto touch-none">
+                  {hud.switches.weaponsArmed && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.fireWeapon();
+                      }}
+                      className={`w-14 h-12 rounded-xl border flex flex-col items-center justify-center text-[10px] font-display font-bold tracking-wider touch-none ${
+                        hud.targetLocked
+                          ? 'bg-rose-500 border-amber-300 text-white active:bg-rose-400'
+                          : 'bg-rose-500/80 border-white/50 text-white active:bg-rose-400'
+                      }`}
+                      aria-label="Fire Laser Cannons"
+                    >
+                      <Crosshair className="w-4 h-4" />
+                      <span>FIRE</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchInput({ boost: true });
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchInput({ boost: false });
+                    }}
+                    onPointerCancel={() => engineRef.current?.setTouchInput({ boost: false })}
+                    className={`w-14 h-12 rounded-xl border flex flex-col items-center justify-center text-[10px] font-display font-bold tracking-wider touch-none ${
+                      hud.switches.boostArmed
+                        ? 'bg-sky-400/85 border-white/60 text-slate-950 active:bg-white'
+                        : 'bg-slate-800/75 border-white/15 text-slate-400'
+                    }`}
+                    aria-label="Boost"
+                  >
+                    <Zap className="w-4 h-4" />
+                    <span>BOOST</span>
+                  </button>
+
+                  <div className="flex flex-col rounded-xl overflow-hidden border border-white/20 bg-slate-950/60">
+                    <button
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.setTouchInput({ vertical: 1 });
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.setTouchInput({ vertical: 0 });
+                      }}
+                      onPointerCancel={() => engineRef.current?.setTouchInput({ vertical: 0 })}
+                      className="w-14 h-12 flex items-center justify-center text-white active:bg-sky-500/50 border-b border-white/15 touch-none"
+                      aria-label="Ascend"
+                    >
+                      <ArrowUp className="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.setTouchInput({ vertical: -1 });
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.setTouchInput({ vertical: 0 });
+                      }}
+                      onPointerCancel={() => engineRef.current?.setTouchInput({ vertical: 0 })}
+                      className="w-14 h-12 flex items-center justify-center text-white active:bg-sky-500/50 touch-none"
+                      aria-label="Descend"
+                    >
+                      <ArrowDown className="w-5 h-5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Pop-Up Sheet: Missions */}
+          {activeSheet === 'missions' && !anyModalOpen && (
+            <div className="fixed bottom-[66px] left-1/2 -translate-x-1/2 z-30 w-[min(360px,94vw)] rounded-xl bg-slate-950/96 border border-white/20 p-3 space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <span className="font-display text-xs font-bold tracking-wider text-sky-300 uppercase">
+                  Missions
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveSheet('none')}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                  aria-label="Close missions"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    engineRef.current?.startMission('courier');
+                    setActiveSheet('none');
+                  }}
+                  className="flex flex-col items-center gap-1 py-2.5 px-2 rounded-lg bg-slate-900 border border-sky-400/35 hover:border-sky-300 text-sky-200 cursor-pointer"
+                >
+                  <Package className="w-4 h-4" />
+                  <span className="text-[11px] font-semibold">Courier</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engineRef.current?.startMission('checkpoint');
+                    setActiveSheet('none');
+                  }}
+                  className="flex flex-col items-center gap-1 py-2.5 px-2 rounded-lg bg-slate-900 border border-amber-400/35 hover:border-amber-300 text-amber-200 cursor-pointer"
+                >
+                  <Flag className="w-4 h-4" />
+                  <span className="text-[11px] font-semibold">Dash</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engineRef.current?.toggleTaxiDuty();
+                    setActiveSheet('none');
+                  }}
+                  className={`flex flex-col items-center gap-1 py-2.5 px-2 rounded-lg border cursor-pointer ${
+                    hud.taxiDuty
+                      ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                      : 'bg-slate-900 border-emerald-400/35 hover:border-emerald-300 text-emerald-200'
+                  }`}
+                >
+                  <Car className="w-4 h-4" />
+                  <span className="text-[11px] font-semibold">Taxi</span>
+                </button>
+              </div>
+              {hud.mission.active && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    engineRef.current?.cancelMission();
+                    setActiveSheet('none');
+                  }}
+                  className="w-full py-1.5 rounded-lg bg-rose-500/20 border border-rose-400/40 text-xs font-semibold text-rose-200 cursor-pointer"
+                >
+                  Cancel Active Mission
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Pop-Up Sheet: Safe House Quick Actions */}
+          {activeSheet === 'safe' && !anyModalOpen && (
+            <div className="fixed bottom-[66px] left-1/2 -translate-x-1/2 z-30 w-[min(360px,94vw)] rounded-xl bg-slate-950/96 border border-white/20 p-3 space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <span className="font-display text-xs font-bold tracking-wider text-emerald-300 uppercase">
+                  AEGIS SAFE-01
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveSheet('none')}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                  aria-label="Close safe house options"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    engineRef.current?.flyToSafeHouse();
+                    setActiveSheet('none');
+                  }}
+                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg bg-slate-900 border border-emerald-400/35 hover:border-emerald-300 text-xs font-semibold text-emerald-200 cursor-pointer"
+                >
+                  <Home className="w-3.5 h-3.5" />
+                  <span>Fly Home</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTerminalOpen(true);
+                    setActiveSheet('none');
+                  }}
+                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg bg-slate-900 border border-white/15 hover:border-sky-400/50 text-xs font-semibold text-slate-100 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Garage</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWardrobeOpen(true);
+                    setActiveSheet('none');
+                  }}
+                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg bg-slate-900 border border-cyan-400/35 hover:border-cyan-300 text-xs font-semibold text-cyan-200 cursor-pointer"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>Wardrobe</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engineRef.current?.callTaxi();
+                    setActiveSheet('none');
+                  }}
+                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg bg-slate-900 border border-amber-400/35 hover:border-amber-300 text-xs font-semibold text-amber-200 cursor-pointer"
+                >
+                  <Car className="w-3.5 h-3.5" />
+                  <span>Call Taxi</span>
+                </button>
+              </div>
+              {hud.mode === 'onfoot' && hud.landedOnSafeHouse && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    engineRef.current?.restOnBed();
+                    setActiveSheet('none');
+                  }}
+                  className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-amber-500/20 border border-amber-400/40 text-xs font-semibold text-amber-200 cursor-pointer"
+                >
+                  <Moon className="w-3.5 h-3.5" />
+                  <span>Rest / Advance +6 Hours</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Slide-Up Drawer: Menu (Audio, Respawn, Controls, Hover Lock, Weapons, Windows, Seats, Recenter) */}
+          {activeSheet === 'menu' && !anyModalOpen && (
+            <div className="fixed bottom-[66px] left-1/2 -translate-x-1/2 z-30 w-[min(380px,94vw)] rounded-xl bg-slate-950/96 border border-white/20 p-3 space-y-2.5">
+              <div className="flex items-center justify-between px-1">
+                <span className="font-display text-xs font-bold tracking-wider text-slate-200 uppercase">
+                  Systems & Settings
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveSheet('none')}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                  aria-label="Close menu"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {hud.mode === 'playing' && (
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.toggleSwitch('hoverLock')}
+                      className={`flex items-center justify-center gap-1 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+                        hud.switches.hoverLock
+                          ? 'bg-sky-400 text-slate-950 border-sky-300'
+                          : 'bg-slate-900 text-sky-200 border-white/10'
+                      }`}
+                    >
+                      <Zap className="w-3.5 h-3.5" />
+                      <span>Hover</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.toggleSwitch('weaponsArmed')}
+                      className={`flex items-center justify-center gap-1 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+                        hud.switches.weaponsArmed
+                          ? 'bg-rose-500 text-white border-rose-300'
+                          : 'bg-slate-900 text-slate-300 border-white/10'
+                      }`}
+                    >
+                      <Crosshair className="w-3.5 h-3.5" />
+                      <span>Weapons</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.toggleSwitch('windowsDown')}
+                      className={`flex items-center justify-center gap-1 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+                        hud.switches.windowsDown
+                          ? 'bg-cyan-400 text-slate-950 border-cyan-300'
+                          : 'bg-slate-900 text-cyan-200 border-white/10'
+                      }`}
+                    >
+                      <Wind className="w-3.5 h-3.5" />
+                      <span>Win [V]</span>
+                    </button>
+                  </div>
+
+                  {hud.activeVehicle !== 'viperx' && (
+                    <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-900 border border-white/10">
+                      {SEAT_OPTIONS.map((s) => {
+                        const active = hud.cameraMode === 'cockpit' && hud.seat === s.id;
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => engineRef.current?.setSeat(s.id)}
+                            className={`py-1.5 rounded text-xs font-semibold cursor-pointer ${
+                              active ? 'bg-sky-400 text-slate-950' : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {s.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.toggleMute()}
+                  className="flex items-center justify-center gap-1.5 py-2 rounded-lg bg-slate-900 border border-white/10 text-xs font-semibold text-slate-100 cursor-pointer"
+                >
+                  {hud.muted ? <VolumeX className="w-3.5 h-3.5 text-rose-300" /> : <Volume2 className="w-3.5 h-3.5 text-sky-300" />}
+                  <span>{hud.muted ? 'Unmute Audio' : 'Mute Audio'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowControls((v) => !v)}
+                  className="flex items-center justify-center gap-1.5 py-2 rounded-lg bg-slate-900 border border-white/10 text-xs font-semibold text-slate-100 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-300" />
+                  <span>{showControls ? 'Hide Touch' : 'Show Touch'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engineRef.current?.recenterCamera();
+                    setActiveSheet('none');
+                  }}
+                  className="flex items-center justify-center gap-1.5 py-2 rounded-lg bg-slate-900 border border-white/10 text-xs font-semibold text-slate-100 cursor-pointer"
+                >
+                  <Crosshair className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Recenter</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engineRef.current?.respawn();
+                    setActiveSheet('none');
+                  }}
+                  className="flex items-center justify-center gap-1.5 py-2 rounded-lg bg-slate-900 border border-white/10 text-xs font-semibold text-slate-100 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-emerald-300" />
+                  <span>Respawn</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Clean, Compact, Zero-Scroll 5-Button Bottom Icon Bar */}
+          <div className="fixed bottom-2.5 left-1/2 -translate-x-1/2 z-20 w-[min(420px,95vw)] rounded-xl bg-slate-950/90 border border-white/15 grid grid-cols-5 gap-1 p-1">
+            <button
+              type="button"
+              onClick={() => toggleSheet('missions')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
+                activeSheet === 'missions' || hud.mission.active
+                  ? 'bg-sky-400/25 text-sky-200'
+                  : 'text-slate-200 hover:bg-white/10'
+              }`}
+              aria-label="Missions"
+            >
+              <Flag className="w-4 h-4" />
+              <span>Missions</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={hud.mode !== 'playing'}
+              onClick={() => engineRef.current?.cycleViewMode()}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                hud.mode === 'playing' && hud.cameraMode === 'chase'
+                  ? 'bg-sky-400/25 text-sky-200'
+                  : 'text-slate-200 hover:bg-white/10'
+              }`}
+              aria-label="Cycle Camera View"
+            >
+              <Eye className="w-4 h-4" />
+              <span>View</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={hud.mode !== 'playing'}
+              onClick={() => engineRef.current?.toggleSwitch('autopilot')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                hud.switches.autopilot
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'text-slate-200 hover:bg-white/10'
+              }`}
+              aria-label="Toggle Autopilot"
+            >
+              <Navigation className="w-4 h-4" />
+              <span>Auto</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => toggleSheet('safe')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
+                activeSheet === 'safe'
+                  ? 'bg-emerald-400/25 text-emerald-200'
+                  : 'text-slate-200 hover:bg-white/10'
+              }`}
+              aria-label="Safe House Options"
+            >
+              <Home className="w-4 h-4" />
+              <span>Safe</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => toggleSheet('menu')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
+                activeSheet === 'menu'
+                  ? 'bg-white/20 text-white'
+                  : 'text-slate-200 hover:bg-white/10'
+              }`}
+              aria-label="Menu"
+            >
+              <Menu className="w-4 h-4" />
+              <span>Menu</span>
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
