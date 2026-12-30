@@ -27,6 +27,9 @@ export interface PcLogEntry {
 export interface PcTelemetryContext {
   clockLabel: string;
   credits: number;
+  hotCredits: number;
+  launderQueue: number;
+  launderProgress: number;
   activeVehicle: string;
   ownedVehicles: string[];
   padStatus: string;
@@ -80,6 +83,7 @@ export type PcHitAction =
   | { type: 'flushCoolant' }
   | { type: 'solveHash'; choice: string }
   | { type: 'claim' }
+  | { type: 'launder' }
   | { type: 'openGarage' };
 
 interface HitRect {
@@ -160,6 +164,9 @@ export class DeskPcController {
     this.draw({
       clockLabel: '18:40',
       credits: 0,
+      hotCredits: 0,
+      launderQueue: 0,
+      launderProgress: 0,
       activeVehicle: 'spectre',
       ownedVehicles: ['spectre'],
       padStatus: 'READY',
@@ -569,7 +576,11 @@ export class DeskPcController {
     ctx.textAlign = 'right';
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '600 12px ui-monospace, monospace';
-    ctx.fillText(`${t.clockLabel}  ·  ${Math.floor(t.credits).toLocaleString()} CR`, CW - 18, 30);
+    ctx.fillText(
+      `${t.clockLabel}  ·  ${Math.floor(t.credits).toLocaleString()} CR${t.hotCredits > 0 ? `  ·  ${Math.floor(t.hotCredits)} HOT` : ''}`,
+      CW - 18,
+      30
+    );
 
     // Left sidebar app tabs
     const tabX = 14;
@@ -839,22 +850,54 @@ export class DeskPcController {
       ctx.fillStyle = this.gpuLoad > 85 ? '#fb7185' : '#a78bfa';
       ctx.fillRect(px + 28, py + 86, (pw - 56) * (this.gpuLoad / 100), 12);
 
-      for (let i = 0; i < 2; i++) {
-        const sx = px + 16 + i * 232;
-        const sy = py + 132;
-        ctx.fillStyle = 'rgba(15,23,42,0.52)';
-        ctx.fillRect(sx, sy, 218, 118);
-        ctx.setLineDash([6, 4]);
-        ctx.strokeStyle = 'rgba(148,163,184,0.3)';
-        ctx.strokeRect(sx, sy, 218, 118);
-        ctx.setLineDash([]);
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#64748b';
-        ctx.font = '700 13px Oxanium, system-ui, sans-serif';
-        ctx.fillText('RESERVED SLOT', sx + 109, sy + 56);
-        ctx.font = '500 10px ui-monospace, monospace';
-        ctx.fillText(`MODULE BAY 0${i + 1} · EMPTY`, sx + 109, sy + 76);
+      // Laundering terminal bay inside reserved slot 01
+      const lx = px + 16;
+      const sy = py + 132;
+      ctx.fillStyle = t.hotCredits > 0 || t.launderQueue > 0 ? 'rgba(120,53,15,0.28)' : 'rgba(15,23,42,0.72)';
+      ctx.fillRect(lx, sy, 218, 118);
+      ctx.strokeStyle = t.hotCredits > 0 || t.launderQueue > 0 ? 'rgba(251,191,36,0.55)' : 'rgba(148,163,184,0.3)';
+      ctx.strokeRect(lx, sy, 218, 118);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = '700 12px Oxanium, system-ui, sans-serif';
+      ctx.fillText('CRYPTO LAUNDERER', lx + 109, sy + 28);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '600 11px ui-monospace, monospace';
+      ctx.fillText(`HOT: ${Math.floor(t.hotCredits)} CR`, lx + 109, sy + 52);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 10px ui-monospace, monospace';
+      ctx.fillText(
+        t.launderQueue > 0 ? `WASHING ${Math.floor(t.launderQueue)} CR (${Math.round(t.launderProgress * 100)}%)` : 'READY · 10% FEE',
+        lx + 109,
+        sy + 72
+      );
+      if (t.hotCredits > 0 && t.launderQueue <= 0) {
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(lx + 44, sy + 82, 130, 26);
+        ctx.fillStyle = '#020617';
+        ctx.font = '700 11px Oxanium, system-ui, sans-serif';
+        ctx.fillText('START LAUNDER', lx + 109, sy + 99);
+        this.hitRects.push({ x0: lx + 44, y0: sy + 82, x1: lx + 174, y1: sy + 108, action: { type: 'launder' } });
       }
+
+      // Reserved slot 02 -> Underground Contract Link
+      const sx2 = px + 16 + 232;
+      ctx.fillStyle = 'rgba(15,23,42,0.52)';
+      ctx.fillRect(sx2, sy, 218, 118);
+      ctx.strokeStyle = 'rgba(56,189,248,0.35)';
+      ctx.strokeRect(sx2, sy, 218, 118);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '700 12px Oxanium, system-ui, sans-serif';
+      ctx.fillText('UNDERGROUND UPLINK', sx2 + 109, sy + 42);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 10px ui-monospace, monospace';
+      ctx.fillText('OPEN TERMINAL -> MISSIONS', sx2 + 109, sy + 64);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(sx2 + 44, sy + 82, 130, 26);
+      ctx.fillStyle = '#020617';
+      ctx.font = '700 11px Oxanium, system-ui, sans-serif';
+      ctx.fillText('CONTRACTS', sx2 + 109, sy + 99);
+      this.hitRects.push({ x0: sx2 + 44, y0: sy + 82, x1: sx2 + 174, y1: sy + 108, action: { type: 'openGarage' } });
       ctx.textAlign = 'left';
     }
 

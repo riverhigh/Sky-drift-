@@ -153,6 +153,14 @@ export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone }) => {
             } else if (blip.kind === 'taxi') {
               ctx.fillStyle = blip.color;
               ctx.fillRect(dx - 1.5, dz - 1.5, 3, 3);
+            } else if (blip.kind === 'interceptor') {
+              ctx.beginPath();
+              ctx.arc(dx, dz, 3.8, 0, Math.PI * 2);
+              ctx.fillStyle = blip.color;
+              ctx.fill();
+              ctx.strokeStyle = '#38bdf8';
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
             }
           }
 

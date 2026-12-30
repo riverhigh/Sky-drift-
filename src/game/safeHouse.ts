@@ -29,6 +29,8 @@ export interface SafeHouseRig {
   bedPos: THREE.Vector3;
   wardrobePos: THREE.Vector3;
   fridgePos: THREE.Vector3;
+  toiletPos: THREE.Vector3;
+  bathPos: THREE.Vector3;
   elevatorCenter: THREE.Vector3;
   walkBounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   getFloorHeight: (x: number, z: number, currentY: number) => number;
@@ -52,6 +54,8 @@ export interface SafeHouseRig {
   ) => void;
   setFridgeOpen: (open: boolean) => void;
   syncFridgeItems: (count: number) => void;
+  setToiletActive: (active: boolean) => void;
+  setBathActive: (active: boolean) => void;
   update: (
     dt: number,
     elapsed: number,
@@ -65,6 +69,8 @@ export interface SafeHouseRig {
     nearWardrobe: boolean;
     nearBed: boolean;
     nearFridge: boolean;
+    nearToilet: boolean;
+    nearBath: boolean;
     nearElevator: boolean;
     elevatorFloor: 'penthouse' | 'ground';
     elevatorState: ElevatorState;
@@ -199,8 +205,8 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     metalness: 0.12,
   });
   const bathTileMat = new THREE.MeshStandardMaterial({
-    color: 0xd6d3cb,
-    roughness: 0.32,
+    color: 0x2b3340,
+    roughness: 0.72,
     metalness: 0.08,
   });
   const woodFloorMat = new THREE.MeshStandardMaterial({
@@ -219,9 +225,9 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     metalness: 0.08,
   });
   const marbleMat = new THREE.MeshStandardMaterial({
-    color: 0xe6e7e9,
-    roughness: 0.18,
-    metalness: 0.08,
+    color: 0x9aa2ad,
+    roughness: 0.38,
+    metalness: 0.06,
   });
   const stainlessMat = new THREE.MeshStandardMaterial({
     color: 0xbec7d1,
@@ -229,13 +235,13 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     metalness: 0.88,
   });
   const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0xdce3ea,
-    roughness: 0.12,
-    metalness: 0.96,
+    color: 0xb6c1cc,
+    roughness: 0.22,
+    metalness: 0.9,
   });
   const porcelainMat = new THREE.MeshStandardMaterial({
-    color: 0xf4f5f7,
-    roughness: 0.16,
+    color: 0xaab2bd,
+    roughness: 0.46,
     metalness: 0.04,
   });
   const cabinetMat = new THREE.MeshStandardMaterial({
@@ -270,23 +276,24 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     toneMapped: true,
   });
   const coolMirrorMat = new THREE.MeshStandardMaterial({
-    color: 0xdbeafe,
-    roughness: 0.06,
-    metalness: 0.92,
+    color: 0x5f738a,
+    roughness: 0.2,
+    metalness: 0.82,
   });
   const frostedGlassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xcbd5e1,
-    roughness: 0.42,
+    color: 0x2a3648,
+    roughness: 0.62,
     metalness: 0.06,
     transparent: true,
-    opacity: 0.62,
+    opacity: 0.48,
+    depthWrite: false,
   });
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x93c5fd,
-    roughness: 0.06,
-    metalness: 0.14,
+    color: 0x334155,
+    roughness: 0.18,
+    metalness: 0.12,
     transparent: true,
-    opacity: 0.22,
+    opacity: 0.18,
     depthWrite: false,
   });
   const foliageDarkMat = new THREE.MeshStandardMaterial({
@@ -647,7 +654,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   warmLight2.position.set(112, roofY + 6.4, 98);
   const warmLight3 = new THREE.PointLight(0xffe0a8, 1.6, 20, 2);
   warmLight3.position.set(108, roofY + 7.6, 65);
-  const bathLight = new THREE.PointLight(0xe0f2fe, 1.4, 12, 2);
+  const bathLight = new THREE.PointLight(0xffd2a0, 0.72, 10, 2);
   bathLight.position.set(83.2, roofY + 3.2, 62);
   group.add(warmLight1, warmLight2, warmLight3, bathLight);
 
@@ -1145,14 +1152,22 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   bathFloor.receiveShadow = true;
   group.add(bathFloor);
 
-  // Bathroom acoustic ceiling slab (clean separation below mezzanine roof line)
+  // Bathroom acoustic ceiling slab (soft warm spa LED instead of harsh bright strip)
   const bathCeiling = new THREE.Mesh(new THREE.BoxGeometry(9.5, 0.28, 14.8), warmWallMat);
   bathCeiling.position.set(83.2, roofY + 4.15, 61.7);
-  const bathLedStrip = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.08, 0.18), cyanGlowMat);
+  const bathLedMat = new THREE.MeshStandardMaterial({
+    color: 0x8fa3b8,
+    emissive: 0x8fb8d6,
+    emissiveIntensity: 0.26,
+    roughness: 0.55,
+    metalness: 0.05,
+    toneMapped: true,
+  });
+  const bathLedStrip = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.07, 0.16), bathLedMat);
   bathLedStrip.position.set(83.2, roofY + 3.98, 61.7);
   group.add(bathCeiling, bathLedStrip);
 
-  // Frosted glass partition east wall (separating bathroom from stairs) & south wall with open doorway
+  // Smoked frosted glass partition east wall (separating bathroom from stairs) & south wall with open doorway
   const bathEastWall = new THREE.Mesh(new THREE.BoxGeometry(0.28, 4.0, 14.6), frostedGlassMat);
   bathEastWall.position.set(87.8, roofY + 2.24, 61.7);
   const bathSouthL = new THREE.Mesh(new THREE.BoxGeometry(3.0, 4.0, 0.28), frostedGlassMat);
@@ -1163,7 +1178,8 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   bathDoorHeader.position.set(83.4, roofY + 3.95, 69.0);
   group.add(bathEastWall, bathSouthL, bathSouthR, bathDoorHeader);
 
-  // Sculpted Porcelain Toilet (x: 80.5, z: 57.4, facing east)
+  // Sculpted Satin-Porcelain Toilet (x: 80.2, z: 57.4, facing east)
+  const toiletPos = new THREE.Vector3(81.2, roofY + 0.28, 57.4);
   const toiletGroup = new THREE.Group();
   toiletGroup.position.set(80.2, roofY + 0.28, 57.4);
   const toiletPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.42, 0.68, 16), porcelainMat);
@@ -1172,6 +1188,16 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   const toiletBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.36, 0.48, 20), porcelainMat);
   toiletBowl.scale.set(1.28, 1, 0.92);
   toiletBowl.position.set(0.68, 0.66, 0);
+  const toiletWaterMat = new THREE.MeshStandardMaterial({
+    color: 0x3b6e8c,
+    roughness: 0.14,
+    metalness: 0.15,
+    transparent: true,
+    opacity: 0.72,
+  });
+  const toiletWater = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.28, 0.04, 16), toiletWaterMat);
+  toiletWater.scale.set(1.2, 1, 0.85);
+  toiletWater.position.set(0.68, 0.86, 0);
   const toiletSeat = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.08, 10, 22), porcelainMat);
   toiletSeat.rotation.x = Math.PI * 0.5;
   toiletSeat.scale.set(1.24, 0.9, 1);
@@ -1192,10 +1218,32 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   const tpRoll = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.24, 12), porcelainMat);
   tpRoll.rotation.x = Math.PI * 0.5;
   tpRoll.position.set(0.42, 1.08, 0.85);
-  toiletGroup.add(toiletPedestal, toiletBowl, toiletSeat, toiletLid, toiletTank, toiletTankCap, flushBtn, tpBar, tpRoll);
+
+  // Subtle curved stream mesh shown while peeing
+  const peeCurve = new THREE.QuadraticBezierCurve3(
+    new THREE.Vector3(1.42, 1.38, 0),
+    new THREE.Vector3(1.06, 1.28, 0),
+    new THREE.Vector3(0.7, 0.86, 0)
+  );
+  const peeStreamMat = new THREE.MeshBasicMaterial({
+    color: 0xfde047,
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false,
+  });
+  const peeStreamMesh = new THREE.Mesh(new THREE.TubeGeometry(peeCurve, 12, 0.022, 6, false), peeStreamMat);
+  peeStreamMesh.visible = false;
+
+  const toiletBeaconRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.75, 0.03, 6, 24),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.32, depthWrite: false })
+  );
+  toiletBeaconRing.rotation.x = Math.PI * 0.5;
+  toiletBeaconRing.position.set(1.55, 0.03, 0);
+  toiletGroup.add(toiletPedestal, toiletBowl, toiletWater, toiletSeat, toiletLid, toiletTank, toiletTankCap, flushBtn, tpBar, tpRoll, peeStreamMesh, toiletBeaconRing);
   group.add(toiletGroup);
 
-  // Floating Vanity Sink & Backlit LED Mirror (x: 79.8, z: 63.4, facing east)
+  // Floating Vanity Sink & Soft Tone-Mapped Backlit Mirror (x: 79.8, z: 63.4, facing east)
   const vanityCab = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.05, 3.8), walnutMat);
   vanityCab.position.set(79.6, roofY + 1.18, 63.4);
   const vanityTop = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.14, 3.92), marbleMat);
@@ -1206,15 +1254,25 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   sinkFaucet.position.set(79.16, roofY + 2.02, 63.4);
   const sinkSpout = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.05, 0.06), chromeMat);
   sinkSpout.position.set(79.32, roofY + 2.22, 63.4);
-  const mirrorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.05, 3.1), new THREE.MeshBasicMaterial({ color: 0xe0f2fe, toneMapped: false }));
+  const mirrorFrame = new THREE.Mesh(
+    new THREE.BoxGeometry(0.12, 2.05, 3.1),
+    new THREE.MeshStandardMaterial({
+      color: 0x3b4e63,
+      emissive: 0x6ea0c2,
+      emissiveIntensity: 0.22,
+      roughness: 0.55,
+      metalness: 0.15,
+      toneMapped: true,
+    })
+  );
   mirrorFrame.position.set(78.66, roofY + 3.0, 63.4);
   const mirrorPane = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.88, 2.92), coolMirrorMat);
   mirrorPane.position.set(78.68, roofY + 3.0, 63.4);
-  const towelStack = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.28, 0.72), sofaMat);
+  const towelStack = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.28, 0.72), blanketMat);
   towelStack.position.set(79.65, roofY + 1.94, 64.65);
   group.add(vanityCab, vanityTop, sinkVessel, sinkFaucet, sinkSpout, mirrorFrame, mirrorPane, towelStack);
 
-  // Walk-in Glass Rain Shower (x: [84.4..87.5], z: [54.8..59.8])
+  // Walk-in Smoked-Glass Rain Shower (x: [84.4..87.5], z: [54.8..59.8])
   const showerPan = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.14, 5.0), darkTileMat);
   showerPan.position.set(85.9, roofY + 0.34, 57.3);
   const showerDrain = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.04, 12), chromeMat);
@@ -1232,6 +1290,72 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   const bathMat = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.06, 1.15), blanketMat);
   bathMat.position.set(85.6, roofY + 0.3, 60.9);
   group.add(showerPan, showerDrain, showerGlass, showerPipe, showerHead, mixerValve, bathMat);
+
+  // Sculpted Freestanding Soaking Bathtub (x: 85.85, z: 64.2) with Animated Fill Water & Steam Puffs
+  const bathPos = new THREE.Vector3(85.85, roofY + 0.28, 64.2);
+  const tubGroup = new THREE.Group();
+  tubGroup.position.set(85.85, roofY + 0.28, 64.2);
+  const tubOuterMat = new THREE.MeshStandardMaterial({
+    color: 0x3b424d,
+    roughness: 0.42,
+    metalness: 0.18,
+  });
+  const tubRimL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.86, 3.3), tubOuterMat);
+  tubRimL.position.set(-0.92, 0.43, 0);
+  const tubRimR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.86, 3.3), tubOuterMat);
+  tubRimR.position.set(0.92, 0.43, 0);
+  const tubRimN = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.86, 0.2), tubOuterMat);
+  tubRimN.position.set(0, 0.43, -1.55);
+  const tubRimS = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.86, 0.2), tubOuterMat);
+  tubRimS.position.set(0, 0.43, 1.55);
+  const tubBase = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.18, 3.15), porcelainMat);
+  tubBase.position.set(0, 0.09, 0);
+  const tubTopCap = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.06, 3.34), porcelainMat);
+  tubTopCap.position.set(0, 0.87, 0);
+  const tubHollowMask = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.08, 2.86), darkTileMat);
+  tubHollowMask.position.set(0, 0.865, 0);
+  const tubFaucetPost = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 1.18, 12), chromeMat);
+  tubFaucetPost.position.set(1.16, 0.59, -0.7);
+  const tubSpout = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.12), chromeMat);
+  tubSpout.position.set(0.95, 1.12, -0.7);
+  const bathWaterMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0c4a6e,
+    emissiveIntensity: 0.18,
+    roughness: 0.16,
+    metalness: 0.2,
+    transparent: true,
+    opacity: 0.68,
+  });
+  const bathWater = new THREE.Mesh(new THREE.BoxGeometry(1.64, 0.06, 2.88), bathWaterMat);
+  bathWater.position.set(0, 0.34, 0);
+  const bathBeaconRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.85, 0.03, 6, 24),
+    new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.32, depthWrite: false })
+  );
+  bathBeaconRing.rotation.x = Math.PI * 0.5;
+  bathBeaconRing.position.set(-1.7, 0.03, 0);
+
+  const steamPuffs: THREE.Mesh[] = [];
+  const steamMat = new THREE.MeshBasicMaterial({
+    color: 0xcbd5e1,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const steamGeo = new THREE.SphereGeometry(0.24, 8, 8);
+  for (let i = 0; i < 6; i++) {
+    const p = new THREE.Mesh(steamGeo, steamMat);
+    p.position.set(((i % 3) - 1) * 0.45, 0.9 + (i * 0.18), (i < 3 ? -0.55 : 0.55));
+    tubGroup.add(p);
+    steamPuffs.push(p);
+  }
+  tubGroup.add(tubRimL, tubRimR, tubRimN, tubRimS, tubBase, tubTopCap, tubHollowMask, tubFaucetPost, tubSpout, bathWater, bathBeaconRing);
+  group.add(tubGroup);
+
+  let toiletActive = false;
+  let bathActive = false;
+  let bathWaterLevel = 0.28;
 
   // ------------------------------------------------------------------
   // 9. Ground Floor — East Office / Study Nook (under mezzanine)
@@ -2224,6 +2348,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   addBox(80.6, 57.4, 1.8, 1.4, roofY, roofY + 2.0); // toilet
   addBox(79.6, 63.4, 1.6, 3.9, roofY, roofY + 2.2); // vanity
   addBox(84.35, 56.5, 0.25, 3.4, roofY, roofY + 3.4); // shower glass screen
+  addBox(85.85, 64.2, 2.05, 3.3, roofY, roofY + 1.2); // soaking bathtub
 
   // Ground floor living room furniture
   addBox(99.0, 98.5, 2.8, 10.8, roofY, roofY + 1.8);
@@ -2466,10 +2591,34 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     fridgeDoorRPivot.rotation.y = -fridgeOpenAmt * 1.92;
     fridgeInteriorLight.intensity = fridgeOpenAmt * 1.65;
 
+    // Bathroom interactive animations (pee stream + tub fill & steam)
+    peeStreamMesh.visible = toiletActive;
+    if (toiletActive) {
+      peeStreamMat.opacity = 0.45 + Math.sin(elapsed * 24) * 0.12;
+      toiletWaterMat.color.setHex(0x6c8c68);
+    } else {
+      toiletWaterMat.color.setHex(0x3b6e8c);
+    }
+    toiletBeaconRing.rotation.z = elapsed * 0.5;
+    bathBeaconRing.rotation.z = -elapsed * 0.45;
+    bathWaterLevel = THREE.MathUtils.damp(bathWaterLevel, bathActive ? 0.8 : 0.34, bathActive ? 1.8 : 0.85, dt);
+    bathWater.position.y = bathWaterLevel;
+    steamMat.opacity = THREE.MathUtils.damp(steamMat.opacity, bathActive ? 0.34 : 0, 2.5, dt);
+    if (bathActive || steamMat.opacity > 0.01) {
+      for (let i = 0; i < steamPuffs.length; i++) {
+        const p = steamPuffs[i];
+        const phase = (elapsed * 0.65 + i * 0.37) % 1;
+        p.position.y = 0.92 + phase * 1.5;
+        p.scale.setScalar(0.7 + phase * 1.15);
+      }
+    }
+
     const distToTerm = Math.hypot(playerPos.x - terminalPos.x, playerPos.z - terminalPos.z);
     const distToWardrobe = Math.hypot(playerPos.x - wardrobePos.x, playerPos.z - wardrobePos.z);
     const distToBed = Math.hypot(playerPos.x - bedPos.x, playerPos.z - bedPos.z);
     const distToFridge = Math.hypot(playerPos.x - fridgePos.x, playerPos.z - fridgePos.z);
+    const distToToilet = Math.hypot(playerPos.x - toiletPos.x, playerPos.z - toiletPos.z);
+    const distToBath = Math.hypot(playerPos.x - bathPos.x, playerPos.z - bathPos.z);
     const distToElev = Math.hypot(playerPos.x - elevX, playerPos.z - elevZ);
     const onMezz = Math.abs(playerPos.y - (mezzY + 2.25)) < 2.6;
     const onPHFloor = Math.abs(playerPos.y - (elevFloorPH + 2.25)) < 3.6;
@@ -2485,6 +2634,8 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
       nearWardrobe: onFoot && onMezz && distToWardrobe < 3.8,
       nearBed: onFoot && onMezz && distToBed < 5.6,
       nearFridge: onFoot && distToFridge < 3.9 && Math.abs(playerPos.y - roofY) < 4.5,
+      nearToilet: onFoot && distToToilet < 3.0 && Math.abs(playerPos.y - roofY) < 4.5,
+      nearBath: onFoot && distToBath < 3.4 && Math.abs(playerPos.y - roofY) < 4.5,
       nearElevator,
       elevatorFloor: elevFloor,
       elevatorState: elevState,
@@ -2531,6 +2682,8 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     bedPos,
     wardrobePos,
     fridgePos,
+    toiletPos,
+    bathPos,
     elevatorCenter,
     walkBounds: {
       minX: 46.2,
@@ -2548,6 +2701,12 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     syncWardrobe,
     setFridgeOpen,
     syncFridgeItems,
+    setToiletActive: (active: boolean) => {
+      toiletActive = active;
+    },
+    setBathActive: (active: boolean) => {
+      bathActive = active;
+    },
     update,
     getPcInteractables: () => ({
       powerMesh: pcPowerBtn,

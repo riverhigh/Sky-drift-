@@ -111,11 +111,23 @@ const INITIAL_HUD: HudSnapshot = {
   nearWardrobe: false,
   nearBed: false,
   nearFridge: false,
+  nearToilet: false,
+  nearBath: false,
+  nearHijackCar: false,
+  hijackCarLabel: '',
   nearElevator: false,
   elevatorFloor: 'penthouse',
   elevatorState: 'idle_ph',
   nearParkedVehicle: false,
   landedOnSafeHouse: true,
+  heatLevel: 0,
+  heatState: 'clear',
+  heatCooldownProgress: 0,
+  safeHouseCompromised: false,
+  hotCredits: 0,
+  launderQueue: 0,
+  launderProgress: 0,
+  carryingContraband: false,
   sleepFade: 0,
   wakingUp: false,
   taxiSummoned: false,
@@ -693,6 +705,12 @@ export default function App() {
                     <span className="text-sky-300">B {hud.bankBalance.toLocaleString()}</span>
                   </>
                 )}
+                {hud.hotCredits > 0 && (
+                  <>
+                    <span aria-hidden="true" className="mx-1.5 text-white/35">·</span>
+                    <span className="text-rose-400 font-semibold">{hud.hotCredits.toLocaleString()} HOT</span>
+                  </>
+                )}
                 <span aria-hidden="true" className="mx-1.5 text-white/35">·</span>
                 <span>{hud.streak}x</span>
                 <span aria-hidden="true" className="mx-1.5 text-white/35">·</span>
@@ -704,6 +722,41 @@ export default function App() {
                   </>
                 )}
               </div>
+
+              {/* Diegetic Heat / Wanted Indicator (only shown when heatLevel > 0) */}
+              {hud.heatLevel > 0 && (
+                <div className="flex items-center gap-2 pt-0.5 font-display text-[10px] font-bold tracking-wider">
+                  <div className="flex items-center gap-0.5">
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <span
+                        key={n}
+                        className={`inline-block w-3 h-1.5 rounded-sm ${
+                          n <= hud.heatLevel
+                            ? hud.heatState === 'pursuit'
+                              ? 'bg-rose-500'
+                              : 'bg-amber-400'
+                            : 'bg-slate-800'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <span
+                    className={
+                      hud.safeHouseCompromised
+                        ? 'text-rose-300'
+                        : hud.heatState === 'pursuit'
+                          ? 'text-rose-400'
+                          : 'text-amber-300'
+                    }
+                  >
+                    {hud.safeHouseCompromised
+                      ? 'SAFE-01 COMPROMISED'
+                      : hud.heatState === 'pursuit'
+                        ? `PURSUIT · H${hud.heatLevel}`
+                        : `SEARCHING · ${Math.round(hud.heatCooldownProgress * 100)}%`}
+                  </span>
+                </div>
+              )}
 
               {/* Quiet Hunger & Thirst Vitals */}
               <div className="flex items-center gap-3 text-[10px] font-display tabular-nums pt-0.5">
@@ -925,6 +978,36 @@ export default function App() {
                   </button>
                 )}
 
+                {hud.mode === 'onfoot' && hud.nearToilet && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.useToilet()}
+                    className="font-display px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                  >
+                    USE TOILET / PEE [E]
+                  </button>
+                )}
+
+                {hud.mode === 'onfoot' && hud.nearBath && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.takeBath()}
+                    className="font-display px-4 py-2 rounded-lg bg-teal-400 hover:bg-teal-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                  >
+                    TAKE A BATH [E]
+                  </button>
+                )}
+
+                {hud.mode === 'onfoot' && hud.nearHijackCar && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.hijackStreetCar()}
+                    className="font-display px-4 py-2 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                  >
+                    {`HIJACK ${hud.hijackCarLabel || 'HOVERCAR'} [E]`}
+                  </button>
+                )}
+
                 {hud.mode === 'onfoot' && hud.nearTerminal && (
                   <button
                     type="button"
@@ -1061,6 +1144,7 @@ export default function App() {
               onFlushCoolant={() => engineRef.current?.flushDeskPcCoolant()}
               onSolveHash={(choice) => engineRef.current?.solveDeskPcHash(choice)}
               onClaimCredits={() => engineRef.current?.claimDeskPcCredits()}
+              onLaunder={() => engineRef.current?.launderHotCredits()}
               onOpenGarage={() => {
                 engineRef.current?.stepBackFromDeskPc();
                 setTerminalOpen(true);

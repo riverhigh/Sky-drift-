@@ -19,7 +19,7 @@ export type WatchAction =
   | { type: 'cancelSummon' }
   | { type: 'selectSummonVehicle'; vehicle: VehicleId }
   | { type: 'selectVehicle'; vehicle: VehicleId }
-  | { type: 'startMission'; kind: 'courier' | 'checkpoint' | 'taxi' }
+  | { type: 'startMission'; kind: 'courier' | 'checkpoint' | 'taxi' | 'contraband' | 'boost' | 'heist' }
   | { type: 'openGarage' }
   | { type: 'callTaxi' }
   | { type: 'openWardrobe' }

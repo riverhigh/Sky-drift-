@@ -99,6 +99,12 @@ export interface CityWorld {
   holoGlobeGroup: THREE.Group;
   traffic: TrafficAgent[];
   spots: CitySpotInfo[];
+  findNearestGroundCar: (
+    pos: THREE.Vector3,
+    maxDist: number
+  ) => { index: number; pos: THREE.Vector3; yaw: number; archetype: 0 | 1 | 2; label: string } | null;
+  hijackGroundCar: (index: number) => { pos: THREE.Vector3; yaw: number; archetype: 0 | 1 | 2 } | null;
+  checkTrafficCollision: (pos: THREE.Vector3, radius: number) => boolean;
   applyLighting: (tod: TimeOfDay) => void;
   applyDynamicLighting: (state: DynamicLightingState) => void;
   update: (
@@ -2815,6 +2821,72 @@ export function buildCityWorld(
     scene.remove(rainLines);
   };
 
+  const ARCH_LABELS: Record<0 | 1 | 2, string> = {
+    0: 'Commuter Pod',
+    1: 'Aero Coupe',
+    2: 'Sky Taxi',
+  };
+
+  const findNearestGroundCar: CityWorld['findNearestGroundCar'] = (pos, maxDist) => {
+    let bestIdx = -1;
+    let bestD2 = maxDist * maxDist;
+    for (let i = 0; i < groundCars.length; i++) {
+      const c = groundCars[i];
+      const dx = c.pos.x - pos.x;
+      const dz = c.pos.z - pos.z;
+      const dy = Math.abs(c.pos.y - pos.y);
+      if (dy > 4.5) continue;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) return null;
+    const chosen = groundCars[bestIdx];
+    return {
+      index: bestIdx,
+      pos: chosen.pos.clone(),
+      yaw: chosen.yaw,
+      archetype: chosen.archetype,
+      label: ARCH_LABELS[chosen.archetype],
+    };
+  };
+
+  const hijackGroundCar: CityWorld['hijackGroundCar'] = (index) => {
+    const c = groundCars[index];
+    if (!c) return null;
+    const out = { pos: c.pos.clone(), yaw: c.yaw, archetype: c.archetype };
+    // Recycle the hijacked NPC car to the far end of its lane so it doesn't overlap the stolen car
+    c.turning = false;
+    const coord = roadCoords[c.roadIdx];
+    const farCoord = c.dir > 0 ? roadCoords[1] - 35 : roadCoords[roadCoords.length - 2] + 35;
+    if (c.axis === 'x') c.pos.set(farCoord, c.baseHoverY, coord + c.dir * STD_LANE_OFFSET);
+    else c.pos.set(coord - c.dir * STD_LANE_OFFSET, c.baseHoverY, farCoord);
+    writeGroundCarInstance(c);
+    flushHoverBatches();
+    return out;
+  };
+
+  const checkTrafficCollision: CityWorld['checkTrafficCollision'] = (pos, radius) => {
+    const r2 = radius * radius;
+    for (let i = 0; i < groundCars.length; i++) {
+      const c = groundCars[i];
+      if (Math.abs(c.pos.y - pos.y) > 4.0) continue;
+      const dx = c.pos.x - pos.x;
+      const dz = c.pos.z - pos.z;
+      if (dx * dx + dz * dz < r2) return true;
+    }
+    for (let i = 0; i < traffic.length; i++) {
+      const a = traffic[i];
+      if (Math.abs(a.mesh.position.y - pos.y) > 5.0) continue;
+      const dx = a.mesh.position.x - pos.x;
+      const dz = a.mesh.position.z - pos.z;
+      if (dx * dx + dz * dz < (radius + 2.5) * (radius + 2.5)) return true;
+    }
+    return false;
+  };
+
   return {
     root,
     skyMesh,
@@ -2828,6 +2900,9 @@ export function buildCityWorld(
     holoGlobeGroup,
     traffic,
     spots,
+    findNearestGroundCar,
+    hijackGroundCar,
+    checkTrafficCollision,
     applyLighting,
     applyDynamicLighting,
     update,

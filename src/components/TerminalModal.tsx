@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Check, Flag, Package, Car } from 'lucide-react';
+import { X, Check, Flag, Package, Car, ShieldAlert, KeyRound, Database } from 'lucide-react';
 import { ACCENT_PRESETS, VEHICLE_SPECS, type CockpitAccent, type HudSnapshot, type MissionKind, type VehicleId } from '../game/types';
 
 interface TerminalModalProps {
@@ -36,7 +36,10 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
               AEGIS SAFE-01 Terminal
             </h2>
             <p className="text-xs text-slate-400 tabular-nums mt-0.5">
-              {hud.credits.toLocaleString()} CR · {hud.missionsCompleted} missions completed
+              {hud.credits.toLocaleString()} CR
+              {hud.hotCredits > 0 ? <span className="text-rose-400 font-semibold"> · {hud.hotCredits.toLocaleString()} HOT</span> : null}
+              {' · '}
+              {hud.missionsCompleted} contracts completed
             </p>
           </div>
           <button
@@ -227,6 +230,67 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
               </div>
               <span className="text-xs font-display text-emerald-300 tabular-nums shrink-0">320+ CR</span>
             </button>
+
+            <div className="pt-2 border-t border-rose-500/25">
+              <div className="font-display text-[10px] font-bold tracking-widest text-rose-400 uppercase mb-2">
+                Underground Network · Pays HOT CR (Launder at Desk PC)
+              </div>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStartMission('contraband');
+                    onClose();
+                  }}
+                  className="w-full flex items-center justify-between p-3 rounded-lg bg-rose-950/25 border border-rose-400/35 hover:border-rose-400 cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 text-left">
+                    <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+                    <div>
+                      <div className="text-sm font-semibold text-white">Contraband Drop</div>
+                      <div className="text-xs text-slate-400">Smuggle hot cargo past scan sweeps — use Stealth</div>
+                    </div>
+                  </div>
+                  <span className="text-xs font-display text-rose-300 tabular-nums shrink-0">760+ HOT</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStartMission('boost');
+                    onClose();
+                  }}
+                  className="w-full flex items-center justify-between p-3 rounded-lg bg-amber-950/25 border border-amber-400/35 hover:border-amber-400 cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 text-left">
+                    <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
+                    <div>
+                      <div className="text-sm font-semibold text-white">Hot Car Boost</div>
+                      <div className="text-xs text-slate-400">Crack a transponder &amp; deliver to the chop-pad</div>
+                    </div>
+                  </div>
+                  <span className="text-xs font-display text-amber-300 tabular-nums shrink-0">920+ HOT</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStartMission('heist');
+                    onClose();
+                  }}
+                  className="w-full flex items-center justify-between p-3 rounded-lg bg-violet-950/25 border border-violet-400/35 hover:border-violet-400 cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 text-left">
+                    <Database className="w-4 h-4 text-violet-400 shrink-0" />
+                    <div>
+                      <div className="text-sm font-semibold text-white">Data Heist</div>
+                      <div className="text-xs text-slate-400">High-speed relay breach (+2 Heat on extract)</div>
+                    </div>
+                  </div>
+                  <span className="text-xs font-display text-violet-300 tabular-nums shrink-0">1050+ HOT</span>
+                </button>
+              </div>
+            </div>
 
             {/* Rest / Time Cycle Info */}
             <div className="pt-2.5 border-t border-white/10 text-xs text-slate-400">

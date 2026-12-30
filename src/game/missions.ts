@@ -21,6 +21,7 @@ export interface MissionSystem {
   getHudState: (playerPos: THREE.Vector3, playerForward: THREE.Vector3) => MissionStateHUD;
   getTargetWorldPos: (out: THREE.Vector3) => boolean;
   getTargetColor: () => 'cyan' | 'gold' | 'emerald';
+  isCarryingContraband: () => boolean;
   getShardCounts: () => { collected: number; total: number };
   getRemainingShardPositions: () => THREE.Vector3[];
   popBanner: () => MissionBanner | null;
@@ -198,11 +199,17 @@ export function createMissionSystem(
     active = true;
     kind = requestedKind;
 
-    if (requestedKind === 'courier' || requestedKind === 'taxi') {
+    if (
+      requestedKind === 'courier' ||
+      requestedKind === 'taxi' ||
+      requestedKind === 'contraband' ||
+      requestedKind === 'boost'
+    ) {
       const publicPads = getPublicPadIndices();
-      pickupPadIdx = requestedKind === 'taxi'
-        ? publicPads[Math.floor(Math.random() * publicPads.length)]
-        : pickNearestPad(playerPos);
+      pickupPadIdx =
+        requestedKind === 'taxi' || requestedKind === 'contraband' || requestedKind === 'boost'
+          ? publicPads[Math.floor(Math.random() * publicPads.length)]
+          : pickNearestPad(playerPos);
       let farthest = publicPads.find((idx) => idx !== pickupPadIdx) ?? pickupPadIdx;
       let bestDist = 0;
       for (const i of publicPads) {
@@ -215,27 +222,35 @@ export function createMissionSystem(
       }
       destPadIdx = farthest;
       phase = 'pickup';
-      label = requestedKind === 'taxi'
-        ? `Fare Hail · ${landingPads[pickupPadIdx].name}`
-        : `Courier · ${landingPads[pickupPadIdx].name}`;
-      timeLimit = 85;
-      timeRemaining = 85;
+      label =
+        requestedKind === 'taxi'
+          ? `Fare Hail · ${landingPads[pickupPadIdx].name}`
+          : requestedKind === 'contraband'
+            ? `Contraband Pickup · ${landingPads[pickupPadIdx].name}`
+            : requestedKind === 'boost'
+              ? `Boost Target · ${landingPads[pickupPadIdx].name}`
+              : `Courier · ${landingPads[pickupPadIdx].name}`;
+      timeLimit = requestedKind === 'contraband' || requestedKind === 'boost' ? 95 : 85;
+      timeRemaining = timeLimit;
       stepCurrent = 0;
       stepTotal = 2;
       targetWorld.copy(landingPads[pickupPadIdx].position).add(new THREE.Vector3(0, 6, 0));
-      applyMarkerStyle(requestedKind === 'taxi' ? 'emerald' : 'cyan', true);
+      applyMarkerStyle(
+        requestedKind === 'taxi' ? 'emerald' : requestedKind === 'contraband' || requestedKind === 'boost' ? 'gold' : 'cyan',
+        true
+      );
       previewRing.visible = false;
     } else {
       routeCursor = (routeCursor + 1) % checkpointRoutes.length;
       activeRoute = checkpointRoutes[routeCursor];
       phase = 'rings';
-      label = 'Checkpoint Dash';
-      timeLimit = 75;
-      timeRemaining = 75;
+      label = requestedKind === 'heist' ? 'Data Heist Relays' : 'Checkpoint Dash';
+      timeLimit = requestedKind === 'heist' ? 70 : 75;
+      timeRemaining = timeLimit;
       stepCurrent = 0;
       stepTotal = activeRoute.length;
       targetWorld.copy(activeRoute[0]);
-      applyMarkerStyle('cyan', false);
+      applyMarkerStyle(requestedKind === 'heist' ? 'gold' : 'cyan', false);
       if (activeRoute.length > 1) {
         previewRing.visible = true;
         previewRing.position.copy(activeRoute[1]);
@@ -352,48 +367,76 @@ export function createMissionSystem(
     const triggerRadius = phase === 'rings' ? 20 : 22;
     const dist = playerPos.distanceTo(targetWorld);
     if (dist <= triggerRadius) {
-      if (kind === 'courier' || kind === 'taxi') {
+      if (kind === 'courier' || kind === 'taxi' || kind === 'contraband' || kind === 'boost') {
         if (phase === 'pickup') {
           phase = 'deliver';
           stepCurrent = 1;
-          label = kind === 'taxi'
-            ? `Drop-off · ${landingPads[destPadIdx].name}`
-            : `Deliver · ${landingPads[destPadIdx].name}`;
-          timeRemaining = Math.max(timeRemaining, 52);
+          label =
+            kind === 'taxi'
+              ? `Drop-off · ${landingPads[destPadIdx].name}`
+              : kind === 'contraband'
+                ? `Smuggle → ${landingPads[destPadIdx].name}`
+                : kind === 'boost'
+                  ? `Chop-Drop → ${landingPads[destPadIdx].name}`
+                  : `Deliver · ${landingPads[destPadIdx].name}`;
+          timeRemaining = Math.max(timeRemaining, kind === 'contraband' || kind === 'boost' ? 62 : 52);
           targetWorld.copy(landingPads[destPadIdx].position).add(new THREE.Vector3(0, 6, 0));
           applyMarkerStyle('gold', true);
           callbacks.onCheckpoint(1);
         } else {
-          const base = kind === 'taxi' ? 320 : 450;
-          const reward = base + Math.round(timeRemaining * 8);
+          const base =
+            kind === 'taxi'
+              ? 320
+              : kind === 'contraband'
+                ? 760
+                : kind === 'boost'
+                  ? 920
+                  : 450;
+          const reward = base + Math.round(timeRemaining * (kind === 'contraband' || kind === 'boost' ? 11 : 8));
           const doneName = landingPads[destPadIdx].name;
           const doneKind = kind;
+          const title =
+            doneKind === 'taxi'
+              ? 'Fare Dropped Off'
+              : doneKind === 'contraband'
+                ? 'Contraband Delivered (HOT)'
+                : doneKind === 'boost'
+                  ? 'Hot Car Stashed (HOT)'
+                  : 'Delivery Complete';
           cancelMission();
           pendingBanner = {
             id: bannerId++,
             kind: 'complete',
-            title: doneKind === 'taxi' ? 'Fare Dropped Off' : 'Delivery Complete',
-            detail: `Arrived at ${doneName}`,
+            title,
+            detail:
+              doneKind === 'contraband' || doneKind === 'boost'
+                ? `${doneName} · Launder at Safe-01 PC`
+                : `Arrived at ${doneName}`,
             reward,
           };
           callbacks.onComplete(reward, doneKind, doneName);
         }
-      } else if (kind === 'checkpoint') {
+      } else if (kind === 'checkpoint' || kind === 'heist') {
         stepCurrent++;
         if (stepCurrent >= stepTotal) {
-          const reward = 520 + Math.round(timeRemaining * 10);
+          const doneKind = kind;
+          const base = doneKind === 'heist' ? 1050 : 520;
+          const reward = base + Math.round(timeRemaining * (doneKind === 'heist' ? 12 : 10));
           cancelMission();
           pendingBanner = {
             id: bannerId++,
             kind: 'complete',
-            title: 'Checkpoint Dash Cleared',
-            detail: `All ${stepTotal} aerial rings passed`,
+            title: doneKind === 'heist' ? 'Data Heist Extracted (HOT)' : 'Checkpoint Dash Cleared',
+            detail:
+              doneKind === 'heist'
+                ? 'All relay nodes cracked · Launder at PC'
+                : `All ${stepTotal} aerial rings passed`,
             reward,
           };
-          callbacks.onComplete(reward, 'checkpoint', 'Checkpoint Dash');
+          callbacks.onComplete(reward, doneKind, doneKind === 'heist' ? 'Data Heist' : 'Checkpoint Dash');
         } else {
           targetWorld.copy(activeRoute[stepCurrent]);
-          applyMarkerStyle(stepCurrent === stepTotal - 1 ? 'gold' : 'cyan', false);
+          applyMarkerStyle(kind === 'heist' || stepCurrent === stepTotal - 1 ? 'gold' : 'cyan', false);
           if (stepCurrent + 1 < stepTotal) {
             previewRing.visible = true;
             previewRing.position.copy(activeRoute[stepCurrent + 1]);
@@ -468,6 +511,7 @@ export function createMissionSystem(
     getHudState,
     getTargetWorldPos,
     getTargetColor,
+    isCarryingContraband: () => active && (kind === 'contraband' || kind === 'boost' || kind === 'heist') && phase !== 'pickup',
     getShardCounts,
     getRemainingShardPositions,
     popBanner,

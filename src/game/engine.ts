@@ -12,6 +12,7 @@ import type {
   CameraMode,
   CockpitAccent,
   GameMode,
+  HeatState,
   HudSnapshot,
   LandmarkEntry,
   MinimapBlip,
@@ -51,6 +52,7 @@ import { buildCityWorld } from './cityBuilder';
 import { buildSafeHouse } from './safeHouse';
 import { createCockpitRig } from './cockpit';
 import { createMissionSystem } from './missions';
+import { computeHeatState, createInterceptorSystem, type InterceptorSystem } from './interceptors';
 import { buildAeroTaxiMesh, buildExteriorVehicleMesh, spinVehicleRotors } from './vehicles';
 import { FlightAudio } from './audio';
 import { createCombatSystem } from './combat';
@@ -206,6 +208,8 @@ function parseSaveData(raw: string | null): SaveData | null {
       thirst: typeof p.thirst === 'number' && Number.isFinite(p.thirst) ? Math.min(100, Math.max(0, p.thirst)) : 86,
       bagSlots: Array.isArray(p.bagSlots) ? normalizeGrid(p.bagSlots, BAG_SIZE, false) : createDefaultBag(),
       fridgeSlots: Array.isArray(p.fridgeSlots) ? normalizeGrid(p.fridgeSlots, FRIDGE_SIZE, true) : createDefaultFridge(),
+      hotCredits: typeof p.hotCredits === 'number' && Number.isFinite(p.hotCredits) ? Math.max(0, Math.floor(p.hotCredits)) : 0,
+      launderQueue: typeof p.launderQueue === 'number' && Number.isFinite(p.launderQueue) ? Math.max(0, Math.floor(p.launderQueue)) : 0,
       updatedAt: typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt) ? p.updatedAt : Date.now(),
     };
   } catch {
@@ -378,7 +382,24 @@ export class SkylineEngine {
   private nearWardrobe = false;
   private nearBed = false;
   private nearFridge = false;
+  private nearToilet = false;
+  private nearBath = false;
+  private toiletTimer = 0;
+  private bathTimer = 0;
+  private nearHijackCar = false;
+  private hijackCarIndex = -1;
+  private hijackCarLabel = '';
   private nearElevator = false;
+  private interceptors: InterceptorSystem | null = null;
+  private heatLevel = 0;
+  private heatState: HeatState = 'clear';
+  private heatCooldownTimer = 0;
+  private safeHouseCompromised = false;
+  private hotCredits = 0;
+  private launderQueue = 0;
+  private launderTimer = 0;
+  private trafficHeatCooldown = 0;
+  private lastContrabandScanTimer = 0;
   private hunger = 88;
   private thirst = 86;
   private bagSlots: (InventorySlot | null)[] = createDefaultBag();
@@ -801,6 +822,7 @@ export class SkylineEngine {
       this.scene.add(this.summonRingMesh);
 
       this.combat = createCombatSystem(this.scene, this.safeHouse.roofY);
+      this.interceptors = createInterceptorSystem(this.scene);
 
       this.missions = createMissionSystem(
         this.scene,
@@ -966,7 +988,10 @@ export class SkylineEngine {
       }
       if (code === 'KeyP') this.toggleWatch();
       if (code === 'KeyE' && this.nearParkedVehicle) this.boardVehicle();
+      else if (code === 'KeyE' && this.nearHijackCar) this.hijackStreetCar();
       else if (code === 'KeyE' && this.nearElevator) this.rideElevator();
+      else if (code === 'KeyE' && this.nearToilet) this.useToilet();
+      else if (code === 'KeyE' && this.nearBath) this.takeBath();
       else if (code === 'KeyE' && this.nearBed) this.restOnBed();
       else if (code === 'KeyE' && this.nearTerminal) this.openDeskPc();
       if (code === 'KeyH') this.toggleHolster();
@@ -1221,6 +1246,8 @@ export class SkylineEngine {
     this.save.thirst = Math.round(this.thirst * 10) / 10;
     this.save.bagSlots = this.bagSlots.map((s) => (s ? { ...s } : null));
     this.save.fridgeSlots = this.fridgeSlots.map((s) => (s ? { ...s } : null));
+    this.save.hotCredits = Math.floor(this.hotCredits);
+    this.save.launderQueue = Math.floor(this.launderQueue);
     this.save.updatedAt = Date.now();
     writeSlotSave(this.activeSlot, this.save);
   }
@@ -1277,6 +1304,14 @@ export class SkylineEngine {
     this.fridgeSlots = Array.isArray(this.save.fridgeSlots)
       ? normalizeGrid(this.save.fridgeSlots, FRIDGE_SIZE, true)
       : createDefaultFridge();
+    this.hotCredits = Math.max(0, Math.floor(this.save.hotCredits ?? 0));
+    this.launderQueue = Math.max(0, Math.floor(this.save.launderQueue ?? 0));
+    this.launderTimer = this.launderQueue > 0 ? 18 : 0;
+    this.heatLevel = 0;
+    this.heatState = 'clear';
+    this.heatCooldownTimer = 0;
+    this.safeHouseCompromised = false;
+    this.interceptors?.reset();
     this.safeHouse?.syncFridgeItems(countGridItems(this.fridgeSlots));
     this.applyDynamicAtmosphere(0);
   }
@@ -1621,11 +1656,108 @@ export class SkylineEngine {
       case 'claim':
         this.claimDeskPcCredits();
         break;
+      case 'launder':
+        this.launderHotCredits();
+        break;
       case 'openGarage':
         this.stepBackFromDeskPc();
         this.uiCallbacks.onOpenGarage?.();
         break;
     }
+  }
+
+  public addHeat(amount: number, reason: string): void {
+    const prevLevel = this.heatLevel;
+    this.heatLevel = Math.min(5, Math.max(0, this.heatLevel + amount));
+    this.heatState = 'pursuit';
+    this.heatCooldownTimer = 0;
+    if (this.heatLevel > prevLevel) {
+      this.audio.playHeatAlert(this.heatLevel);
+      this.showBanner('fail', `HEAT LEVEL ${this.heatLevel}/5`, reason);
+      this.deskPc.addLog(formatGameClock(this.save.dayTime), 'sys', `Wanted Heat ${this.heatLevel}: ${reason}`);
+    }
+    this.emitHud();
+  }
+
+  public launderHotCredits(): void {
+    this.audio.unlock();
+    if (this.launderQueue > 0) {
+      this.showBanner('info', 'Laundering Active', 'Wait for current batch to finish');
+      return;
+    }
+    const amt = Math.floor(this.hotCredits);
+    if (amt <= 0) {
+      this.showBanner('info', 'No Hot Credits', 'Complete underground contracts to earn HOT CR');
+      return;
+    }
+    this.hotCredits -= amt;
+    this.launderQueue = Math.max(1, Math.round(amt * 0.9)); // 10% laundering fee
+    this.launderTimer = 18; // ~18s (faster if PC stays on)
+    this.deskPc.addLog(formatGameClock(this.save.dayTime), 'miner', `Started laundering ${amt} HOT CR → ${this.launderQueue} CR.`);
+    this.audio.playChime(2);
+    this.showBanner('info', 'Laundering Started', `${this.launderQueue} CR clean in ~18s (10% fee)`);
+    this.persistCurrentSave();
+    this.emitHud();
+  }
+
+  public useToilet(): void {
+    if (!this.nearToilet || this.toiletTimer > 0) return;
+    this.audio.unlock();
+    this.toiletTimer = 3.0;
+    this.safeHouse?.setToiletActive(true);
+    this.thirst = Math.max(8, this.thirst - 3);
+    this.sprintBuffSec = Math.max(this.sprintBuffSec, 20);
+    this.showBanner('info', 'Relief!', 'Taking a quick leak & flushing…');
+    window.setTimeout(() => {
+      this.audio.playToiletFlush();
+    }, 1450);
+    this.emitHud();
+  }
+
+  public takeBath(): void {
+    if (!this.nearBath || this.bathTimer > 0) return;
+    this.audio.unlock();
+    this.bathTimer = 3.8;
+    this.safeHouse?.setBathActive(true);
+    this.audio.playBathSplash();
+    this.thirst = Math.min(100, this.thirst + 14);
+    this.hunger = Math.min(100, this.hunger + 6);
+    this.sprintBuffSec = Math.max(this.sprintBuffSec, 45);
+    if (this.heatLevel > 0 && !this.safeHouseCompromised) {
+      this.heatCooldownTimer += 10;
+    }
+    this.showBanner('complete', 'Warm Soaking Bath', 'Refreshed & relaxed · Stamina boosted');
+    this.persistCurrentSave();
+    this.emitHud();
+  }
+
+  public hijackStreetCar(): void {
+    if (!this.nearHijackCar || this.hijackCarIndex < 0 || !this.city) return;
+    this.audio.unlock();
+    const taken = this.city.hijackGroundCar(this.hijackCarIndex);
+    if (!taken) return;
+    this.nearHijackCar = false;
+    this.hijackCarIndex = -1;
+    // Switch player into driving the stolen hovercar directly on the street!
+    const vehicleMap: Record<0 | 1 | 2, VehicleId> = { 0: 'spectre', 1: 'phantomgt', 2: 'spectre' };
+    const stolenVehicle = vehicleMap[taken.archetype];
+    this.mode = 'playing';
+    this.seat = 'driver';
+    this.position.set(taken.pos.x, Math.max(2.6, taken.pos.y + 1.4), taken.pos.z);
+    this.yaw = taken.yaw;
+    this.pitch = 0;
+    this.roll = 0;
+    this.velocity.set(-Math.sin(this.yaw) * 14, 0, -Math.cos(this.yaw) * 14);
+    this.autoLanded = false;
+    this.landedOnSafeHouse = false;
+    this.switches.ignition = true;
+    this.cockpit?.setVehicleView(stolenVehicle);
+    this.rebuildParkedVehicle();
+    if (this.parkedVehicleMesh) this.parkedVehicleMesh.visible = false;
+    this.audio.playHijackAlarm();
+    this.audio.playIgnitionOn();
+    this.addHeat(2, `Hijacked ${this.hijackCarLabel || 'Hovercar'}!`);
+    this.emitHud();
   }
 
   public flushDeskPcCoolant(): void {
@@ -2451,6 +2583,9 @@ export class SkylineEngine {
       }
       this.recoilKickPitch += 0.008;
       this.bumpShake = Math.max(this.bumpShake, 0.14);
+      if (this.heatLevel < 1) {
+        this.addHeat(1, 'Public weapons discharge');
+      }
     } else if (this.mode === 'onfoot') {
       if (!this.weaponEquipped || !this.save.equippedWeapon || !this.viewModel) return;
       if (this.ammo <= 0) {
@@ -2486,6 +2621,9 @@ export class SkylineEngine {
         this.combat.spawnBolt(muzzle, dir, false);
       }
       this.recoilKickPitch += wSpec.dualShot ? 0.028 : 0.02;
+      if (this.position.y < 140) {
+        this.addHeat(1, 'Discharged weapon in public');
+      }
       this.emitHud();
     }
   }
@@ -3054,6 +3192,9 @@ export class SkylineEngine {
         blips.push({ x: sp.position.x, z: sp.position.z, kind: 'pad', color: sp.accentCss });
       }
     }
+    if (this.interceptors && this.heatLevel > 0) {
+      blips.push(...this.interceptors.getMinimapBlips());
+    }
     return {
       playerX: this.position.x,
       playerZ: this.position.z,
@@ -3596,11 +3737,26 @@ export class SkylineEngine {
       nearWardrobe: this.nearWardrobe,
       nearBed: this.nearBed,
       nearFridge: this.nearFridge,
+      nearToilet: this.nearToilet,
+      nearBath: this.nearBath,
+      nearHijackCar: this.nearHijackCar,
+      hijackCarLabel: this.hijackCarLabel,
       nearElevator: this.nearElevator,
       elevatorFloor: this.elevatorFloor,
       elevatorState: this.elevatorState,
       nearParkedVehicle: this.nearParkedVehicle,
       landedOnSafeHouse: this.landedOnSafeHouse,
+      heatLevel: this.heatLevel,
+      heatState: this.heatState,
+      heatCooldownProgress:
+        this.heatLevel > 0 && this.heatState === 'searching'
+          ? Math.min(1, this.heatCooldownTimer / 16)
+          : 0,
+      safeHouseCompromised: this.safeHouseCompromised,
+      hotCredits: Math.floor(this.hotCredits),
+      launderQueue: Math.floor(this.launderQueue),
+      launderProgress: this.launderQueue > 0 ? Math.min(1, 1 - this.launderTimer / 18) : 0,
+      carryingContraband: this.missions?.isCarryingContraband() ?? false,
       sleepFade: this.sleepFade,
       wakingUp: this.wakeUpActive || this.pendingRest,
       taxiSummoned: this.taxiSummoned,
@@ -4254,6 +4410,15 @@ export class SkylineEngine {
       this.position.addScaledVector(this.velocity, dt);
       if (this.city) {
         this.resolveCollisions(this.city.colliders);
+        if (this.trafficHeatCooldown > 0) this.trafficHeatCooldown -= dt;
+        const speedNow = Math.hypot(this.velocity.x, this.velocity.z);
+        if (speedNow > 24 && this.trafficHeatCooldown <= 0 && this.city.checkTrafficCollision(this.position, 4.4)) {
+          this.trafficHeatCooldown = 5.5;
+          this.bumpShake = Math.max(this.bumpShake, 0.72);
+          this.audio.playBump();
+          this.velocity.multiplyScalar(0.58);
+          this.addHeat(1, 'Hit-and-run traffic collision');
+        }
       }
       // Hard impact detection when slamming into street or rooftop with engine OFF
       if (!this.switches.ignition && !this.autoLanded && prevVy < -11 && this.velocity.y > prevVy + 8) {
@@ -4407,9 +4572,136 @@ export class SkylineEngine {
       this.nearWardrobe = shState.nearWardrobe;
       this.nearBed = shState.nearBed;
       this.nearFridge = shState.nearFridge;
+      this.nearToilet = shState.nearToilet;
+      this.nearBath = shState.nearBath;
       this.nearElevator = shState.nearElevator;
       this.elevatorFloor = shState.elevatorFloor;
       this.elevatorState = shState.elevatorState;
+    }
+
+    // Active bathroom timers
+    if (this.toiletTimer > 0) {
+      this.toiletTimer -= dt;
+      if (this.toiletTimer <= 0) {
+        this.toiletTimer = 0;
+        this.safeHouse?.setToiletActive(false);
+        this.emitHud();
+      }
+    }
+    if (this.bathTimer > 0) {
+      this.bathTimer -= dt;
+      if (this.bathTimer <= 0) {
+        this.bathTimer = 0;
+        this.safeHouse?.setBathActive(false);
+        this.emitHud();
+      }
+    }
+
+    // Street hover-car hijack proximity check when on foot at street level
+    if (this.mode === 'onfoot' && this.position.y < 14 && this.city) {
+      const nearest = this.city.findNearestGroundCar(this.position, 7.2);
+      if (nearest) {
+        this.nearHijackCar = true;
+        this.hijackCarIndex = nearest.index;
+        this.hijackCarLabel = nearest.label;
+      } else {
+        this.nearHijackCar = false;
+        this.hijackCarIndex = -1;
+      }
+    } else {
+      this.nearHijackCar = false;
+      this.hijackCarIndex = -1;
+    }
+
+    // Update Crypto Laundering timer (faster when Desk PC is powered on)
+    if (this.launderQueue > 0) {
+      const speedMult = this.deskPc.getState() === 'on' ? 1.0 : 0.45;
+      this.launderTimer -= dt * speedMult;
+      if (this.launderTimer <= 0) {
+        const payout = this.launderQueue;
+        this.launderQueue = 0;
+        this.launderTimer = 0;
+        this.save.credits += payout;
+        this.persistCurrentSave();
+        this.audio.playMissionComplete();
+        this.showBanner('complete', 'Laundering Complete', 'Clean credits deposited to wallet', payout);
+        this.deskPc.addLog(formatGameClock(this.save.dayTime), 'miner', `Laundered +${payout} CLEAN CR!`);
+        this.emitHud();
+      }
+    }
+
+    // Aerial Interceptor Pursuit AI & Heat Cooldown
+    const carryingHot = this.missions?.isCarryingContraband() ?? false;
+    if (carryingHot && this.mode === 'playing' && this.position.y > 42 && !this.switches.stealth) {
+      this.lastContrabandScanTimer += dt;
+      if (this.lastContrabandScanTimer > 12 && this.heatLevel < 2) {
+        this.lastContrabandScanTimer = 0;
+        this.addHeat(1, 'Contraband scan sweep triggered');
+      }
+    } else {
+      this.lastContrabandScanTimer = 0;
+    }
+
+    if (this.interceptors && this.city) {
+      const res = this.interceptors.update(
+        dt,
+        this.elapsed,
+        this.heatLevel,
+        this.position,
+        this.switches.stealth,
+        this.city.colliders
+      );
+      if (this.heatLevel > 0) {
+        this.heatState = computeHeatState(this.heatLevel, res.hasLineOfSight);
+        const insideSafeHouse =
+          this.landedOnSafeHouse ||
+          (this.mode === 'onfoot' &&
+            this.safeHouse !== null &&
+            this.position.y > this.safeHouse.roofY - 1 &&
+            this.position.x >= 76 &&
+            this.position.x <= 128 &&
+            this.position.z >= 52 &&
+            this.position.z <= 114);
+
+        if (insideSafeHouse) {
+          if (res.hasLineOfSight) {
+            this.safeHouseCompromised = true;
+          } else if (!this.safeHouseCompromised) {
+            this.heatCooldownTimer += dt * 2.6;
+          } else {
+            this.heatCooldownTimer += dt * 0.9;
+          }
+        } else {
+          if (res.hasLineOfSight) {
+            this.heatCooldownTimer = Math.max(0, this.heatCooldownTimer - dt * 1.4);
+          } else {
+            const stealthMult = this.switches.stealth ? 2.1 : 1.0;
+            const lowCoverMult = this.position.y < 14 ? 1.45 : 1.0;
+            this.heatCooldownTimer += dt * stealthMult * lowCoverMult;
+            if (this.safeHouseCompromised && this.heatCooldownTimer > 4) {
+              this.safeHouseCompromised = false;
+            }
+          }
+        }
+
+        if (this.heatCooldownTimer >= 16) {
+          this.heatCooldownTimer = 0;
+          this.heatLevel = Math.max(0, this.heatLevel - 1);
+          if (this.heatLevel === 0) {
+            this.heatState = 'clear';
+            this.safeHouseCompromised = false;
+            this.showBanner('info', 'Heat Cleared', 'Pursuit lost — airspace clear');
+            this.audio.playChime(3);
+          } else {
+            this.showBanner('info', `Heat Dropping · ${this.heatLevel}/5`, 'Stay hidden or use Stealth mode');
+          }
+          this.emitHud();
+        }
+      } else {
+        this.heatState = 'clear';
+        this.heatCooldownTimer = 0;
+        this.safeHouseCompromised = false;
+      }
     }
 
     // Animate summoned Aero-Taxi hovering in beside Safe House pad
@@ -4646,10 +4938,21 @@ export class SkylineEngine {
     if (this.missions && this.mode === 'playing') {
       this.missions.update(dt, this.elapsed, this.position, _forward, {
         onComplete: (reward, kind) => {
-          this.save.credits += reward;
+          const isDirty = kind === 'contraband' || kind === 'boost' || kind === 'heist';
+          if (isDirty) {
+            this.hotCredits += reward;
+            this.addHeat(kind === 'heist' ? 2 : 1, `${kind.toUpperCase()} contract flagged`);
+            this.deskPc.addLog(
+              formatGameClock(this.save.dayTime),
+              'mission',
+              `Completed ${kind} (+${reward} HOT CR — launder at PC).`
+            );
+          } else {
+            this.save.credits += reward;
+            this.deskPc.addLog(formatGameClock(this.save.dayTime), 'mission', `Completed ${kind} (+${reward} CR).`);
+          }
           this.save.streak += 1;
           this.save.missionsCompleted += 1;
-          this.deskPc.addLog(formatGameClock(this.save.dayTime), 'mission', `Completed ${kind} (+${reward} CR).`);
           this.persistCurrentSave();
           this.audio.playMissionComplete();
           if (kind === 'taxi' && this.taxiDuty) {
@@ -4785,9 +5088,18 @@ export class SkylineEngine {
     const pcBootJustFinished = this.deskPc.update(dt, {
       clockLabel: formatGameClock(this.save.dayTime),
       credits: this.save.credits,
+      hotCredits: this.hotCredits,
+      launderQueue: this.launderQueue,
+      launderProgress: this.launderQueue > 0 ? Math.min(1, 1 - this.launderTimer / 18) : 0,
       activeVehicle: this.save.activeVehicle,
       ownedVehicles: this.save.ownedVehicles,
-      padStatus: this.remoteReturnStatus === 'returning' ? 'INBOUND' : this.landedOnSafeHouse ? 'DOCKED' : 'READY',
+      padStatus: this.safeHouseCompromised
+        ? 'COMPROMISED'
+        : this.remoteReturnStatus === 'returning'
+          ? 'INBOUND'
+          : this.landedOnSafeHouse
+            ? 'DOCKED'
+            : 'READY',
       safeHouseDist: this.safeHouseDist,
       autopilotLabel: this.autopilotLabel,
       autopilotPhase: this.autopilotPhase,
@@ -4878,6 +5190,7 @@ export class SkylineEngine {
     this.deskPc.dispose();
     this.audio.dispose();
     this.combat?.dispose();
+    this.interceptors?.dispose();
     this.viewModel?.dispose();
     this.missions?.dispose();
     this.cockpit?.dispose();

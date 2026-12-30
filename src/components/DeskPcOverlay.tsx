@@ -13,6 +13,7 @@ interface DeskPcOverlayProps {
   onFlushCoolant: () => void;
   onSolveHash: (choice: string) => void;
   onClaimCredits: () => void;
+  onLaunder: () => void;
   onOpenGarage: () => void;
 }
 
@@ -43,6 +44,7 @@ export function DeskPcOverlay({
   onFlushCoolant,
   onSolveHash,
   onClaimCredits,
+  onLaunder,
   onOpenGarage,
 }: DeskPcOverlayProps) {
   const canClaim = Math.floor(hud.pcMinedBalance) > 0;
@@ -78,6 +80,9 @@ export function DeskPcOverlay({
           </div>
           <div className="flex items-center gap-3 text-[11px] font-display tabular-nums text-slate-200 shrink-0">
             <span className="text-amber-300 font-semibold">{hud.credits.toLocaleString()} CR</span>
+            {hud.hotCredits > 0 && (
+              <span className="text-rose-400 font-bold">{hud.hotCredits.toLocaleString()} HOT</span>
+            )}
             <span className="text-slate-400 hidden sm:inline">{hud.clockLabel}</span>
           </div>
         </div>
@@ -481,20 +486,63 @@ export function DeskPcOverlay({
                     </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {[1, 2].map((slot) => (
-                      <div
-                        key={slot}
-                        className="rounded-lg border border-dashed border-slate-700 bg-slate-900/40 p-6 flex flex-col items-center justify-center text-center gap-1"
-                      >
-                        <HardDrive className="w-5 h-5 text-slate-500" />
-                        <div className="font-display text-xs font-bold tracking-wider text-slate-400">
-                          RESERVED SLOT
+                    <div className="rounded-lg border border-amber-400/45 bg-amber-950/20 p-4 flex flex-col justify-between gap-3">
+                      <div>
+                        <div className="font-display text-xs font-bold tracking-wider text-amber-300">
+                          CRYPTO LAUNDERER
                         </div>
-                        <div className="text-[10px] font-mono text-slate-500">
-                          MODULE BAY 0{slot} · EMPTY
+                        <div className="text-[11px] font-mono text-slate-300 mt-1">
+                          HOT CR: <span className="text-rose-300 font-bold">{hud.hotCredits.toLocaleString()}</span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          Converts dirty contract payouts into clean CR (10% fee). Runs faster while PC stays ON.
                         </div>
                       </div>
-                    ))}
+                      {hud.launderQueue > 0 ? (
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10px] font-mono text-amber-200">
+                            <span>WASHING {hud.launderQueue} CR</span>
+                            <span>{Math.round(hud.launderProgress * 100)}%</span>
+                          </div>
+                          <div className="w-full h-2 rounded bg-slate-900 overflow-hidden">
+                            <div
+                              className="h-full bg-amber-400 transition-all duration-150"
+                              style={{ width: `${Math.round(hud.launderProgress * 100)}%` }}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={hud.hotCredits <= 0}
+                          onClick={onLaunder}
+                          className="font-display w-full py-2 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 text-xs font-bold cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          {hud.hotCredits > 0 ? `LAUNDER ${hud.hotCredits} HOT CR` : 'NO HOT CREDITS'}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="rounded-lg border border-sky-400/35 bg-slate-900/55 p-4 flex flex-col justify-between gap-3">
+                      <div>
+                        <div className="font-display text-xs font-bold tracking-wider text-sky-300">
+                          UNDERGROUND UPLINK
+                        </div>
+                        <div className="text-[11px] text-slate-300 mt-1">
+                          Access high-risk Contraband Drops, Hot Car Boosts &amp; Data Heists.
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-1 font-mono">
+                          PAD: {hud.safeHouseCompromised ? 'COMPROMISED' : hud.landedOnSafeHouse ? 'DOCKED' : 'CLEAR'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onOpenGarage}
+                        className="font-display w-full py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-bold cursor-pointer"
+                      >
+                        OPEN CONTRACTS
+                      </button>
+                    </div>
                   </div>
                 </>
               )}

@@ -145,7 +145,9 @@ export const TECH_MODULES: TechModuleSpec[] = [
   },
 ];
 
-export type MissionKind = 'courier' | 'checkpoint' | 'taxi';
+export type MissionKind = 'courier' | 'checkpoint' | 'taxi' | 'contraband' | 'boost' | 'heist';
+
+export type HeatState = 'clear' | 'searching' | 'pursuit';
 
 export type GameMode = 'title' | 'playing' | 'onfoot' | 'taxiRide';
 
@@ -318,7 +320,7 @@ export interface MinimapBuilding {
 export interface MinimapBlip {
   x: number;
   z: number;
-  kind: 'safehouse' | 'target' | 'shard' | 'taxi' | 'pad';
+  kind: 'safehouse' | 'target' | 'shard' | 'taxi' | 'pad' | 'interceptor';
   color: string;
 }
 
@@ -414,11 +416,23 @@ export interface HudSnapshot {
   nearWardrobe: boolean;
   nearBed: boolean;
   nearFridge: boolean;
+  nearToilet: boolean;
+  nearBath: boolean;
+  nearHijackCar: boolean;
+  hijackCarLabel: string;
   nearElevator: boolean;
   elevatorFloor: 'penthouse' | 'ground';
   elevatorState: 'idle_ph' | 'closing' | 'transit_down' | 'idle_ground' | 'transit_up' | 'opening';
   nearParkedVehicle: boolean;
   landedOnSafeHouse: boolean;
+  heatLevel: number; // 0..5
+  heatState: HeatState;
+  heatCooldownProgress: number; // 0..1 while losing heat
+  safeHouseCompromised: boolean;
+  hotCredits: number;
+  launderQueue: number;
+  launderProgress: number; // 0..1
+  carryingContraband: boolean;
   sleepFade: number; // 0..1 overlay fade during rest/wake
   wakingUp: boolean;
   taxiSummoned: boolean;
@@ -517,6 +531,8 @@ export interface SaveData {
   thirst?: number;
   bagSlots?: (InventorySlot | null)[];
   fridgeSlots?: (InventorySlot | null)[];
+  hotCredits?: number;
+  launderQueue?: number;
 }
 
 export interface TouchInputState {
