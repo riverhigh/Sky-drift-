@@ -67,6 +67,7 @@ import {
   DeskPcController,
   type PcAppId,
   type PcHitAction,
+  type PcSecAppId,
   type PcThrottleMode,
 } from './deskPc';
 import type { CitySpotInfo, CitySpotItem } from './citySpots';
@@ -672,6 +673,7 @@ export class SkylineEngine {
         rigTemp: this.save.rigTemp,
       });
       this.safeHouse.setPcTexture(this.deskPc.texture);
+      this.safeHouse.setSecondaryPcTexture(this.deskPc.secondaryTexture);
       this.safeHouse.syncPcVisualState(this.deskPc.getState());
       this.hunger = typeof this.save.hunger === 'number' ? THREE.MathUtils.clamp(this.save.hunger, 0, 100) : 88;
       this.thirst = typeof this.save.thirst === 'number' ? THREE.MathUtils.clamp(this.save.thirst, 0, 100) : 86;
@@ -1062,6 +1064,16 @@ export class SkylineEngine {
         if (sHits.length > 0) {
           if (this.pcFocused && sHits[0].uv) {
             const act = this.deskPc.hitTestUv(sHits[0].uv.x, sHits[0].uv.y);
+            if (act) this.handleDeskPcAction(act);
+          } else {
+            this.openDeskPc();
+          }
+          return;
+        }
+        const s2Hits = _raycaster.intersectObject(pc.secondaryScreenMesh, false);
+        if (s2Hits.length > 0) {
+          if (this.pcFocused && s2Hits[0].uv) {
+            const act = this.deskPc.hitTestSecondaryUv(s2Hits[0].uv.x, s2Hits[0].uv.y);
             if (act) this.handleDeskPcAction(act);
           } else {
             this.openDeskPc();
@@ -1601,6 +1613,13 @@ export class SkylineEngine {
     this.emitHud();
   }
 
+  public setDeskPcSecondaryApp(app: PcSecAppId): void {
+    this.audio.unlock();
+    this.deskPc.setSecondaryApp(app);
+    this.audio.playSwitchClick(true);
+    this.emitHud();
+  }
+
   public setDeskPcThrottle(mode: PcThrottleMode): void {
     this.audio.unlock();
     this.deskPc.setThrottleMode(mode, formatGameClock(this.save.dayTime));
@@ -1640,6 +1659,9 @@ export class SkylineEngine {
         break;
       case 'selectApp':
         this.setDeskPcApp(action.app);
+        break;
+      case 'selectSecApp':
+        this.setDeskPcSecondaryApp(action.app);
         break;
       case 'setThrottle':
         this.setDeskPcThrottle(action.mode);
@@ -2520,6 +2542,9 @@ export class SkylineEngine {
     ws.activeVehicle = this.save.activeVehicle;
     ws.remoteReturnStatus = this.remoteReturnStatus;
     ws.remoteReturnDist = Math.round(this.remoteReturnDist);
+    ws.hotCredits = Math.floor(this.hotCredits);
+    ws.heatLevel = Math.floor(this.heatLevel);
+    ws.heatState = this.heatState;
     return ws;
   }
 
@@ -5085,6 +5110,7 @@ export class SkylineEngine {
     });
 
     // Tick background Desk PC simulation & miner (runs even while flying/on street!)
+    const pcMissionHud = this.missions ? this.missions.getHudState(this.position, _forward) : null;
     const pcBootJustFinished = this.deskPc.update(dt, {
       clockLabel: formatGameClock(this.save.dayTime),
       credits: this.save.credits,
@@ -5107,6 +5133,12 @@ export class SkylineEngine {
       shardsTotal: this.missions?.getShardCounts().total ?? 12,
       missionsCompleted: this.save.missionsCompleted,
       weather: this.weather,
+      heatLevel: this.heatLevel,
+      heatState: this.heatState,
+      safeHouseCompromised: this.safeHouseCompromised,
+      missionLabel: pcMissionHud?.label ?? 'Free Roam',
+      missionActive: pcMissionHud?.active ?? false,
+      bankBalance: Math.floor(this.save.bankBalance ?? 0),
     });
     if (pcBootJustFinished) {
       this.safeHouse?.syncPcVisualState(this.deskPc.getState());

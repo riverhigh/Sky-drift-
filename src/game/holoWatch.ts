@@ -14,6 +14,7 @@ import { ACCENT_PRESETS, SUIT_TIERS, VEHICLE_SPECS, WEAPON_SPECS } from './types
 
 export type WatchAction =
   | { type: 'openWatch' }
+  | { type: 'openMissions' }
   | { type: 'openNav' }
   | { type: 'toggleSummon' }
   | { type: 'cancelSummon' }
@@ -67,6 +68,9 @@ export interface HoloWatchState {
   activeVehicle: VehicleId;
   remoteReturnStatus?: 'idle' | 'returning' | 'docked';
   remoteReturnDist?: number;
+  hotCredits?: number;
+  heatLevel?: number;
+  heatState?: 'clear' | 'searching' | 'pursuit';
 }
 
 interface HitRect {
@@ -406,7 +410,7 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
   const _upY = new THREE.Vector3();
 
   let hitRects: HitRect[] = [];
-  let subView: 'home' | 'summon' = 'home';
+  let subView: 'home' | 'summon' | 'missions' = 'home';
   let activePage: 0 | 1 | 2 = 0; // 0 = APPS, 1 = WORLD, 2 = STATS
   let slideOffset = 0; // subtle visual slide feedback when swiping
   let openAnim = 0;
@@ -604,17 +608,17 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
         !state.onFoot && state.summonStatus === 'idle'
       );
 
-      // 3. MISSIONS (full-width hero tile)
+      // 3. MISSIONS (full-width hero tile opening standard + underground contracts)
       drawTile(
         gx0,
         322,
         448,
         134,
         'MISSIONS',
-        'COURIER RUN',
+        'UNDERGROUND & JOBS',
         '#fbbf24',
         'rgba(15, 23, 42, 0.72)',
-        { type: 'startMission', kind: 'courier' }
+        { type: 'openMissions' }
       );
 
       // Quick mission & taxi row
@@ -758,8 +762,18 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
       ctx.fillStyle = '#fde68a';
       ctx.font = '700 22px Oxanium, system-ui, sans-serif';
       ctx.fillText(`${state.credits.toLocaleString()} CR`, 52, 204);
-      ctx.fillStyle = '#34d399';
-      ctx.fillText(`SHARDS ${state.shardsCollected ?? 0}/${state.shardsTotal ?? 12}`, 260, 204);
+      if ((state.hotCredits ?? 0) > 0 || (state.heatLevel ?? 0) > 0) {
+        ctx.fillStyle = '#fb7185';
+        ctx.font = '700 18px Oxanium, system-ui, sans-serif';
+        ctx.fillText(
+          `HOT ${(state.hotCredits ?? 0).toLocaleString()} · HEAT ${state.heatLevel ?? 0}/5`,
+          235,
+          204
+        );
+      } else {
+        ctx.fillStyle = '#34d399';
+        ctx.fillText(`SHARDS ${state.shardsCollected ?? 0}/${state.shardsTotal ?? 12}`, 260, 204);
+      }
 
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '600 15px "Plus Jakarta Sans", system-ui, sans-serif';
@@ -924,6 +938,77 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
         'rgba(30, 41, 59, 0.85)',
         { type: 'openWatch' }
       );
+    } else if (subView === 'missions') {
+      // MISSIONS & UNDERGROUND CONTRACTS SUB-VIEW
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '700 15px Oxanium, system-ui, sans-serif';
+      ctx.fillText('STANDARD JOBS (CLEAN CR)', 34, 152);
+
+      const cw = 140;
+      const ch = 104;
+      const drawJob = (
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        title: string,
+        sub: string,
+        col: string,
+        kind: 'courier' | 'checkpoint' | 'taxi' | 'contraband' | 'boost' | 'heist'
+      ) => {
+        roundRectPath(x, y, w, h, 14);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+        ctx.fill();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '700 17px Oxanium, system-ui, sans-serif';
+        ctx.fillText(title, x + w * 0.5, y + h * 0.4);
+        ctx.fillStyle = col;
+        ctx.font = '600 12px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText(sub, x + w * 0.5, y + h * 0.68);
+        hitRects.push({ x0: x, y0: y, x1: x + w, y1: y + h, action: { type: 'startMission', kind } });
+      };
+
+      drawJob(32, 168, cw, ch, 'COURIER', 'ROOFTOP DROP', '#38bdf8', 'courier');
+      drawJob(186, 168, cw, ch, 'DASH RUN', 'RINGS RACE', '#fbbf24', 'checkpoint');
+      drawJob(340, 168, cw, ch, 'TAXI DUTY', 'PASSENGER', '#34d399', 'taxi');
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#fb7185';
+      ctx.font = '700 15px Oxanium, system-ui, sans-serif';
+      ctx.fillText('UNDERGROUND (HOT CR · RAISES HEAT)', 34, 304);
+
+      drawJob(32, 320, 216, 86, 'CONTRABAND', 'DODGE SCANS · +HOT', '#fb923c', 'contraband');
+      drawJob(264, 320, 216, 86, 'CAR BOOST', 'STEAL RIDE · +HOT', '#f43f5e', 'boost');
+      drawJob(32, 420, 448, 86, 'DATA HEIST', 'HIGH-RISK EXTRACTION · +HOT CR', '#c084fc', 'heist');
+
+      drawTile(
+        32,
+        526,
+        216,
+        74,
+        'TERMINAL',
+        'CONTRACTS & FLEET',
+        '#38bdf8',
+        'rgba(15, 23, 42, 0.85)',
+        { type: 'openGarage' }
+      );
+      drawTile(
+        264,
+        526,
+        216,
+        74,
+        'BACK',
+        'HOME DECK',
+        '#94a3b8',
+        'rgba(30, 41, 59, 0.85)',
+        { type: 'openWatch' }
+      );
     }
 
     // Swipe hint / page dots footer
@@ -973,6 +1058,12 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
         }
         if (r.action.type === 'toggleSummon' && subView === 'home') {
           subView = 'summon';
+          lastSig = '';
+          lastRedraw = -10;
+          return { type: 'openWatch' };
+        }
+        if (r.action.type === 'openMissions') {
+          subView = 'missions';
           lastSig = '';
           lastRedraw = -10;
           return { type: 'openWatch' };
@@ -1122,6 +1213,9 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
       Math.round(state.summonBearingDeg / 8),
       state.remoteReturnStatus ?? 'idle',
       Math.round(state.remoteReturnDist ?? 0),
+      state.hotCredits ?? 0,
+      state.heatLevel ?? 0,
+      state.heatState ?? 'clear',
     ].join('|');
 
     if (sig !== lastSig && elapsed - lastRedraw > 0.08) {

@@ -1,5 +1,6 @@
-import { Cpu, Flame, HardDrive, Monitor, Power, ScrollText, Shield, Snowflake, Thermometer, Zap } from 'lucide-react';
-import { PC_APPS, type PcAppId, type PcThrottleMode } from '../game/deskPc';
+import { useState } from 'react';
+import { Activity, Cpu, Flame, Monitor, Power, ScrollText, Shield, ShieldAlert, Snowflake, Thermometer, TrendingUp, Zap } from 'lucide-react';
+import { PC_APPS, PC_SEC_APPS, type PcAppId, type PcSecAppId, type PcThrottleMode } from '../game/deskPc';
 import type { HudSnapshot } from '../game/types';
 
 interface DeskPcOverlayProps {
@@ -47,6 +48,8 @@ export function DeskPcOverlay({
   onLaunder,
   onOpenGarage,
 }: DeskPcOverlayProps) {
+  const [activeScreen, setActiveScreen] = useState<'main' | 'aux'>('main');
+  const [secApp, setSecApp] = useState<PcSecAppId>('launder');
   const canClaim = Math.floor(hud.pcMinedBalance) > 0;
   const bootLinesCount = Math.max(1, Math.min(BOOT_STEPS.length, Math.ceil(hud.pcBootProgress * BOOT_STEPS.length)));
 
@@ -78,12 +81,37 @@ export function DeskPcOverlay({
               {hud.pcState}
             </span>
           </div>
-          <div className="flex items-center gap-3 text-[11px] font-display tabular-nums text-slate-200 shrink-0">
-            <span className="text-amber-300 font-semibold">{hud.credits.toLocaleString()} CR</span>
-            {hud.hotCredits > 0 && (
-              <span className="text-rose-400 font-bold">{hud.hotCredits.toLocaleString()} HOT</span>
+          <div className="flex items-center gap-2 sm:gap-3 text-[11px] font-display tabular-nums text-slate-200 shrink-0">
+            {hud.pcState === 'on' && (
+              <div className="flex items-center rounded-md bg-slate-950 border border-white/15 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveScreen('main')}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold tracking-wider cursor-pointer transition-colors ${
+                    activeScreen === 'main' ? 'bg-sky-400/25 text-sky-200' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  MAIN-01
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveScreen('aux')}
+                  className={`relative px-2 py-0.5 rounded text-[10px] font-bold tracking-wider cursor-pointer transition-colors ${
+                    activeScreen === 'aux' ? 'bg-amber-400/25 text-amber-200' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  DISP-02
+                  {(hud.hotCredits > 0 || hud.heatLevel > 0) && activeScreen !== 'aux' && (
+                    <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-rose-400 align-middle" />
+                  )}
+                </button>
+              </div>
             )}
-            <span className="text-slate-400 hidden sm:inline">{hud.clockLabel}</span>
+            <span className="text-amber-300 font-semibold hidden sm:inline">{hud.credits.toLocaleString()} CR</span>
+            {hud.hotCredits > 0 && (
+              <span className="text-rose-400 font-bold hidden sm:inline">{hud.hotCredits.toLocaleString()} HOT</span>
+            )}
+            <span className="text-slate-400 hidden md:inline">{hud.clockLabel}</span>
           </div>
         </div>
 
@@ -139,6 +167,296 @@ export function DeskPcOverlay({
                 <span>POST SEQUENCE</span>
                 <span>{Math.round(hud.pcBootProgress * 100)}%</span>
               </div>
+            </div>
+          </div>
+        ) : activeScreen === 'aux' ? (
+          <div className="flex-1 flex flex-col sm:flex-row min-h-0 overflow-hidden">
+            {/* DISP-02 Auxiliary Navigation Rail */}
+            <div className="flex sm:flex-col gap-1.5 p-2.5 bg-slate-900/60 border-b sm:border-b-0 sm:border-r border-white/10 overflow-x-auto sm:w-40 shrink-0">
+              {PC_SEC_APPS.map((app) => {
+                const active = secApp === app.id;
+                const descMap: Record<PcSecAppId, string> = {
+                  launder: 'Clean Hot CR',
+                  markets: 'Live Exchange',
+                  intel: 'Heat & Hideout',
+                  sys: 'Dual-Link Switch',
+                };
+                const Icon =
+                  app.id === 'launder'
+                    ? Zap
+                    : app.id === 'markets'
+                      ? TrendingUp
+                      : app.id === 'intel'
+                        ? ShieldAlert
+                        : Activity;
+                return (
+                  <button
+                    key={app.id}
+                    type="button"
+                    onClick={() => setSecApp(app.id)}
+                    className={`flex items-center sm:items-start gap-2 px-3 py-2 rounded-lg border text-left transition-colors cursor-pointer shrink-0 ${
+                      active
+                        ? 'bg-amber-400/18 border-amber-400/60 text-white'
+                        : 'bg-slate-950/60 border-white/10 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 mt-0.5 shrink-0" style={{ color: app.accent }} />
+                    <div className="min-w-0">
+                      <div className="font-display text-xs font-bold tracking-wider">{app.label}</div>
+                      <div className="text-[10px] text-slate-400 hidden sm:block truncate">{descMap[app.id]}</div>
+                    </div>
+                  </button>
+                );
+              })}
+
+              <div className="hidden sm:flex flex-col gap-1.5 mt-auto pt-2 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={onStepBack}
+                  className="font-display w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs font-bold text-slate-100 cursor-pointer"
+                >
+                  STEP BACK
+                </button>
+                <button
+                  type="button"
+                  onClick={onShutdown}
+                  className="font-display w-full py-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/50 text-xs font-bold text-rose-200 cursor-pointer"
+                >
+                  SHUT DOWN
+                </button>
+              </div>
+            </div>
+
+            {/* DISP-02 Content */}
+            <div className="flex-1 p-4 overflow-y-auto space-y-3">
+              {secApp === 'launder' && (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display text-sm font-bold tracking-wider text-amber-300">
+                      CRYPTO LAUNDERER // DISP-02
+                    </h3>
+                    <span className="font-mono text-[10px] text-slate-400">10% WASH FEE</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="rounded-lg bg-slate-900 border border-white/10 p-2.5">
+                      <div className="text-[10px] text-slate-400 font-display">CLEAN CR</div>
+                      <div className="font-display text-base font-bold text-emerald-300 tabular-nums mt-0.5">
+                        {hud.credits.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-900 border border-rose-400/30 p-2.5">
+                      <div className="text-[10px] text-slate-400 font-display">HOT CR</div>
+                      <div className="font-display text-base font-bold text-rose-300 tabular-nums mt-0.5">
+                        {hud.hotCredits.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-900 border border-white/10 p-2.5">
+                      <div className="text-[10px] text-slate-400 font-display">RIG TEMP</div>
+                      <div
+                        className={`font-display text-base font-bold tabular-nums mt-0.5 ${
+                          hud.pcRigTemp >= 90 ? 'text-rose-400' : hud.pcRigTemp > 80 ? 'text-amber-300' : 'text-sky-200'
+                        }`}
+                      >
+                        {hud.pcRigTemp.toFixed(1)}°C
+                      </div>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-amber-400/45 bg-amber-950/20 p-3.5 space-y-2.5">
+                    {hud.launderQueue > 0 ? (
+                      <>
+                        <div className="flex items-center justify-between text-xs font-mono text-amber-200">
+                          <span>WASHING {hud.launderQueue.toLocaleString()} CR</span>
+                          <span>{Math.round(hud.launderProgress * 100)}%</span>
+                        </div>
+                        <div className="w-full h-2.5 rounded bg-slate-900 overflow-hidden border border-amber-400/30">
+                          <div
+                            className="h-full bg-amber-400 transition-all duration-150"
+                            style={{ width: `${Math.round(hud.launderProgress * 100)}%` }}
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] text-slate-300">
+                          Route underground payouts through the miner rig to clean them.
+                        </div>
+                        <button
+                          type="button"
+                          disabled={hud.hotCredits <= 0}
+                          onClick={onLaunder}
+                          className="font-display px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 text-xs font-bold cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          {hud.hotCredits > 0 ? `START LAUNDER (${hud.hotCredits})` : 'NO HOT CR'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={onFlushCoolant}
+                      className="font-display flex items-center justify-center gap-1 py-2.5 rounded-lg border bg-cyan-500/20 hover:bg-cyan-500/30 border-cyan-400/60 text-cyan-100 text-xs font-bold cursor-pointer"
+                    >
+                      <Snowflake className="w-3.5 h-3.5" />
+                      <span>FLUSH</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onToggleCooling}
+                      className={`font-display py-2.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                        hud.pcCoolingOn
+                          ? 'bg-sky-400/20 border-sky-400/60 text-sky-200'
+                          : 'bg-rose-500/20 border-rose-400/50 text-rose-200'
+                      }`}
+                    >
+                      COOL: {hud.pcCoolingOn ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canClaim}
+                      onClick={onClaimCredits}
+                      className="font-display py-2.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 text-xs font-bold cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      CLAIM ({Math.floor(hud.pcMinedBalance)})
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {secApp === 'markets' && (
+                <>
+                  <h3 className="font-display text-sm font-bold tracking-wider text-emerald-300">
+                    SKYLINE EXCHANGE // LIVE FEED
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      { sym: 'CYBER', price: (142.8 + (hud.pcBlocksSolved % 7) * 1.4).toFixed(2), chg: '+4.2%', up: true },
+                      { sym: 'AEGIS', price: (88.4 + hud.missionsCompleted * 0.6).toFixed(2), chg: '+2.1%', up: true },
+                      { sym: 'SPCTR', price: (314.0 + hud.ownedVehicles.length * 8.5).toFixed(2), chg: '-0.8%', up: false },
+                      { sym: 'VIPER', price: (59.2 + (hud.pcHashrate * 0.05)).toFixed(2), chg: '+6.7%', up: true },
+                    ].map((t) => (
+                      <div key={t.sym} className="rounded-lg bg-slate-900 border border-white/10 p-3 flex items-center justify-between">
+                        <div>
+                          <div className="font-display text-xs font-bold text-white">{t.sym}</div>
+                          <div className="font-mono text-sm font-bold text-sky-200 mt-0.5">{t.price}</div>
+                        </div>
+                        <span className={`font-mono text-xs font-bold ${t.up ? 'text-emerald-300' : 'text-rose-400'}`}>
+                          {t.chg}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="rounded-lg bg-slate-900 border border-emerald-400/35 p-3 flex items-center justify-between gap-2 text-xs font-mono">
+                    <div>
+                      <div className="text-slate-400">HASH: {hud.pcHashrate.toFixed(1)} MH/s · MINED: {hud.pcMinedBalance.toFixed(2)} CR</div>
+                      <div className="text-emerald-300 mt-0.5">BANK: {hud.bankBalance.toLocaleString()} CR</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!canClaim}
+                      onClick={onClaimCredits}
+                      className="font-display px-3 py-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 text-xs font-bold cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      CLAIM CR
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {secApp === 'intel' && (
+                <>
+                  <h3 className="font-display text-sm font-bold tracking-wider text-rose-300">
+                    HEAT &amp; SAFE-HOUSE INTEL
+                  </h3>
+                  <div className="rounded-lg bg-slate-900 border border-white/10 p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-display">
+                      <span className="text-slate-300">WANTED LEVEL</span>
+                      <span className={hud.heatLevel > 0 ? 'text-rose-400 font-bold uppercase' : 'text-emerald-300 font-bold uppercase'}>
+                        {hud.heatLevel}/5 · {hud.heatState}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {[1, 2, 3, 4, 5].map((lvl) => (
+                        <div
+                          key={lvl}
+                          className={`h-3 rounded ${
+                            lvl <= hud.heatLevel ? 'bg-rose-500' : 'bg-slate-800'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="rounded-lg bg-slate-900 border border-white/10 p-3">
+                      <div className="text-[10px] text-slate-400 font-display">AEGIS SAFE-01</div>
+                      <div className={`font-display text-sm font-bold mt-0.5 ${hud.safeHouseCompromised ? 'text-rose-400' : 'text-emerald-300'}`}>
+                        {hud.safeHouseCompromised ? 'COMPROMISED' : hud.landedOnSafeHouse ? 'DOCKED' : 'CLEAR'}
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-1">
+                        Break line-of-sight or engage Stealth to clear heat.
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-900 border border-white/10 p-3">
+                      <div className="text-[10px] text-slate-400 font-display">ACTIVE CONTRACT</div>
+                      <div className="font-display text-sm font-bold text-amber-300 mt-0.5 truncate">
+                        {hud.mission.active ? hud.mission.label : 'Free Roam'}
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-1">
+                        Done: {hud.missionsCompleted} · Shards: {hud.shardsCollected}/{hud.shardsTotal}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenGarage}
+                    className="font-display w-full py-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold tracking-wider cursor-pointer"
+                  >
+                    OPEN UNDERGROUND CONTRACTS
+                  </button>
+                </>
+              )}
+
+              {secApp === 'sys' && (
+                <>
+                  <h3 className="font-display text-sm font-bold tracking-wider text-sky-300">
+                    DUAL-LINK QUICK SWITCH
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2">
+                    {PC_APPS.map((app) => (
+                      <button
+                        key={app.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectApp(app.id);
+                          setActiveScreen('main');
+                        }}
+                        className="rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/10 p-3 text-left cursor-pointer transition-colors"
+                      >
+                        <div className="font-display text-xs font-bold" style={{ color: app.accent }}>
+                          MAIN-01 → {app.label}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">{app.shortDesc}</div>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={onStepBack}
+                      className="font-display flex-1 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs font-bold text-slate-100 cursor-pointer"
+                    >
+                      STEP BACK
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onShutdown}
+                      className="font-display flex-1 py-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/50 text-xs font-bold text-rose-200 cursor-pointer"
+                    >
+                      SHUT DOWN RIG
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         ) : (

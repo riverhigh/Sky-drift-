@@ -1317,19 +1317,171 @@ export function createCockpitRig(
   passengerSeat.position.set(0.48, 0, 0.04);
   carGroup.add(driverSeat, passengerSeat);
 
-  // Rear lounge bench & solid armored bulkhead panel
-  const rearBase = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.24, 0.56), fabricMat);
-  rearBase.position.set(0, -0.68, 1.06);
-  const rearBack = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.88, 0.16), fabricMat);
-  rearBack.position.set(0, -0.24, 1.38);
-  rearBack.rotation.x = -0.14;
+  // Sculpted 2+2 Luxury Rear Lounge Seating & Armored Bulkhead
+  const rearGroup = new THREE.Group();
+
+  // Solid armored bulkhead & rear parcel shelf with recessed speaker grilles
   const rearBulkhead = new THREE.Mesh(new THREE.BoxGeometry(2.44, 1.66, 0.18), dashMat);
   rearBulkhead.position.set(0, -0.06, 1.56);
   const parcelShelf = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.08, 0.42), carbonMat);
   parcelShelf.position.set(0, 0.14, 1.44);
   const rearAccent = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.016, 0.016), violetStripMat);
   rearAccent.position.set(0, 0.2, 1.48);
-  carGroup.add(rearBase, rearBack, rearBulkhead, parcelShelf, rearAccent);
+  rearGroup.add(rearBulkhead, parcelShelf, rearAccent);
+
+  // Twin parcel shelf audio subwoofer grilles
+  for (const sx of [-0.56, 0.56]) {
+    const grilleRing = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.009, 8, 22), aluminumMat);
+    grilleRing.rotation.x = Math.PI * 0.5;
+    grilleRing.position.set(sx, 0.184, 1.42);
+    const grilleCore = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.008, 18), pianoBlackMat);
+    grilleCore.position.set(sx, 0.182, 1.42);
+    rearGroup.add(grilleRing, grilleCore);
+  }
+
+  // Sculpted lower floor plinth / heel riser with subtle rear footwell LED strip
+  const rearRiser = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.22, 0.56), leatherMat);
+  rearRiser.position.set(0, -0.76, 1.12);
+  const rearFrontLip = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 2.16, 12), leatherMat);
+  rearFrontLip.rotation.z = Math.PI * 0.5;
+  rearFrontLip.position.set(0, -0.64, 0.84);
+  const rearFootLed = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.012, 0.016), violetStripMat);
+  rearFootLed.position.set(0, -0.76, 0.82);
+  rearGroup.add(rearRiser, rearFrontLip, rearFootLed);
+
+  // Twin Contoured Rear Bucket Seats (left & right passengers)
+  const beltMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9, metalness: 0.08 });
+  const buckleMat = new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.4, metalness: 0.25 });
+
+  for (const side of [-1, 1]) {
+    const rSeat = new THREE.Group();
+    rSeat.position.set(side * 0.56, 0, 0);
+
+    // Ergonomic angled seat pan cushion + rounded front thigh bolster
+    const panPad = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.13, 0.5), fabricMat);
+    panPad.position.set(0, -0.59, 1.07);
+    panPad.rotation.x = 0.09;
+    const thighLip = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.62, 12), fabricMat);
+    thighLip.rotation.z = Math.PI * 0.5;
+    thighLip.position.set(0, -0.565, 0.84);
+    rSeat.add(panPad, thighLip);
+
+    // Stitched horizontal upholstery ribs on seat cushion
+    for (let r = 0; r < 3; r++) {
+      const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.44, 8), leatherMat);
+      rib.rotation.z = Math.PI * 0.5;
+      rib.position.set(0, -0.525 + r * 0.008, 0.95 + r * 0.105);
+      rSeat.add(rib);
+    }
+
+    // Raised left & right lower thigh bolsters framing each passenger seat
+    for (const bs of [-1, 1]) {
+      const bol = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.44, 6, 12), leatherMat);
+      bol.rotation.x = Math.PI * 0.5 + 0.08;
+      bol.position.set(bs * 0.29, -0.54, 1.07);
+      rSeat.add(bol);
+    }
+
+    // Reclined sculpted backrest assembly (shell + center pad + ribbed lumbar + wing bolsters)
+    const backGrp = new THREE.Group();
+    backGrp.position.set(0, -0.18, 1.34);
+    backGrp.rotation.x = -0.19;
+
+    const backShell = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.72, 0.11), leatherMat);
+    backShell.position.set(0, 0, 0.05);
+    const backCenter = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.62, 0.085), fabricMat);
+    backCenter.position.set(0, -0.02, 0);
+    backGrp.add(backShell, backCenter);
+
+    // Sculpted horizontal lumbar & upper backrest cushions
+    for (let r = 0; r < 4; r++) {
+      const bRib = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.43, 8), leatherMat);
+      bRib.rotation.z = Math.PI * 0.5;
+      bRib.position.set(0, -0.22 + r * 0.135, -0.036);
+      backGrp.add(bRib);
+    }
+
+    // Wrap-around lateral torso bolsters with subtle glowing shoulder piping
+    for (const bs of [-1, 1]) {
+      const wing = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.52, 6, 12), leatherMat);
+      wing.position.set(bs * 0.29, -0.02, -0.045);
+      wing.rotation.z = bs * -0.06;
+      const pipe = new THREE.Mesh(new THREE.BoxGeometry(0.011, 0.46, 0.012), violetStripMat);
+      pipe.position.set(bs * 0.235, 0.0, -0.055);
+      backGrp.add(wing, pipe);
+    }
+
+    // Brushed aluminum twin stanchion posts + elevated sculpted winged headrest
+    for (const px of [-0.11, 0.11]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.14, 10), aluminumMat);
+      post.position.set(px, 0.39, 0.02);
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.022, 10), pianoBlackMat);
+      collar.position.set(px, 0.355, 0.02);
+      backGrp.add(post, collar);
+    }
+    const hrCore = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.19, 0.1), leatherMat);
+    hrCore.position.set(0, 0.52, -0.01);
+    hrCore.rotation.x = 0.09;
+    const hrPad = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.22, 8, 12), fabricMat);
+    hrPad.rotation.z = Math.PI * 0.5;
+    hrPad.position.set(0, 0.515, -0.055);
+    const hrTrim = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.014, 0.014), accentStripMat);
+    hrTrim.position.set(0, 0.455, -0.062);
+    backGrp.add(hrCore, hrPad, hrTrim);
+
+    // Diagonal rear seatbelt strap + metallic latch tongue
+    const beltStrap = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.72, 0.012), beltMat);
+    beltStrap.position.set(side * 0.06, -0.02, -0.062);
+    beltStrap.rotation.z = side * 0.56;
+    const beltGuide = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.036, 0.05), pianoBlackMat);
+    beltGuide.position.set(side * 0.27, 0.33, -0.02);
+    backGrp.add(beltStrap, beltGuide);
+
+    rSeat.add(backGrp);
+
+    // Inner seatbelt buckle receiver tucked neatly in the seat crease
+    const buckleBase = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 0.05), pianoBlackMat);
+    buckleBase.position.set(side * -0.27, -0.5, 1.24);
+    buckleBase.rotation.x = 0.3;
+    const buckleBtn = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.026, 0.056), buckleMat);
+    buckleBtn.position.set(side * -0.27, -0.47, 1.23);
+    buckleBtn.rotation.x = 0.3;
+    rSeat.add(buckleBase, buckleBtn);
+
+    rearGroup.add(rSeat);
+  }
+
+  // Sculpted Center Rear Console & Fold-Down Armrest with Twin Illuminated Cupholders
+  const centerBridge = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 0.58), dashMat);
+  centerBridge.position.set(0, -0.52, 1.12);
+  const centerBack = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.68, 0.14), leatherMat);
+  centerBack.position.set(0, -0.18, 1.38);
+  centerBack.rotation.x = -0.19;
+  const centerArmrest = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.11, 0.5), leatherMat);
+  centerArmrest.position.set(0, -0.34, 1.07);
+  const armrestFrontCap = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.32, 10), leatherMat);
+  armrestFrontCap.rotation.z = Math.PI * 0.5;
+  armrestFrontCap.position.set(0, -0.34, 0.82);
+  rearGroup.add(centerBridge, centerBack, centerArmrest, armrestFrontCap);
+
+  // Twin recessed cupholders with subtle glowing rim rings on the rear armrest
+  for (const cx of [-0.075, 0.075]) {
+    const cupWell = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.042, 0.02, 14), pianoBlackMat);
+    cupWell.position.set(cx, -0.282, 0.94);
+    const cupRim = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.005, 6, 18), accentStripMat);
+    cupRim.rotation.x = Math.PI * 0.5;
+    cupRim.position.set(cx, -0.28, 0.94);
+    rearGroup.add(cupWell, cupRim);
+  }
+
+  // Rear passenger climate control micro-panel strip facing forward
+  const climateTrim = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.015), pianoBlackMat);
+  climateTrim.position.set(0, -0.49, 0.826);
+  const climateGlow = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.024, 0.018), accentStripMat);
+  climateGlow.position.set(0, -0.49, 0.827);
+  rearGroup.add(climateTrim, climateGlow);
+
+  carGroup.add(rearGroup);
 
   // 8. Solid Armored Left & Right Side Door Panels with Glowing Multi-Button Clusters
   const doorClusterMat = new THREE.MeshBasicMaterial({ map: doorClusterTex, toneMapped: false });

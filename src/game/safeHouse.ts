@@ -80,10 +80,12 @@ export interface SafeHouseRig {
   getPcInteractables: () => {
     powerMesh: THREE.Object3D;
     screenMesh: THREE.Mesh;
+    secondaryScreenMesh: THREE.Mesh;
     focusEyePos: THREE.Vector3;
     focusLookPos: THREE.Vector3;
   };
   setPcTexture: (tex: THREE.CanvasTexture) => void;
+  setSecondaryPcTexture: (tex: THREE.CanvasTexture) => void;
   syncPcVisualState: (pcState: PcState) => void;
   dispose: () => void;
 }
@@ -1382,8 +1384,9 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   const termScreen = new THREE.Mesh(new THREE.PlaneGeometry(2.04, 1.1), pcScreenMat);
   termScreen.position.set(111.52, roofY + 2.34, 58.24);
 
-  const offMonTex = makeMonitorTexture('MARKETS', 'CYBER CORP +4.2%', '#38bdf8');
+  const offMonTex = makeMonitorTexture('DISP-02', 'STANDBY', '#38bdf8');
   disposables.push(offMonTex);
+  const pcSecScreenMat = new THREE.MeshBasicMaterial({ map: offMonTex, side: THREE.FrontSide, toneMapped: true });
   const secMonHousing = new THREE.Mesh(new THREE.BoxGeometry(1.78, 1.04, 0.09), obsidianMat);
   secMonHousing.position.set(113.62, roofY + 2.28, 58.22);
   secMonHousing.rotation.y = -0.14;
@@ -1391,7 +1394,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   secMonStand.position.set(113.62, roofY + 1.7, 58.16);
   const pcSecScr = new THREE.Mesh(
     new THREE.PlaneGeometry(1.66, 0.92),
-    new THREE.MeshBasicMaterial({ map: offMonTex, toneMapped: true })
+    pcSecScreenMat
   );
   pcSecScr.position.set(113.61, roofY + 2.28, 58.28);
   pcSecScr.rotation.y = -0.14;
@@ -1425,8 +1428,8 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   const pcMouse = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.05, 0.26), trussMat);
   pcMouse.position.set(112.56, roofY + 1.58, 59.06);
 
-  const pcFocusEyePos = new THREE.Vector3(111.52, roofY + 2.38, 60.45);
-  const pcFocusLookPos = new THREE.Vector3(111.52, roofY + 2.34, 58.24);
+  const pcFocusEyePos = new THREE.Vector3(112.48, roofY + 2.42, 61.28);
+  const pcFocusLookPos = new THREE.Vector3(112.48, roofY + 2.30, 58.24);
 
   const termRing = new THREE.Mesh(new THREE.TorusGeometry(2.15, 0.055, 6, 32), cyanGlowMat);
   termRing.rotation.x = Math.PI * 0.5;
@@ -2711,12 +2714,17 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     getPcInteractables: () => ({
       powerMesh: pcPowerBtn,
       screenMesh: termScreen,
+      secondaryScreenMesh: pcSecScr,
       focusEyePos: pcFocusEyePos,
       focusLookPos: pcFocusLookPos,
     }),
     setPcTexture: (tex: THREE.CanvasTexture) => {
       pcScreenMat.map = tex;
       pcScreenMat.needsUpdate = true;
+    },
+    setSecondaryPcTexture: (tex: THREE.CanvasTexture) => {
+      pcSecScreenMat.map = tex;
+      pcSecScreenMat.needsUpdate = true;
     },
     syncPcVisualState: (pcState: PcState) => {
       const hex = pcState === 'on' ? 0x34d399 : pcState === 'booting' ? 0x38bdf8 : 0xf59e0b;

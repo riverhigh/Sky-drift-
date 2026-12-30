@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 export type PcState = 'off' | 'booting' | 'on';
 export type PcAppId = 'miner' | 'fleet' | 'logs' | 'sysmon';
+export type PcSecAppId = 'launder' | 'markets' | 'intel' | 'sys';
 export type PcThrottleMode = 'eco' | 'normal' | 'turbo';
 
 export interface PcAppMeta {
@@ -16,6 +17,13 @@ export const PC_APPS: PcAppMeta[] = [
   { id: 'fleet', label: 'FLEET', accent: '#38bdf8', shortDesc: 'Vehicles & Pad' },
   { id: 'logs', label: 'LOGS', accent: '#fbbf24', shortDesc: 'Flight & Events' },
   { id: 'sysmon', label: 'SYSMON', accent: '#a78bfa', shortDesc: 'Rig & Slots' },
+];
+
+export const PC_SEC_APPS: { id: PcSecAppId; label: string; accent: string }[] = [
+  { id: 'launder', label: 'LAUNDER', accent: '#fbbf24' },
+  { id: 'markets', label: 'MARKETS', accent: '#38bdf8' },
+  { id: 'intel', label: 'INTEL', accent: '#fb7185' },
+  { id: 'sys', label: 'SYS', accent: '#a78bfa' },
 ];
 
 export interface PcLogEntry {
@@ -40,6 +48,12 @@ export interface PcTelemetryContext {
   shardsTotal: number;
   missionsCompleted: number;
   weather: string;
+  heatLevel?: number;
+  heatState?: string;
+  safeHouseCompromised?: boolean;
+  missionLabel?: string;
+  missionActive?: boolean;
+  bankBalance?: number;
 }
 
 export interface PcHashChallenge {
@@ -78,6 +92,7 @@ export type PcHitAction =
   | { type: 'shutdown' }
   | { type: 'stepBack' }
   | { type: 'selectApp'; app: PcAppId }
+  | { type: 'selectSecApp'; app: PcSecAppId }
   | { type: 'setThrottle'; mode: PcThrottleMode }
   | { type: 'toggleCooling' }
   | { type: 'flushCoolant' }
@@ -123,8 +138,14 @@ export class DeskPcController {
   private readonly ctx: CanvasRenderingContext2D;
   private hitRects: HitRect[] = [];
 
+  public readonly secondaryCanvas: HTMLCanvasElement;
+  public readonly secondaryTexture: THREE.CanvasTexture;
+  private readonly secCtx: CanvasRenderingContext2D;
+  private secHitRects: HitRect[] = [];
+
   private state: PcState = 'off';
   private activeApp: PcAppId = 'miner';
+  private activeSecApp: PcSecAppId = 'launder';
   private bootTimer = 0;
   private minedBalance = 0;
   private rigTemp = 34;
@@ -160,8 +181,19 @@ export class DeskPcController {
     this.texture.minFilter = THREE.LinearFilter;
     this.texture.magFilter = THREE.LinearFilter;
     this.texture.needsUpdate = true;
-    this.addLog('18:40', 'sys', 'AEGIS SAFE-01 workstation initialized.');
-    this.draw({
+
+    this.secondaryCanvas = document.createElement('canvas');
+    this.secondaryCanvas.width = CW;
+    this.secondaryCanvas.height = CH;
+    this.secCtx = this.secondaryCanvas.getContext('2d')!;
+    this.secondaryTexture = new THREE.CanvasTexture(this.secondaryCanvas);
+    this.secondaryTexture.colorSpace = THREE.SRGBColorSpace;
+    this.secondaryTexture.minFilter = THREE.LinearFilter;
+    this.secondaryTexture.magFilter = THREE.LinearFilter;
+    this.secondaryTexture.needsUpdate = true;
+
+    this.addLog('18:40', 'sys', 'AEGIS SAFE-01 dual-screen workstation initialized.');
+    const initialCtx: PcTelemetryContext = {
       clockLabel: '18:40',
       credits: 0,
       hotCredits: 0,
@@ -177,7 +209,15 @@ export class DeskPcController {
       shardsTotal: 12,
       missionsCompleted: 0,
       weather: 'clear',
-    });
+      heatLevel: 0,
+      heatState: 'clear',
+      safeHouseCompromised: false,
+      missionLabel: 'Free Roam',
+      missionActive: false,
+      bankBalance: 0,
+    };
+    this.draw(initialCtx);
+    this.drawSecondary(initialCtx);
   }
 
   public hydrate(opts: { pcState?: PcState; minedBalance?: number; rigTemp?: number }): void {
@@ -249,6 +289,15 @@ export class DeskPcController {
   public setApp(app: PcAppId): void {
     this.activeApp = app;
     this.dirty = true;
+  }
+
+  public setSecondaryApp(app: PcSecAppId): void {
+    this.activeSecApp = app;
+    this.dirty = true;
+  }
+
+  public getSecondaryApp(): PcSecAppId {
+    return this.activeSecApp;
   }
 
   public setThrottleMode(mode: PcThrottleMode, clock: string): void {
@@ -368,6 +417,16 @@ export class DeskPcController {
     const py = (1 - v) * CH;
     for (let i = 0; i < this.hitRects.length; i++) {
       const r = this.hitRects[i];
+      if (px >= r.x0 && px <= r.x1 && py >= r.y0 && py <= r.y1) return r.action;
+    }
+    return null;
+  }
+
+  public hitTestSecondaryUv(u: number, v: number): PcHitAction | null {
+    const px = u * CW;
+    const py = (1 - v) * CH;
+    for (let i = 0; i < this.secHitRects.length; i++) {
+      const r = this.secHitRects[i];
       if (px >= r.x0 && px <= r.x1 && py >= r.y0 && py <= r.y1) return r.action;
     }
     return null;
@@ -497,6 +556,7 @@ export class DeskPcController {
       this.redrawAccum = 0;
       this.dirty = false;
       this.draw(ctx);
+      this.drawSecondary(ctx);
     }
     return stateChanged;
   }
@@ -904,7 +964,382 @@ export class DeskPcController {
     this.texture.needsUpdate = true;
   }
 
+  private drawSecondary(t: PcTelemetryContext): void {
+    const ctx = this.secCtx;
+    this.secHitRects = [];
+
+    if (this.state === 'off') {
+      ctx.fillStyle = '#050911';
+      ctx.fillRect(0, 0, CW, CH);
+      ctx.strokeStyle = this.lastOverheatCooldown > 0 ? 'rgba(251,113,133,0.6)' : 'rgba(51,65,85,0.45)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(10, 10, CW - 20, CH - 20);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = this.lastOverheatCooldown > 0 ? '#fb7185' : '#1e293b';
+      ctx.font = '700 22px Oxanium, system-ui, sans-serif';
+      ctx.fillText('DISP-02 // AUX', CW * 0.5, CH * 0.44);
+      ctx.fillStyle = this.lastOverheatCooldown > 0 ? '#fda4af' : '#334155';
+      ctx.font = '500 13px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText(
+        this.lastOverheatCooldown > 0
+          ? `COOLING DOWN · ${Math.ceil(this.lastOverheatCooldown)}s`
+          : 'STANDBY · CLICK TO POWER ON',
+        CW * 0.5,
+        CH * 0.54
+      );
+      ctx.fillStyle = this.lastOverheatCooldown > 0 ? '#fb7185' : '#f59e0b';
+      ctx.beginPath();
+      ctx.arc(CW - 26, CH - 22, 4, 0, Math.PI * 2);
+      ctx.fill();
+      this.secHitRects.push({ x0: 0, y0: 0, x1: CW, y1: CH, action: { type: 'powerOn' } });
+      this.secondaryTexture.needsUpdate = true;
+      return;
+    }
+
+    if (this.state === 'booting') {
+      const prog = Math.min(1, this.bootTimer / BOOT_DURATION);
+      ctx.fillStyle = '#030812';
+      ctx.fillRect(0, 0, CW, CH);
+      ctx.strokeStyle = 'rgba(56,189,248,0.5)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(8, 8, CW - 16, CH - 16);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '700 18px Oxanium, system-ui, sans-serif';
+      ctx.fillText('SYNCING DISPLAY-02', CW * 0.5, CH * 0.4);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 12px ui-monospace, monospace';
+      ctx.fillText('LINKING LAUNDERER · MARKETS · INTEL', CW * 0.5, CH * 0.49);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(100, CH * 0.58, CW - 200, 14);
+      ctx.fillStyle = '#34d399';
+      ctx.fillRect(102, CH * 0.58 + 2, (CW - 204) * prog, 10);
+      this.secondaryTexture.needsUpdate = true;
+      return;
+    }
+
+    // Active secondary desktop chrome
+    const grad = ctx.createLinearGradient(0, 0, 0, CH);
+    grad.addColorStop(0, '#071426');
+    grad.addColorStop(1, '#040912');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, CW, CH);
+
+    ctx.strokeStyle = 'rgba(56,189,248,0.5)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(6, 6, CW - 12, CH - 12);
+
+    ctx.fillStyle = 'rgba(15,23,42,0.92)';
+    ctx.fillRect(8, 8, CW - 16, 36);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#34d399';
+    ctx.font = '700 13px Oxanium, system-ui, sans-serif';
+    ctx.fillText('DISP-02 // AUX TERMINAL', 18, 30);
+
+    const heat = Math.max(0, Math.min(5, Math.floor(t.heatLevel ?? 0)));
+    ctx.textAlign = 'right';
+    ctx.fillStyle = heat > 0 ? '#fb7185' : '#94a3b8';
+    ctx.font = '700 11px ui-monospace, monospace';
+    ctx.fillText(
+      heat > 0 ? `WANTED H${heat}/5  ·  ${(t.heatState ?? 'pursuit').toUpperCase()}` : `SECURE  ·  ${t.clockLabel}`,
+      CW - 18,
+      30
+    );
+
+    // Top tab rail for secondary monitor
+    const tabW = 148;
+    PC_SEC_APPS.forEach((tab, idx) => {
+      const tx = 14 + idx * 155;
+      const ty = 52;
+      const active = this.activeSecApp === tab.id;
+      ctx.fillStyle = active ? 'rgba(56,189,248,0.22)' : 'rgba(15,23,42,0.72)';
+      ctx.fillRect(tx, ty, tabW, 34);
+      ctx.strokeStyle = active ? tab.accent : 'rgba(148,163,184,0.22)';
+      ctx.lineWidth = active ? 2 : 1;
+      ctx.strokeRect(tx, ty, tabW, 34);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = active ? tab.accent : '#cbd5e1';
+      ctx.font = '700 12px Oxanium, system-ui, sans-serif';
+      ctx.fillText(tab.label, tx + tabW * 0.5, ty + 21);
+      this.secHitRects.push({
+        x0: tx,
+        y0: ty,
+        x1: tx + tabW,
+        y1: ty + 34,
+        action: { type: 'selectSecApp', app: tab.id },
+      });
+    });
+
+    const px = 14;
+    const py = 96;
+    const pw = CW - 28;
+    const ph = CH - py - 14;
+    ctx.fillStyle = 'rgba(9,16,30,0.88)';
+    ctx.fillRect(px, py, pw, ph);
+    ctx.strokeStyle = 'rgba(56,189,248,0.22)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(px, py, pw, ph);
+
+    if (this.activeSecApp === 'launder') {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = '700 15px Oxanium, system-ui, sans-serif';
+      ctx.fillText('CRYPTO LAUNDERER & COOLING', px + 18, py + 28);
+
+      // Clean CR vs Hot CR cards
+      const cCards = [
+        { label: 'CLEAN CR', val: `${Math.floor(t.credits).toLocaleString()} CR`, col: '#34d399' },
+        { label: 'HOT CR (DIRTY)', val: `${Math.floor(t.hotCredits).toLocaleString()} CR`, col: '#fb7185' },
+        { label: 'RIG TEMP', val: `${this.rigTemp.toFixed(1)}°C`, col: this.rigTemp > 84 ? '#fb7185' : '#fde68a' },
+      ];
+      cCards.forEach((c, i) => {
+        const cx = px + 18 + i * 195;
+        ctx.fillStyle = 'rgba(15,23,42,0.9)';
+        ctx.fillRect(cx, py + 42, 184, 62);
+        ctx.strokeStyle = 'rgba(148,163,184,0.22)';
+        ctx.strokeRect(cx, py + 42, 184, 62);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '600 10px ui-monospace, monospace';
+        ctx.fillText(c.label, cx + 12, py + 62);
+        ctx.fillStyle = c.col;
+        ctx.font = '700 20px Oxanium, system-ui, sans-serif';
+        ctx.fillText(c.val, cx + 12, py + 90);
+      });
+
+      // Wash progress bar & primary CTA
+      ctx.fillStyle = 'rgba(120,53,15,0.28)';
+      ctx.fillRect(px + 18, py + 118, pw - 36, 62);
+      ctx.strokeStyle = 'rgba(251,191,36,0.5)';
+      ctx.strokeRect(px + 18, py + 118, pw - 36, 62);
+      ctx.fillStyle = '#fde68a';
+      ctx.font = '600 11px ui-monospace, monospace';
+      ctx.fillText(
+        t.launderQueue > 0
+          ? `WASHING ${Math.floor(t.launderQueue)} CR  ·  ${Math.round(t.launderProgress * 100)}%`
+          : 'LAUNDRY PIPELINE IDLE · 10% CONVERSION FEE',
+        px + 30,
+        py + 140
+      );
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(px + 30, py + 152, pw - 230, 14);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(px + 30, py + 152, Math.max(4, (pw - 230) * (t.launderQueue > 0 ? t.launderProgress : 0)), 14);
+
+      const btnX = px + pw - 182;
+      const canLaunder = t.hotCredits > 0 && t.launderQueue <= 0;
+      ctx.fillStyle = canLaunder ? '#fbbf24' : '#1e293b';
+      ctx.fillRect(btnX, py + 131, 148, 36);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = canLaunder ? '#020617' : '#64748b';
+      ctx.font = '700 12px Oxanium, system-ui, sans-serif';
+      ctx.fillText(t.launderQueue > 0 ? 'WASHING...' : 'START LAUNDER', btnX + 74, py + 153);
+      if (canLaunder) {
+        this.secHitRects.push({ x0: btnX, y0: py + 131, x1: btnX + 148, y1: py + 167, action: { type: 'launder' } });
+      }
+
+      // Quick thermal controls row
+      const actions: { label: string; bg: string; stroke: string; col: string; action: PcHitAction }[] = [
+        { label: 'FLUSH COOLANT', bg: 'rgba(14,116,144,0.35)', stroke: '#22d3ee', col: '#a5f3fc', action: { type: 'flushCoolant' } },
+        {
+          label: this.coolingOn ? 'COOLING: ON' : 'COOLING: OFF',
+          bg: this.coolingOn ? 'rgba(56,189,248,0.25)' : 'rgba(127,29,29,0.48)',
+          stroke: this.coolingOn ? '#38bdf8' : '#fb7185',
+          col: this.coolingOn ? '#bae6fd' : '#fecdd3',
+          action: { type: 'toggleCooling' },
+        },
+        { label: 'CLAIM MINED', bg: Math.floor(this.minedBalance) > 0 ? '#34d399' : '#1e293b', stroke: '#34d399', col: Math.floor(this.minedBalance) > 0 ? '#020617' : '#64748b', action: { type: 'claim' } },
+      ];
+      actions.forEach((a, i) => {
+        const ax = px + 18 + i * 195;
+        const ay = py + 194;
+        ctx.fillStyle = a.bg;
+        ctx.fillRect(ax, ay, 184, 38);
+        ctx.strokeStyle = a.stroke;
+        ctx.strokeRect(ax, ay, 184, 38);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = a.col;
+        ctx.font = '700 11px Oxanium, system-ui, sans-serif';
+        ctx.fillText(a.label, ax + 92, ay + 23);
+        this.secHitRects.push({ x0: ax, y0: ay, x1: ax + 184, y1: ay + 38, action: a.action });
+      });
+    } else if (this.activeSecApp === 'markets') {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '700 15px Oxanium, system-ui, sans-serif';
+      ctx.fillText('LIVE MARKETS & MINING FEED', px + 18, py + 28);
+
+      const stocks = [
+        { sym: 'CYBER', price: 412.8 + Math.sin(this.uptimeSec * 0.7) * 14.2, chg: '+4.2%', col: '#34d399' },
+        { sym: 'AEGIS', price: 894.1 + Math.cos(this.uptimeSec * 0.5) * 18.6, chg: '+2.8%', col: '#38bdf8' },
+        { sym: 'SPCTR', price: 256.4 + Math.sin(this.uptimeSec * 1.1 + 1.2) * 9.5, chg: '-1.3%', col: '#fb7185' },
+        { sym: 'VIPER', price: 178.9 + Math.cos(this.uptimeSec * 0.9 + 0.4) * 8.1, chg: '+6.1%', col: '#fbbf24' },
+      ];
+      stocks.forEach((s, i) => {
+        const sx = px + 18 + (i % 2) * 292;
+        const sy = py + 44 + Math.floor(i / 2) * 66;
+        ctx.fillStyle = 'rgba(15,23,42,0.92)';
+        ctx.fillRect(sx, sy, 280, 56);
+        ctx.strokeStyle = 'rgba(148,163,184,0.2)';
+        ctx.strokeRect(sx, sy, 280, 56);
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '700 13px Oxanium, system-ui, sans-serif';
+        ctx.fillText(s.sym, sx + 12, sy + 22);
+        ctx.fillStyle = s.col;
+        ctx.font = '700 12px ui-monospace, monospace';
+        ctx.fillText(`${s.price.toFixed(1)} CR  ${s.chg}`, sx + 12, sy + 42);
+
+        // Sparkline chart
+        ctx.strokeStyle = s.col;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let k = 0; k < 10; k++) {
+          const lx = sx + 168 + k * 10.5;
+          const ly = sy + 28 + Math.sin(this.uptimeSec * 0.8 + i * 2 + k * 0.7) * 14;
+          if (k === 0) ctx.moveTo(lx, ly);
+          else ctx.lineTo(lx, ly);
+        }
+        ctx.stroke();
+      });
+
+      // Mined CR claim bar
+      ctx.fillStyle = 'rgba(6,78,59,0.34)';
+      ctx.fillRect(px + 18, py + 182, pw - 36, 48);
+      ctx.strokeStyle = 'rgba(52,211,153,0.45)';
+      ctx.strokeRect(px + 18, py + 182, pw - 36, 48);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#a7f3d0';
+      ctx.font = '600 11px ui-monospace, monospace';
+      ctx.fillText(`HASH ${this.hashrate.toFixed(1)} MH  ·  MINED ${this.minedBalance.toFixed(2)} CR  ·  BANK ${Math.floor(t.bankBalance ?? 0)} CR`, px + 30, py + 211);
+
+      const canClaim = Math.floor(this.minedBalance) > 0;
+      const cx = px + pw - 166;
+      ctx.fillStyle = canClaim ? '#34d399' : '#1e293b';
+      ctx.fillRect(cx, py + 190, 134, 32);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = canClaim ? '#020617' : '#64748b';
+      ctx.font = '700 11px Oxanium, system-ui, sans-serif';
+      ctx.fillText('CLAIM CR', cx + 67, py + 210);
+      this.secHitRects.push({ x0: cx, y0: py + 190, x1: cx + 134, y1: py + 222, action: { type: 'claim' } });
+    } else if (this.activeSecApp === 'intel') {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#fb7185';
+      ctx.font = '700 15px Oxanium, system-ui, sans-serif';
+      ctx.fillText('SECURITY & UNDERGROUND INTEL', px + 18, py + 28);
+
+      // Heat gauge strip
+      ctx.fillStyle = heat > 0 ? 'rgba(136,19,55,0.34)' : 'rgba(15,23,42,0.88)';
+      ctx.fillRect(px + 18, py + 44, pw - 36, 60);
+      ctx.strokeStyle = heat > 0 ? 'rgba(251,113,133,0.65)' : 'rgba(52,211,153,0.35)';
+      ctx.strokeRect(px + 18, py + 44, pw - 36, 60);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 14px Oxanium, system-ui, sans-serif';
+      ctx.fillText(
+        heat > 0 ? `WANTED LEVEL ${heat}/5 · ${(t.heatState ?? 'pursuit').toUpperCase()}` : 'AIRSPACE CLEAR · NO PURSUERS',
+        px + 30,
+        py + 70
+      );
+      for (let i = 1; i <= 5; i++) {
+        ctx.fillStyle = i <= heat ? '#fb7185' : '#1e293b';
+        ctx.fillRect(px + 30 + (i - 1) * 38, py + 82, 30, 10);
+      }
+
+      // Safe house + contract readout
+      ctx.fillStyle = 'rgba(15,23,42,0.88)';
+      ctx.fillRect(px + 18, py + 116, 280, 110);
+      ctx.strokeStyle = t.safeHouseCompromised ? '#fb7185' : 'rgba(52,211,153,0.4)';
+      ctx.strokeRect(px + 18, py + 116, 280, 110);
+      ctx.fillStyle = t.safeHouseCompromised ? '#fb7185' : '#34d399';
+      ctx.font = '700 12px Oxanium, system-ui, sans-serif';
+      ctx.fillText('AEGIS SAFE-01 STATUS', px + 30, py + 140);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 16px Oxanium, system-ui, sans-serif';
+      ctx.fillText(t.safeHouseCompromised ? 'COMPROMISED' : t.padStatus, px + 30, py + 168);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 10px ui-monospace, monospace';
+      ctx.fillText('BREAK LOS OR STEALTH TO CLEAR', px + 30, py + 196);
+
+      ctx.fillStyle = 'rgba(15,23,42,0.88)';
+      ctx.fillRect(px + 314, py + 116, 280, 110);
+      ctx.strokeStyle = 'rgba(56,189,248,0.4)';
+      ctx.strokeRect(px + 314, py + 116, 280, 110);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '700 12px Oxanium, system-ui, sans-serif';
+      ctx.fillText('ACTIVE CONTRACT', px + 326, py + 140);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '600 12px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText((t.missionLabel || 'Free Roam').slice(0, 28), px + 326, py + 164);
+
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(px + 326, py + 180, 256, 32);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#020617';
+      ctx.font = '700 11px Oxanium, system-ui, sans-serif';
+      ctx.fillText('OPEN UNDERGROUND CONTRACTS', px + 454, py + 200);
+      this.secHitRects.push({
+        x0: px + 326,
+        y0: py + 180,
+        x1: px + 582,
+        y1: py + 212,
+        action: { type: 'openGarage' },
+      });
+    } else {
+      // SYS mirror / quick launcher controlling MAIN monitor & workstation power
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#a78bfa';
+      ctx.font = '700 15px Oxanium, system-ui, sans-serif';
+      ctx.fillText('MAIN-01 DISPLAY SYNC & POWER', px + 18, py + 28);
+
+      PC_APPS.forEach((app, i) => {
+        const bx = px + 18 + (i % 2) * 292;
+        const by = py + 46 + Math.floor(i / 2) * 60;
+        const active = this.activeApp === app.id;
+        ctx.fillStyle = active ? 'rgba(56,189,248,0.22)' : 'rgba(15,23,42,0.88)';
+        ctx.fillRect(bx, by, 280, 48);
+        ctx.strokeStyle = active ? app.accent : 'rgba(148,163,184,0.24)';
+        ctx.strokeRect(bx, by, 280, 48);
+        ctx.textAlign = 'left';
+        ctx.fillStyle = active ? app.accent : '#f8fafc';
+        ctx.font = '700 13px Oxanium, system-ui, sans-serif';
+        ctx.fillText(`MAIN: ${app.label}`, bx + 14, by + 22);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '500 10px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText(app.shortDesc, bx + 14, by + 38);
+        this.secHitRects.push({
+          x0: bx,
+          y0: by,
+          x1: bx + 280,
+          y1: by + 48,
+          action: { type: 'selectApp', app: app.id },
+        });
+      });
+
+      // Step Back & Shut Down
+      ctx.fillStyle = 'rgba(30,41,59,0.9)';
+      ctx.fillRect(px + 18, py + 178, 280, 46);
+      ctx.strokeStyle = 'rgba(148,163,184,0.4)';
+      ctx.strokeRect(px + 18, py + 178, 280, 46);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 12px Oxanium, system-ui, sans-serif';
+      ctx.fillText('STEP BACK FROM DESK', px + 158, py + 205);
+      this.secHitRects.push({ x0: px + 18, y0: py + 178, x1: px + 298, y1: py + 224, action: { type: 'stepBack' } });
+
+      ctx.fillStyle = 'rgba(127,29,29,0.78)';
+      ctx.fillRect(px + 314, py + 178, 280, 46);
+      ctx.strokeStyle = 'rgba(251,113,133,0.65)';
+      ctx.strokeRect(px + 314, py + 178, 280, 46);
+      ctx.fillStyle = '#fecdd3';
+      ctx.fillText('SHUT DOWN RIG', px + 454, py + 205);
+      this.secHitRects.push({ x0: px + 314, y0: py + 178, x1: px + 594, y1: py + 224, action: { type: 'shutdown' } });
+    }
+
+    this.secondaryTexture.needsUpdate = true;
+  }
+
   public dispose(): void {
     this.texture.dispose();
+    this.secondaryTexture.dispose();
   }
 }

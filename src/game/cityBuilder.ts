@@ -1706,11 +1706,11 @@ export function buildCityWorld(
     const roadIdx = activeRoadIndices[i % activeRoadIndices.length];
     const laneCoord = lanePosFor(axis, roadIdx, dir);
     const along = -560 + ((i * 127) % 1120);
-    // Center height yields ~0.56m–0.86m clear ground-effect gap under hull bottom (-0.22 local)
-    const baseHoverY = 0.78 + rng() * 0.3;
+    // Center height yields ~0.64m–0.94m clear ground-effect gap for enlarged 1.42x hovercars
+    const baseHoverY = 0.94 + rng() * 0.3;
     const phase = rng() * Math.PI * 2;
     const yaw = straightYawFor(axis, dir);
-    const initSpeed = 14 + rng() * 6;
+    const initSpeed = 19 + rng() * 6;
 
     const pos = new THREE.Vector3(
       axis === 'x' ? along : laneCoord,
@@ -1732,7 +1732,7 @@ export function buildCityWorld(
       pitch: 0,
       speed: initSpeed,
       prevSpeed: initSpeed,
-      baseSpeed: 14 + rng() * 7,
+      baseSpeed: 19 + rng() * 7,
       turning: false,
       turnT: 0,
       turnDuration: 1.5,
@@ -1787,7 +1787,7 @@ export function buildCityWorld(
     const idx = c.instanceIdx;
     _instDummy.position.set(c.pos.x, c.pos.y, c.pos.z);
     _instDummy.rotation.set(c.pitch, c.yaw, c.roll);
-    _instDummy.scale.set(1, 1, 1);
+    _instDummy.scale.set(1.42, 1.38, 1.42);
     _instDummy.updateMatrix();
     _instCarMat.copy(_instDummy.matrix);
 
@@ -1831,7 +1831,7 @@ export function buildCityWorld(
 
     for (let i = 0; i < groundCars.length; i++) {
       const c = groundCars[i];
-      const hoverY = Math.max(0.45, c.baseHoverY + Math.sin(elapsed * 2.4 + c.phase) * 0.08);
+      const hoverY = Math.max(0.58, c.baseHoverY + Math.sin(elapsed * 2.4 + c.phase) * 0.08);
       c.prevSpeed = c.speed;
 
       if (c.turning) {
@@ -1885,9 +1885,9 @@ export function buildCityWorld(
         const dx = other.pos.x - c.pos.x;
         const dz = other.pos.z - c.pos.z;
         const ahead = dx * fx + dz * fz;
-        if (ahead > 0 && ahead < 13.5) {
+        if (ahead > 0 && ahead < 16.5) {
           const lateral = Math.abs(dx * fz - dz * fx);
-          if (lateral < 3.4) {
+          if (lateral < 4.2) {
             blocked = true;
             break;
           }
@@ -2021,7 +2021,7 @@ export function buildCityWorld(
       const mesh = isTaxi
         ? buildAeroTaxiMesh()
         : buildTrafficCar(carHullMat, carCanopyMat, trimMat, isCyan ? cyanGlowMat : amberGlowMat);
-      mesh.scale.setScalar(lane.isSky ? 1.2 : isTaxi ? 1.05 : 0.98);
+      mesh.scale.setScalar(lane.isSky ? 1.65 : isTaxi ? 1.48 : 1.42);
       root.add(mesh);
 
       const trailPositions = new Float32Array((trailSegments + 1) * 2 * 3);
@@ -2047,7 +2047,7 @@ export function buildCityWorld(
       traffic.push({
         curve: lane.curve,
         t: startT,
-        speed: (lane.isSky ? 0.042 + rng() * 0.024 : 0.024 + rng() * 0.015) * lane.dir,
+        speed: ((lane.isSky ? 0.042 + rng() * 0.024 : 0.024 + rng() * 0.015) + 5 / Math.max(200, lane.curve.getLength())) * lane.dir,
         lateralOffset: lane.isSky ? (rng() - 0.5) * 18 : (rng() > 0.5 ? 3.8 : -3.8),
         altitudeOffset: lane.isSky ? (rng() - 0.5) * 16 : 2.6 + rng() * 0.8,
         mesh,
@@ -2869,13 +2869,12 @@ export function buildCityWorld(
   };
 
   const checkTrafficCollision: CityWorld['checkTrafficCollision'] = (pos, radius) => {
-    const r2 = radius * radius;
     for (let i = 0; i < groundCars.length; i++) {
       const c = groundCars[i];
       if (Math.abs(c.pos.y - pos.y) > 4.0) continue;
       const dx = c.pos.x - pos.x;
       const dz = c.pos.z - pos.z;
-      if (dx * dx + dz * dz < r2) return true;
+      if (dx * dx + dz * dz < (radius + 0.8) * (radius + 0.8)) return true;
     }
     for (let i = 0; i < traffic.length; i++) {
       const a = traffic[i];
