@@ -357,9 +357,10 @@ function detectSoftwareGl(): boolean {
 }
 
 function getBaseFovForAspect(aspect: number): number {
-  // Generous FOV on portrait mobile screens so both city & 3D cockpit fit comfortably!
+  // Generous FOV on portrait mobile screens and wide cinematic framing on landscape widescreens!
   if (aspect < 0.72) return 86;
   if (aspect < 1.0) return 79;
+  if (aspect >= 1.95) return 72;
   return 68;
 }
 
@@ -538,9 +539,9 @@ export class SkylineEngine {
   private prologueDialogue = '';
   private drivingPrologueCar = false;
   private lastProloguePrompt = '';
-  private lastProloguePrompt = '';
   private groundBlend = 0; // 0 = full flight, 1 = ground cruise
   private clubBoostActiveVehicle: VehicleId | null = null;
+  private orientationResizeTimer: number | null = null;
 
   // Player flight / on-foot state
   private shipRig = new THREE.Group();
@@ -1047,12 +1048,15 @@ export class SkylineEngine {
       this.viewModel.group.visible = this.mode === 'onfoot';
     }
     if (this.parkedVehicleMesh) {
-      this.parkedVehicleMesh.visible = this.mode === 'onfoot' || isDrone;
+      this.parkedVehicleMesh.visible =
+        this.prologuePhase === 'inactive' && (this.mode === 'onfoot' || isDrone);
     }
   }
 
   private attachListeners(): void {
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleOrientationChange);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
 
@@ -1067,10 +1071,22 @@ export class SkylineEngine {
     }
   }
 
+  private handleOrientationChange = (): void => {
+    this.handleResize();
+    if (this.orientationResizeTimer !== null) {
+      window.clearTimeout(this.orientationResizeTimer);
+    }
+    // Mobile browsers settle innerWidth/innerHeight asynchronously after rotating.
+    this.orientationResizeTimer = window.setTimeout(() => {
+      this.orientationResizeTimer = null;
+      this.handleResize();
+    }, 180);
+  };
+
   private handleResize = (): void => {
     if (!this.renderer) return;
-    const w = Math.max(1, this.container.clientWidth);
-    const h = Math.max(1, this.container.clientHeight);
+    const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.fov = getBaseFovForAspect(w / h);
     this.camera.updateProjectionMatrix();
@@ -3482,8 +3498,43 @@ export class SkylineEngine {
     this.prologueDialogue = 'VEX (COMMS): Meet me at the beacon on the desert highway. Don’t draw attention.';
     this.drivingPrologueCar = false;
     this.wakeUpActive = false;
+    this.wakeUpTimer = 0;
     this.pendingRest = false;
     this.sleepFade = 0;
+    this.pcFocused = false;
+    this.autoLanded = false;
+    this.landedOnSafeHouse = false;
+    this.landedSurfaceY = 0.28;
+    this.landedSurfaceName = 'Desert Highway';
+    this.onFootVy = 0;
+    this.fallStartY = 2.53;
+    this.jetpackActive = false;
+    this.jetpackThrusting = false;
+    this.isSprinting = false;
+    this.touchSprint = false;
+    this.weaponEquipped = false;
+    this.boardSettle = 0;
+    this.seatShiftTimer = 1;
+    this.recenterActive = false;
+    this.roofFocused = false;
+    this.throttleSetting = 0;
+    this.touch.throttle = 0;
+    this.touch.steer = 0;
+    this.touch.vertical = 0;
+    this.touch.boost = false;
+    this.nearParkedVehicle = false;
+    this.nearTerminal = false;
+    this.nearWardrobe = false;
+    this.nearBed = false;
+    this.nearFridge = false;
+    this.nearToilet = false;
+    this.nearBath = false;
+    this.nearElevator = false;
+    this.nearHijackCar = false;
+    this.nearSpot = null;
+    this.nearBlackjack = false;
+    this.nearClubElevator = null;
+    this.nearJetpackStall = null;
     this.mode = 'onfoot';
     this.seat = 'driver';
     this.watchOpen = false;
@@ -3498,8 +3549,7 @@ export class SkylineEngine {
     this.prologue.setScanState('idle');
     this.prologue.clearPirates();
     // Spawn on foot in the warm sandy desert highway (z=912) facing straight north (-Z) toward the beacon & Border Gate 04 (z=792)!
-    this.position.set(0, 2.39, 912);
-    this.landedSurfaceY = 0.14;
+    this.position.set(0, 2.53, 912);
     this.yaw = 0;
     this.pitch = 0;
     this.roll = 0;
@@ -3576,8 +3626,10 @@ export class SkylineEngine {
   }
 
   public skipPrologue(): void {
+    // Prologue mission is mandatory and cannot be skipped.
     if (this.prologuePhase === 'inactive') return;
-    this.completePrologue(true);
+    this.showBanner('info', 'PROLOGUE REQUIRED', 'Complete HOT CARGO to unlock the city & Spectre V1');
+    this.emitHud();
   }
 
   private completePrologue(skipped = false): void {
@@ -4566,10 +4618,11 @@ export class SkylineEngine {
       }
     }
 
-    // Ground street level (2.8m) up to High Sky (480m above the clouds!)
-    if (this.position.y < 2.8) {
-      this.position.y = 2.8;
-      if (this.velocity.y < 0) this.velocity.y *= -0.25;
+    // Keep grounded PROLOGUE_CAR flush on the highway; standard flying cars hover at >= 2.8m up to 480m
+    const minYFloor = this.drivingPrologueCar ? 1.15 : 2.8;
+    if (this.position.y < minYFloor) {
+      this.position.y = minYFloor;
+      if (this.velocity.y < 0) this.velocity.y = this.drivingPrologueCar ? 0 : this.velocity.y * -0.25;
     } else if (this.position.y > MAX_ALTITUDE) {
       this.position.y = MAX_ALTITUDE;
       if (this.velocity.y > 0) this.velocity.y = 0;
@@ -6792,7 +6845,13 @@ export class SkylineEngine {
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
 
+    if (this.orientationResizeTimer !== null) {
+      window.clearTimeout(this.orientationResizeTimer);
+      this.orientationResizeTimer = null;
+    }
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleOrientationChange);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('pointermove', this.handlePointerMove);

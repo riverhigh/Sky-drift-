@@ -999,7 +999,7 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
     trunkHinge.rotation.x = THREE.MathUtils.damp(trunkHinge.rotation.x, trunkTargetAngle, 6.0, dt);
 
     // Smooth heavy vertical blast door rise & live AABB collider sync!
-    doorCurrentY = THREE.MathUtils.damp(doorCurrentY, doorTargetY, 2.2, dt);
+    doorCurrentY = THREE.MathUtils.damp(doorCurrentY, doorTargetY, 3.8, dt);
     blastDoor.position.y = doorCurrentY;
     gateCollider.minY = doorCurrentY;
     gateCollider.maxY = doorCurrentY + doorSlabHeight;

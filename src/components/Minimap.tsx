@@ -301,9 +301,9 @@ export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone, onOpenM
         ref={canvasRef}
         width={116}
         height={102}
-        className="w-[92px] h-[82px] sm:w-[116px] sm:h-[102px] block transition-transform group-hover:scale-105"
+        className="w-[78px] h-[68px] sm:w-[96px] sm:h-[84px] lg:w-[116px] lg:h-[102px] block transition-transform group-hover:scale-105"
       />
-      <span className="text-[10px] font-display text-white/80 tracking-wide -mt-0.5 whitespace-nowrap group-hover:text-sky-300">
+      <span className="text-[9px] sm:text-[10px] font-display text-white/80 tracking-wide -mt-0.5 whitespace-nowrap group-hover:text-sky-300">
         {altitudeZone} · {onOpenMap ? 'MAP [M]' : zoomedOut ? '880m' : '480m'}
       </span>
     </button>
