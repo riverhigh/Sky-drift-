@@ -30,15 +30,24 @@ import type {
   TechModuleId,
   TimeOfDay,
   TouchInputState,
+  VehicleAttachmentId,
+  VehicleCustomConfig,
+  VehicleGlowId,
   VehicleId,
+  VehiclePaintId,
   WeaponId,
   WeatherKind,
 } from './types';
 import {
   ACCENT_PRESETS,
+  BLACKJACK_SPECTRE_GOAL,
+  DEFAULT_VEHICLE_CUSTOM,
   LIGHTING_CONFIGS,
   SUIT_TIERS,
   TECH_MODULES,
+  VEHICLE_ATTACHMENTS,
+  VEHICLE_GLOWS,
+  VEHICLE_PAINTS,
   VEHICLE_SPECS,
   WEAPON_SPECS,
   createDynamicLightingState,
@@ -53,7 +62,12 @@ import { buildSafeHouse } from './safeHouse';
 import { createCockpitRig } from './cockpit';
 import { createMissionSystem } from './missions';
 import { computeHeatState, createInterceptorSystem, type InterceptorSystem } from './interceptors';
-import { buildAeroTaxiMesh, buildExteriorVehicleMesh, spinVehicleRotors } from './vehicles';
+import {
+  buildAeroTaxiMesh,
+  buildExteriorVehicleMesh,
+  spinVehicleRotors,
+  updateVehicleHoverBob,
+} from './vehicles';
 import { FlightAudio } from './audio';
 import { createCombatSystem } from './combat';
 import { createFirstPersonViewModel } from './viewmodel';
@@ -152,8 +166,11 @@ const DEFAULT_SAVE: SaveData = {
   timeOfDay: 'dusk',
   dayTime: 0.78,
   accent: 'cyan',
-  activeVehicle: 'spectre',
-  ownedVehicles: ['spectre'],
+  activeVehicle: 'viperx',
+  ownedVehicles: ['viperx'],
+  blackjackMissionsCompleted: 0,
+  spectreUnlocked: false,
+  vehicleCustom: { ...DEFAULT_VEHICLE_CUSTOM, unlockedAttachments: [], equippedAttachments: [] },
   equippedSuit: 'standard',
   ownedSuits: ['standard'],
   equippedWeapon: null,
@@ -188,24 +205,57 @@ function cloneDefaultSave(): SaveData {
     comms: createDefaultCommsSave(),
     unlockedDronePayloads: ['recon'],
     prologueComplete: false,
+    blackjackMissionsCompleted: 0,
+    spectreUnlocked: false,
+    vehicleCustom: {
+      paint: DEFAULT_VEHICLE_CUSTOM.paint,
+      glow: DEFAULT_VEHICLE_CUSTOM.glow,
+      unlockedAttachments: [],
+      equippedAttachments: [],
+    },
     updatedAt: Date.now(),
   };
+}
+
+function normalizeVehicleCustom(raw: unknown): VehicleCustomConfig {
+  const obj = raw && typeof raw === 'object' ? (raw as Partial<VehicleCustomConfig>) : {};
+  const validPaints = new Set(VEHICLE_PAINTS.map((p) => p.id));
+  const validGlows = new Set(VEHICLE_GLOWS.map((g) => g.id));
+  const validAtts = new Set(VEHICLE_ATTACHMENTS.map((a) => a.id));
+  const paint: VehiclePaintId = obj.paint && validPaints.has(obj.paint) ? obj.paint : DEFAULT_VEHICLE_CUSTOM.paint;
+  const glow: VehicleGlowId = obj.glow && validGlows.has(obj.glow) ? obj.glow : DEFAULT_VEHICLE_CUSTOM.glow;
+  const unlockedAttachments: VehicleAttachmentId[] = Array.isArray(obj.unlockedAttachments)
+    ? Array.from(new Set(obj.unlockedAttachments.filter((a): a is VehicleAttachmentId => validAtts.has(a))))
+    : [];
+  const equippedAttachments: VehicleAttachmentId[] = Array.isArray(obj.equippedAttachments)
+    ? Array.from(
+        new Set(
+          obj.equippedAttachments.filter(
+            (a): a is VehicleAttachmentId => validAtts.has(a) && unlockedAttachments.includes(a)
+          )
+        )
+      )
+    : [];
+  return { paint, glow, unlockedAttachments, equippedAttachments };
 }
 
 function parseSaveData(raw: string | null): SaveData | null {
   if (!raw) return null;
   try {
     const p = JSON.parse(raw) as Partial<SaveData>;
+    const bjCount =
+      typeof p.blackjackMissionsCompleted === 'number' && Number.isFinite(p.blackjackMissionsCompleted)
+        ? Math.max(0, Math.floor(p.blackjackMissionsCompleted))
+        : 0;
+    const spectreUnlocked = p.spectreUnlocked === true || bjCount >= BLACKJACK_SPECTRE_GOAL;
     const owned: VehicleId[] = Array.isArray(p.ownedVehicles)
       ? (p.ownedVehicles.filter((v) => v === 'spectre' || v === 'viperx' || v === 'phantomgt') as VehicleId[])
-      : ['spectre'];
-    if (!owned.includes('spectre')) owned.unshift('spectre');
+      : ['viperx'];
+    if (!owned.includes('viperx')) owned.unshift('viperx');
+    if (spectreUnlocked && !owned.includes('spectre')) owned.push('spectre');
+    const filteredOwned = spectreUnlocked ? owned : owned.filter((v) => v !== 'spectre');
     const active: VehicleId =
-      p.activeVehicle === 'viperx' || p.activeVehicle === 'phantomgt'
-        ? owned.includes(p.activeVehicle)
-          ? p.activeVehicle
-          : 'spectre'
-        : 'spectre';
+      p.activeVehicle && filteredOwned.includes(p.activeVehicle) ? p.activeVehicle : 'viperx';
 
     const ownedSuits: SuitTierId[] = Array.isArray(p.ownedSuits)
       ? (p.ownedSuits.filter((s) => s === 'standard' || s === 'stealth' || s === 'gold') as SuitTierId[])
@@ -238,7 +288,10 @@ function parseSaveData(raw: string | null): SaveData | null {
       dayTime,
       accent: p.accent === 'amber' || p.accent === 'emerald' || p.accent === 'rose' ? p.accent : 'cyan',
       activeVehicle: active,
-      ownedVehicles: owned,
+      ownedVehicles: filteredOwned,
+      blackjackMissionsCompleted: bjCount,
+      spectreUnlocked,
+      vehicleCustom: normalizeVehicleCustom(p.vehicleCustom),
       equippedSuit,
       ownedSuits,
       equippedWeapon,
@@ -323,7 +376,7 @@ function buildSaveSlotsMeta(): SaveSlotMeta[] {
         credits: 0,
         missionsCompleted: 0,
         shardsCollected: 0,
-        activeVehicle: 'spectre',
+        activeVehicle: 'viperx',
         clockLabel: '18:40',
         phaseLabel: 'Sunset',
       };
@@ -542,6 +595,12 @@ export class SkylineEngine {
   private drivingPrologueCar = false;
   private lastProloguePrompt = '';
   private airspaceWarnCooldown = 0;
+  private modBayOpen = false;
+  private modBayYaw = 0.65;
+  private modBayPitch = 0.24;
+  private modBayDist = 6.2;
+  private modBayDragging = false;
+  private modBayLastDragAt = 0;
   private groundBlend = 0; // 0 = full flight, 1 = ground cruise
   private clubBoostActiveVehicle: VehicleId | null = null;
   private orientationResizeTimer: number | null = null;
@@ -618,18 +677,18 @@ export class SkylineEngine {
     autopilotDist: 0,
     summonStatus: 'idle',
     summonDist: 0,
-    summonVehicle: 'spectre',
+    summonVehicle: 'viperx',
     summonCooldown: 0,
     summonBearingDeg: 0,
-    ownedVehicles: ['spectre'],
-    activeVehicle: 'spectre',
+    ownedVehicles: ['viperx'],
+    activeVehicle: 'viperx',
   };
   private summonStatus: SummonStatus = 'idle';
   private summonPhase: 'climb' | 'cruise' | 'descend' = 'climb';
   private summonMesh: THREE.Group | null = null;
   private summonPos = new THREE.Vector3();
   private summonDest = new THREE.Vector3();
-  private summonVehicle: VehicleId = 'spectre';
+  private summonVehicle: VehicleId = 'viperx';
   private summonCooldown = 0;
   private summonBearingDeg = 0;
   private summonDist = 0;
@@ -770,7 +829,7 @@ export class SkylineEngine {
       this.textures = createCityTextures(renderer);
       this.city = buildCityWorld(this.scene, this.textures, this.save.timeOfDay);
       this.safeHouse = buildSafeHouse(this.scene, this.textures);
-      this.safeHouse.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent);
+      this.safeHouse.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent, this.save.vehicleCustom);
       this.safeHouse.syncWardrobe(
         this.save.ownedWeapons,
         this.save.equippedWeapon,
@@ -1026,33 +1085,33 @@ export class SkylineEngine {
     this.chaseVehicleMesh = null;
 
     const accentHex = this.getAccentHex();
-    const parked = buildExteriorVehicleMesh(this.save.activeVehicle, accentHex);
+    const parked = buildExteriorVehicleMesh(this.save.activeVehicle, accentHex, this.save.vehicleCustom);
     parked.position.copy(this.parkedPos);
     parked.rotation.y = Math.PI * 0.5;
-    parked.visible = this.mode === 'onfoot';
+    parked.visible = this.mode === 'onfoot' || this.modBayOpen;
     this.parkedVehicleMesh = parked;
     this.scene.add(parked);
 
-    const chase = buildExteriorVehicleMesh(this.save.activeVehicle, accentHex);
+    const chase = buildExteriorVehicleMesh(this.save.activeVehicle, accentHex, this.save.vehicleCustom);
     chase.position.set(0, -1.0, 0);
-    chase.visible = this.mode === 'playing' && this.cameraMode === 'chase';
+    chase.visible = !this.modBayOpen && this.mode === 'playing' && this.cameraMode === 'chase';
     this.chaseVehicleMesh = chase;
     this.shipRig.add(chase);
   }
 
   private syncVehicleVisibility(): void {
     const isDrone = this.mode === 'drone';
-    const showChase = this.mode === 'playing' && this.cameraMode === 'chase';
+    const showChase = !this.modBayOpen && this.mode === 'playing' && this.cameraMode === 'chase';
     if (this.chaseVehicleMesh) this.chaseVehicleMesh.visible = showChase;
     if (this.cockpit) {
-      this.cockpit.group.visible = this.mode !== 'onfoot' && !isDrone && !showChase;
+      this.cockpit.group.visible = !this.modBayOpen && this.mode !== 'onfoot' && !isDrone && !showChase;
     }
     if (this.viewModel) {
-      this.viewModel.group.visible = this.mode === 'onfoot';
+      this.viewModel.group.visible = !this.modBayOpen && this.mode === 'onfoot';
     }
     if (this.parkedVehicleMesh) {
       this.parkedVehicleMesh.visible =
-        this.prologuePhase === 'inactive' && (this.mode === 'onfoot' || isDrone);
+        this.modBayOpen || (this.prologuePhase === 'inactive' && (this.mode === 'onfoot' || isDrone));
     }
   }
 
@@ -1113,6 +1172,10 @@ export class SkylineEngine {
     }
     this.keys.add(code);
 
+    if (code === 'Escape' && this.modBayOpen) {
+      this.closeModBay();
+      return;
+    }
     if (code === 'Escape' && this.pcFocused) {
       this.stepBackFromDeskPc();
       return;
@@ -1148,6 +1211,7 @@ export class SkylineEngine {
       if (code === 'KeyE' && (this.prologuePhase === 'rendezvous_crate' || this.prologuePhase === 'rendezvous_board')) {
         this.interactPrologue();
       } else if (code === 'KeyE' && this.nearParkedVehicle) this.boardVehicle();
+      else if (code === 'KeyG' && this.nearParkedVehicle) this.openModBay();
       else if (code === 'KeyE' && this.nearHijackCar) this.hijackStreetCar();
       else if (code === 'KeyE' && this.nearClubElevator) this.rideClubElevator();
       else if (code === 'KeyE' && this.nearElevator) this.rideElevator();
@@ -1176,6 +1240,13 @@ export class SkylineEngine {
 
   private handlePointerDown = (e: PointerEvent): void => {
     this.audio.unlock();
+    if (this.modBayOpen) {
+      this.modBayDragging = true;
+      this.modBayLastDragAt = performance.now();
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      return;
+    }
     if (e.button === 2) {
       this.keys.add('MouseRightBoost');
       return;
@@ -1283,6 +1354,17 @@ export class SkylineEngine {
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
+    if (this.modBayOpen) {
+      if (!this.modBayDragging) return;
+      const dx = e.clientX - this.lastPointerX;
+      const dy = e.clientY - this.lastPointerY;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      this.modBayYaw -= dx * 0.008;
+      this.modBayPitch = THREE.MathUtils.clamp(this.modBayPitch + dy * 0.006, 0.04, 0.92);
+      this.modBayLastDragAt = performance.now();
+      return;
+    }
     if (this.draggingHolo) {
       return;
     }
@@ -1312,6 +1394,11 @@ export class SkylineEngine {
   };
 
   private handlePointerUp = (e: PointerEvent): void => {
+    if (this.modBayDragging) {
+      this.modBayDragging = false;
+      this.modBayLastDragAt = performance.now();
+      return;
+    }
     if (e.button === 2) {
       this.keys.delete('MouseRightBoost');
     }
@@ -1461,7 +1548,7 @@ export class SkylineEngine {
     this.viewModel?.setSuitTier(this.save.equippedSuit);
     this.viewModel?.setWeapon(this.save.equippedWeapon);
     this.recomputeMaxAmmo(true);
-    this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent);
+    this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent, this.save.vehicleCustom);
     this.safeHouse?.syncWardrobe(
       this.save.ownedWeapons,
       this.save.equippedWeapon,
@@ -1866,7 +1953,9 @@ export class SkylineEngine {
 
   public addHeat(amount: number, reason: string): void {
     const prevLevel = this.heatLevel;
-    this.heatLevel = Math.min(5, Math.max(0, this.heatLevel + amount));
+    const stealthMul = this.hasVehicleAttachment('stealthArmor') ? 0.7 : 1.0;
+    const scaled = amount * stealthMul;
+    this.heatLevel = Math.min(5, Math.max(0, this.heatLevel + (scaled < 0.75 ? scaled : Math.round(scaled))));
     this.heatState = 'pursuit';
     this.heatCooldownTimer = 0;
     if (this.heatLevel > prevLevel) {
@@ -2512,7 +2601,7 @@ export class SkylineEngine {
     this.save.activeVehicle = id;
     this.persistCurrentSave();
     this.rebuildParkedVehicle();
-    this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent);
+    this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent, this.save.vehicleCustom);
     this.emitHud();
   }
 
@@ -3642,16 +3731,18 @@ export class SkylineEngine {
     this.prologue?.clearPirates();
     this.prologue?.setActiveVisible(false);
     this.save.prologueComplete = true;
-    this.save.activeVehicle = 'spectre';
-    if (!this.save.ownedVehicles.includes('spectre')) this.save.ownedVehicles.push('spectre');
-    this.cockpit?.setVehicleView('spectre');
+    this.save.activeVehicle = this.save.spectreUnlocked ? this.save.activeVehicle : 'viperx';
+    if (!this.save.ownedVehicles.includes('viperx')) this.save.ownedVehicles.unshift('viperx');
+    this.cockpit?.setVehicleView(this.save.activeVehicle);
+    this.rebuildParkedVehicle();
+    this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent, this.save.vehicleCustom);
     this.switches.autopilot = false;
     this.switches.hoverLock = true;
     this.switches.windowsDown = false;
     this.seat = 'driver';
     this.pushCommsMessage(
       'blackjack',
-      'VEX tells me you handled the border run. Keys to Spectre V1 are on SAFE-01. Drop by The Hangar Club when ready.',
+      `VEX says you handled the border run. Keys to the AV-4 Hoverbike are on SAFE-01. Complete ${BLACKJACK_SPECTRE_GOAL} contracts for me at The Hangar Club and the Spectre V1 car is yours.`,
       'brief'
     );
     this.persistCurrentSave();
@@ -3660,7 +3751,7 @@ export class SkylineEngine {
     this.showBanner(
       'complete',
       skipped ? 'Prologue Skipped' : 'AEGIS SAFE-01 REACHED',
-      'Spectre V1 unlocked (Flight, Autopilot, Stealth, Scanner) · Blackjack added!'
+      `AV-4 Hoverbike unlocked · ${BLACKJACK_SPECTRE_GOAL} Blackjack jobs unlock Spectre V1!`
     );
     this.emitHud();
   }
@@ -3721,8 +3812,9 @@ export class SkylineEngine {
         cooldownSec: 0,
       };
     }
+    const boostedRadius = radius + (this.hasVehicleAttachment('aesaRadar') ? 120 : 0);
     const candidates = this.collectScanTargets();
-    const fired = this.pulseScan.triggerScan(origin, radius, source, candidates, now);
+    const fired = this.pulseScan.triggerScan(origin, boostedRadius, source, candidates, now);
     if (fired && source === 'vehicle') {
       this.missions?.triggerSonarPulse(origin);
     }
@@ -3895,6 +3987,16 @@ export class SkylineEngine {
   public buyOrSelectVehicle(id: VehicleId): void {
     const spec = VEHICLE_SPECS.find((v) => v.id === id);
     if (!spec) return;
+    if (id === 'spectre' && !this.save.spectreUnlocked && !this.save.ownedVehicles.includes('spectre')) {
+      const done = this.save.blackjackMissionsCompleted ?? 0;
+      this.showBanner(
+        'info',
+        'Spectre V1 Locked',
+        `Complete ${done}/${BLACKJACK_SPECTRE_GOAL} Blackjack contracts at The Hangar Club`
+      );
+      this.emitHud();
+      return;
+    }
     if (!this.save.ownedVehicles.includes(id)) {
       if (this.save.credits < spec.cost) return;
       this.save.credits -= spec.cost;
@@ -3908,7 +4010,106 @@ export class SkylineEngine {
     this.persistCurrentSave();
     this.cockpit?.setVehicleView(this.mode === 'taxiRide' ? 'taxi' : id);
     this.rebuildParkedVehicle();
-    this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent);
+    this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent, this.save.vehicleCustom);
+    this.emitHud();
+  }
+
+  private getVehicleCustom(): VehicleCustomConfig {
+    if (!this.save.vehicleCustom) {
+      this.save.vehicleCustom = {
+        paint: DEFAULT_VEHICLE_CUSTOM.paint,
+        glow: DEFAULT_VEHICLE_CUSTOM.glow,
+        unlockedAttachments: [],
+        equippedAttachments: [],
+      };
+    }
+    return this.save.vehicleCustom;
+  }
+
+  public hasVehicleAttachment(id: VehicleAttachmentId): boolean {
+    return this.save.vehicleCustom?.equippedAttachments?.includes(id) ?? false;
+  }
+
+  public openModBay(): void {
+    if (this.prologuePhase !== 'inactive' || this.mode === 'title' || this.mode === 'drone') return;
+    this.audio.unlock();
+    this.modBayOpen = true;
+    this.modBayDragging = false;
+    this.modBayLastDragAt = performance.now();
+    this.modBayYaw = 0.72;
+    this.modBayPitch = 0.22;
+    this.modBayDist = this.save.activeVehicle === 'viperx' ? 5.6 : 7.4;
+    this.watchOpen = false;
+    this.pcFocused = false;
+    this.keys.clear();
+    this.touch.throttle = 0;
+    this.touch.steer = 0;
+    this.touch.vertical = 0;
+    this.touch.boost = false;
+    this.rebuildParkedVehicle();
+    this.syncVehicleVisibility();
+    this.audio.playChime(2);
+    this.emitHud();
+  }
+
+  public closeModBay(): void {
+    if (!this.modBayOpen) return;
+    this.modBayOpen = false;
+    this.modBayDragging = false;
+    this.syncVehicleVisibility();
+    this.audio.playSwitchClick(false);
+    this.emitHud();
+  }
+
+  public setModBayZoom(delta: number): void {
+    this.modBayDist = THREE.MathUtils.clamp(this.modBayDist + delta, 4.0, 10.5);
+  }
+
+  public setVehiclePaint(paint: VehiclePaintId): void {
+    const cfg = this.getVehicleCustom();
+    cfg.paint = paint;
+    this.persistCurrentSave();
+    this.rebuildParkedVehicle();
+    this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent, cfg);
+    this.audio.playSwitchClick(true);
+    this.emitHud();
+  }
+
+  public setVehicleGlow(glow: VehicleGlowId): void {
+    const cfg = this.getVehicleCustom();
+    cfg.glow = glow;
+    this.persistCurrentSave();
+    this.rebuildParkedVehicle();
+    this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent, cfg);
+    this.audio.playSwitchClick(true);
+    this.emitHud();
+  }
+
+  public toggleOrBuyVehicleAttachment(id: VehicleAttachmentId): void {
+    const spec = VEHICLE_ATTACHMENTS.find((a) => a.id === id);
+    if (!spec) return;
+    const cfg = this.getVehicleCustom();
+    if (!cfg.unlockedAttachments.includes(id)) {
+      if (this.save.credits < spec.cost) {
+        this.showBanner('info', 'Insufficient Credits', `${spec.name} requires ${spec.cost} CR`);
+        this.emitHud();
+        return;
+      }
+      this.save.credits -= spec.cost;
+      cfg.unlockedAttachments.push(id);
+      if (!cfg.equippedAttachments.includes(id)) cfg.equippedAttachments.push(id);
+      this.audio.playMissionComplete();
+      this.showBanner('complete', `Installed ${spec.name}`, spec.tagline);
+    } else if (cfg.equippedAttachments.includes(id)) {
+      cfg.equippedAttachments = cfg.equippedAttachments.filter((a) => a !== id);
+      this.audio.playSwitchClick(false);
+    } else {
+      cfg.equippedAttachments.push(id);
+      this.audio.playSwitchClick(true);
+    }
+    this.persistCurrentSave();
+    this.rebuildParkedVehicle();
+    this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent, cfg);
     this.emitHud();
   }
 
@@ -4721,6 +4922,33 @@ export class SkylineEngine {
     const sy = (Math.random() - 0.5) * this.bumpShake * 0.1;
     const boostPull = this.isBoosting ? 0.06 : 0;
 
+    if (this.modBayOpen) {
+      // Smooth 3D turntable orbit camera centered around the active parked vehicle
+      if (!this.modBayDragging && performance.now() - this.modBayLastDragAt > 2400) {
+        this.modBayYaw += dt * 0.22;
+      }
+      this.shipRig.position.set(0, 0, 0);
+      this.shipRig.quaternion.identity();
+      const cosP = Math.cos(this.modBayPitch);
+      const cx = this.parkedPos.x + Math.sin(this.modBayYaw) * this.modBayDist * cosP;
+      const cy = this.parkedPos.y + 1.05 + Math.sin(this.modBayPitch) * this.modBayDist;
+      const cz = this.parkedPos.z + Math.cos(this.modBayYaw) * this.modBayDist * cosP;
+      this.camera.position.set(cx, cy, cz);
+      // Slight rightward screen offset so the vehicle sits framed left-of-center beside the right Mod Bay panel
+      const rightX = Math.cos(this.modBayYaw);
+      const rightZ = -Math.sin(this.modBayYaw);
+      this.camera.lookAt(
+        this.parkedPos.x + rightX * 1.15,
+        this.parkedPos.y + 0.95,
+        this.parkedPos.z + rightZ * 1.15
+      );
+      if (this.parkedVehicleMesh) {
+        this.parkedVehicleMesh.visible = true;
+        updateVehicleHoverBob(this.parkedVehicleMesh, this.elapsed, this.parkedPos.y);
+      }
+      return;
+    }
+
     if (this.mode === 'playing' && this.cameraMode === 'chase') {
       // Smooth third-person chase-cam orbiting freely around the exterior vehicle!
       const orbitDist = this.save.activeVehicle === 'viperx' ? 6.2 : 8.2;
@@ -4908,6 +5136,10 @@ export class SkylineEngine {
       accent: this.save.accent,
       activeVehicle: this.save.activeVehicle,
       ownedVehicles: [...this.save.ownedVehicles],
+      blackjackMissionsCompleted: this.save.blackjackMissionsCompleted ?? 0,
+      spectreUnlocked: Boolean(this.save.spectreUnlocked || (this.save.blackjackMissionsCompleted ?? 0) >= BLACKJACK_SPECTRE_GOAL),
+      vehicleCustom: this.getVehicleCustom(),
+      modBayOpen: this.modBayOpen,
       equippedSuit: this.save.equippedSuit,
       ownedSuits: [...this.save.ownedSuits],
       equippedWeapon: this.save.equippedWeapon,
@@ -6817,6 +7049,21 @@ export class SkylineEngine {
             unlockNote = ' · All drone tech unlocked!';
           }
           this.save.unlockedDronePayloads = Array.from(unlocked);
+          const bjCount = (this.save.blackjackMissionsCompleted ?? 0) + 1;
+          this.save.blackjackMissionsCompleted = bjCount;
+          if (!this.save.spectreUnlocked && bjCount >= BLACKJACK_SPECTRE_GOAL) {
+            this.save.spectreUnlocked = true;
+            if (!this.save.ownedVehicles.includes('spectre')) this.save.ownedVehicles.push('spectre');
+            this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent, this.save.vehicleCustom);
+            unlockNote += ' · SPECTRE V1 UNLOCKED!';
+            this.pushCommsMessage(
+              'blackjack',
+              `Ten clean runs, pilot. I just had the armored Spectre V1 delivered to your AEGIS SAFE-01 garage. It’s all yours.`,
+              'brief'
+            );
+          } else if (!this.save.spectreUnlocked) {
+            unlockNote += ` · Spectre V1: ${bjCount}/${BLACKJACK_SPECTRE_GOAL}`;
+          }
           this.persistCurrentSave();
           this.audio.playMissionComplete();
           this.audio.playIncomingCall();

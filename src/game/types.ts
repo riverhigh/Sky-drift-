@@ -205,9 +205,25 @@ export interface VehicleSpec {
 
 export const VEHICLE_SPECS: VehicleSpec[] = [
   {
+    id: 'viperx',
+    name: 'AV-4 Hoverbike',
+    tagline: 'Tactical single-seat hoverbike with modular weapon & radar hardpoints.',
+    cost: 0,
+    maxSpeed: 88,
+    boostMaxSpeed: 146,
+    accel: 96,
+    turnRate: 2.35,
+    verticalSpeed: 86,
+    bankAngle: 0.56,
+    boostDrain: 0.4,
+    boostRegen: 0.28,
+    isBike: true,
+    defaultAccent: 'cyan',
+  },
+  {
     id: 'spectre',
     name: 'Spectre V1',
-    tagline: 'Balanced enclosed spy-car with full overhead console.',
+    tagline: 'Armored luxury spy-car unlocked after 10 Blackjack contracts.',
     cost: 0,
     maxSpeed: 74,
     boostMaxSpeed: 126,
@@ -219,22 +235,6 @@ export const VEHICLE_SPECS: VehicleSpec[] = [
     boostRegen: 0.24,
     isBike: false,
     defaultAccent: 'cyan',
-  },
-  {
-    id: 'viperx',
-    name: 'Viper-X Hoverbike',
-    tagline: 'Open-air cyber-bike with twin handlebars and snappy agility.',
-    cost: 500,
-    maxSpeed: 88,
-    boostMaxSpeed: 146,
-    accel: 96,
-    turnRate: 2.35,
-    verticalSpeed: 86,
-    bankAngle: 0.56,
-    boostDrain: 0.4,
-    boostRegen: 0.28,
-    isBike: true,
-    defaultAccent: 'amber',
   },
   {
     id: 'phantomgt',
@@ -253,6 +253,82 @@ export const VEHICLE_SPECS: VehicleSpec[] = [
     defaultAccent: 'emerald',
   },
 ];
+
+export type VehiclePaintId = 'tan' | 'gunmetal' | 'obsidian' | 'crimson' | 'emerald' | 'chrome';
+
+export interface VehiclePaintSpec {
+  id: VehiclePaintId;
+  label: string;
+  bodyHex: number;
+  secondaryHex: number;
+  metalness: number;
+  roughness: number;
+  clearcoat: number;
+  swatchCss: string;
+}
+
+export const VEHICLE_PAINTS: VehiclePaintSpec[] = [
+  { id: 'tan', label: 'Tactical Tan', bodyHex: 0xa4947a, secondaryHex: 0x3b3d3a, metalness: 0.32, roughness: 0.62, clearcoat: 0.15, swatchCss: '#a4947a' },
+  { id: 'gunmetal', label: 'Gunmetal', bodyHex: 0x454f5d, secondaryHex: 0x1e242e, metalness: 0.72, roughness: 0.38, clearcoat: 0.45, swatchCss: '#454f5d' },
+  { id: 'obsidian', label: 'Stealth Black', bodyHex: 0x151922, secondaryHex: 0x0b0e14, metalness: 0.55, roughness: 0.46, clearcoat: 0.22, swatchCss: '#151922' },
+  { id: 'crimson', label: 'Crimson', bodyHex: 0x8b1e2d, secondaryHex: 0x1c1519, metalness: 0.68, roughness: 0.3, clearcoat: 0.85, swatchCss: '#8b1e2d' },
+  { id: 'emerald', label: 'Emerald', bodyHex: 0x1a5946, secondaryHex: 0x121d1a, metalness: 0.66, roughness: 0.34, clearcoat: 0.72, swatchCss: '#1a5946' },
+  { id: 'chrome', label: 'Chrome', bodyHex: 0xb7c2cf, secondaryHex: 0x2f3744, metalness: 0.96, roughness: 0.14, clearcoat: 1.0, swatchCss: '#b7c2cf' },
+];
+
+export type VehicleGlowId = 'cyan' | 'amber' | 'red' | 'emerald';
+
+export interface VehicleGlowSpec {
+  id: VehicleGlowId;
+  label: string;
+  hex: number;
+  css: string;
+}
+
+export const VEHICLE_GLOWS: VehicleGlowSpec[] = [
+  { id: 'cyan', label: 'Cyan', hex: 0x22d3ee, css: '#22d3ee' },
+  { id: 'amber', label: 'Amber', hex: 0xfbbf24, css: '#fbbf24' },
+  { id: 'red', label: 'Red', hex: 0xf43f5e, css: '#f43f5e' },
+  { id: 'emerald', label: 'Mint', hex: 0x34d399, css: '#34d399' },
+];
+
+export type VehicleAttachmentId =
+  | 'noseGun'
+  | 'missilePod'
+  | 'aesaRadar'
+  | 'stealthArmor'
+  | 'droneBay';
+
+export interface VehicleAttachmentSpec {
+  id: VehicleAttachmentId;
+  name: string;
+  tagline: string;
+  cost: number;
+}
+
+export const VEHICLE_ATTACHMENTS: VehicleAttachmentSpec[] = [
+  { id: 'noseGun', name: 'Chin Auto-Gun Pod', tagline: 'Retractable rotary cannon mounted under the nose.', cost: 250 },
+  { id: 'missilePod', name: 'Micro-Missile Pod', tagline: 'Side-mounted twin salvo launcher tubes & flares.', cost: 350 },
+  { id: 'aesaRadar', name: 'AESA Radar Array', tagline: 'Nose/dorsal scanner dome (+120m pulse-scan radius).', cost: 300 },
+  { id: 'stealthArmor', name: 'RAM Stealth Panels', tagline: 'Angled radar-absorbent skirts (-30% heat gain).', cost: 400 },
+  { id: 'droneBay', name: 'Drone Launcher Bay', tagline: 'Rear deck launch pod for instant airborne drone deploy.', cost: 320 },
+];
+
+export interface VehicleCustomConfig {
+  paint: VehiclePaintId;
+  glow: VehicleGlowId;
+  unlockedAttachments: VehicleAttachmentId[];
+  equippedAttachments: VehicleAttachmentId[];
+}
+
+export const DEFAULT_VEHICLE_CUSTOM: VehicleCustomConfig = {
+  paint: 'tan',
+  glow: 'cyan',
+  unlockedAttachments: [],
+  equippedAttachments: [],
+};
+
+export const BLACKJACK_SPECTRE_GOAL = 10;
 
 export type CockpitAccent = 'cyan' | 'amber' | 'emerald' | 'rose';
 
@@ -412,6 +488,10 @@ export interface HudSnapshot {
   accent: CockpitAccent;
   activeVehicle: VehicleId;
   ownedVehicles: VehicleId[];
+  blackjackMissionsCompleted: number;
+  spectreUnlocked: boolean;
+  vehicleCustom: VehicleCustomConfig;
+  modBayOpen: boolean;
   equippedSuit: SuitTierId;
   ownedSuits: SuitTierId[];
   equippedWeapon: WeaponId | null;
@@ -581,6 +661,9 @@ export interface SaveData {
   comms?: CommsSaveData;
   unlockedDronePayloads?: DronePayloadId[];
   prologueComplete?: boolean;
+  blackjackMissionsCompleted?: number;
+  spectreUnlocked?: boolean;
+  vehicleCustom?: VehicleCustomConfig;
 }
 
 export interface TouchInputState {

@@ -1,5 +1,155 @@
 import * as THREE from 'three';
-import type { VehicleId } from './types';
+import {
+  DEFAULT_VEHICLE_CUSTOM,
+  VEHICLE_GLOWS,
+  VEHICLE_PAINTS,
+  type VehicleAttachmentId,
+  type VehicleCustomConfig,
+  type VehicleId,
+} from './types';
+
+function resolveVehicleStyle(accentHex: number, custom?: VehicleCustomConfig) {
+  const cfg = custom ?? DEFAULT_VEHICLE_CUSTOM;
+  const paintSpec = VEHICLE_PAINTS.find((p) => p.id === cfg.paint) ?? VEHICLE_PAINTS[0];
+  const glowSpec = VEHICLE_GLOWS.find((g) => g.id === cfg.glow) ?? VEHICLE_GLOWS[0];
+  const glowHex = custom ? glowSpec.hex : accentHex;
+  return {
+    paintSpec,
+    glowHex,
+    equipped: new Set<VehicleAttachmentId>(cfg.equippedAttachments ?? []),
+  };
+}
+
+/**
+ * Gently bobs hovering vehicles (~0.75m clearance visual pulse) without allocating objects.
+ */
+export function updateVehicleHoverBob(root: THREE.Object3D, elapsed: number, baseY = 0): void {
+  const phase = (root.userData.hoverPhase as number | undefined) ?? 0;
+  root.position.y = baseY + Math.sin(elapsed * 2.4 + phase) * 0.045;
+}
+
+/**
+ * Mounts physical 3D modular weapon/tech hardpoints onto either the hoverbike or cars.
+ */
+function addVehicleAttachments(
+  group: THREE.Group,
+  isBike: boolean,
+  equipped: Set<VehicleAttachmentId>,
+  glowHex: number,
+  darkMat: THREE.Material,
+  metalMat: THREE.Material,
+  accentBodyMat: THREE.Material
+): void {
+  const glowMat = new THREE.MeshBasicMaterial({ color: glowHex, toneMapped: false });
+  const redTipMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, toneMapped: false });
+  const barrelMat = new THREE.MeshStandardMaterial({ color: 0x1e242c, roughness: 0.34, metalness: 0.88 });
+
+  // 1. Under-nose Retractable Machine Gun Pod (chin rotary cannon)
+  if (equipped.has('noseGun')) {
+    const gun = new THREE.Group();
+    gun.position.set(0, isBike ? 0.24 : 0.28, isBike ? -1.78 : -2.35);
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.56), darkMat);
+    housing.position.set(0, 0.04, 0.18);
+    const turretRing = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.1, 10), metalMat);
+    turretRing.rotation.x = Math.PI * 0.5;
+    turretRing.position.set(0, 0, -0.08);
+    gun.add(housing, turretRing);
+    for (const [ox, oy] of [[-0.032, 0.025], [0.032, 0.025], [0, -0.03]]) {
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.72, 8), barrelMat);
+      barrel.rotation.x = Math.PI * 0.5;
+      barrel.position.set(ox, oy, -0.36);
+      gun.add(barrel);
+    }
+    const muzzleClamp = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.06, 12), metalMat);
+    muzzleClamp.rotation.x = Math.PI * 0.5;
+    muzzleClamp.position.set(0, 0.006, -0.62);
+    gun.add(muzzleClamp);
+    group.add(gun);
+  }
+
+  // 2. Side Micro-Missile / Countermeasure Flare Pods
+  if (equipped.has('missilePod')) {
+    for (const side of [-1, 1]) {
+      const pod = new THREE.Group();
+      pod.position.set(side * (isBike ? 0.66 : 1.18), isBike ? 0.76 : 0.88, isBike ? -0.58 : -0.38);
+      const shroud = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.2, 0.92), darkMat);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.06, 0.82), accentBodyMat);
+      cap.position.y = 0.1;
+      pod.add(shroud, cap);
+      for (const oy of [-0.04, 0.04]) {
+        const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.62, 10), metalMat);
+        tube.rotation.x = Math.PI * 0.5;
+        tube.position.set(side * 0.04, oy, -0.18);
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.1, 8), redTipMat);
+        tip.rotation.x = -Math.PI * 0.5;
+        tip.position.set(side * 0.04, oy, -0.52);
+        pod.add(tube, tip);
+      }
+      group.add(pod);
+    }
+  }
+
+  // 3. AESA Radar / Scanner Upgrade Array
+  if (equipped.has('aesaRadar')) {
+    const radar = new THREE.Group();
+    if (isBike) {
+      radar.position.set(0, 1.04, -1.32);
+      const arrayFace = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.18, 0.2), darkMat);
+      arrayFace.rotation.x = 0.35;
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.035, 0.04), glowMat);
+      bar.position.set(0, 0.03, -0.1);
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), metalMat);
+      dome.scale.set(1.2, 0.65, 1.2);
+      dome.position.set(0, 0.14, 0.06);
+      radar.add(arrayFace, bar, dome);
+    } else {
+      radar.position.set(0, 1.72, -0.35);
+      const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.36), darkMat);
+      const dish = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.08, 0.22), metalMat);
+      dish.position.y = 0.11;
+      const emitter = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.035, 0.05), glowMat);
+      emitter.position.set(0, 0.11, -0.11);
+      radar.add(pylon, dish, emitter);
+    }
+    group.add(radar);
+  }
+
+  // 4. RAM / Stealth Armor Panels
+  if (equipped.has('stealthArmor')) {
+    for (const side of [-1, 1]) {
+      const skirt = new THREE.Mesh(
+        new THREE.BoxGeometry(0.1, isBike ? 0.24 : 0.2, isBike ? 1.85 : 2.2),
+        darkMat
+      );
+      skirt.position.set(side * (isBike ? 0.72 : 1.26), isBike ? 0.44 : 0.36, isBike ? 0.06 : 0.0);
+      skirt.rotation.z = side * -0.26;
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.28, 0.56), accentBodyMat);
+      fin.position.set(side * (isBike ? 0.56 : 1.08), isBike ? 1.18 : 1.16, isBike ? 1.15 : 1.85);
+      fin.rotation.z = side * -0.32;
+      fin.rotation.x = -0.22;
+      group.add(skirt, fin);
+    }
+  }
+
+  // 5. Reconnaissance Drone Launcher Module
+  if (equipped.has('droneBay')) {
+    const bay = new THREE.Group();
+    bay.position.set(0, isBike ? 1.24 : 1.38, isBike ? 1.05 : 1.48);
+    const pod = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.18, 0.68), darkMat);
+    const hatchL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.035, 0.58), accentBodyMat);
+    hatchL.position.set(-0.18, 0.12, 0);
+    hatchL.rotation.z = 0.45;
+    const hatchR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.035, 0.58), accentBodyMat);
+    hatchR.position.set(0.18, 0.12, 0);
+    hatchR.rotation.z = -0.45;
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.025, 0.5), glowMat);
+    rail.position.set(0, 0.1, 0);
+    const miniDroneBody = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.05, 0.22), metalMat);
+    miniDroneBody.position.set(0, 0.13, 0);
+    bay.add(pod, hatchL, hatchR, rail, miniDroneBody);
+    group.add(bay);
+  }
+}
 
 function createTaxiSignTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -296,8 +446,13 @@ export function spinVehicleRotors(root: THREE.Object3D, elapsed: number): void {
  *   bubble wind-deflector, tucked side hover-nacelles & dual exhaust cones.
  * - AERO-TAXI: Heavy industrial gunmetal/gold drone cab with spinning ducted rotors.
  */
-export function buildExteriorVehicleMesh(id: VehicleId, accentHex: number): THREE.Group {
+export function buildExteriorVehicleMesh(
+  id: VehicleId,
+  accentHex: number,
+  custom?: VehicleCustomConfig
+): THREE.Group {
   const group = new THREE.Group();
+  const { paintSpec, glowHex, equipped } = resolveVehicleStyle(accentHex, custom);
 
   const canopyGlassMat = new THREE.MeshPhysicalMaterial({
     color: 0x071220,
@@ -311,171 +466,227 @@ export function buildExteriorVehicleMesh(id: VehicleId, accentHex: number): THRE
   });
 
   // ==================================================================
-  // 1. VIPER-X: Sculpted Aerodynamic Cyber-Hoverbike
+  // 1. VIPER-X (AV-4 AQUILA / HEAVY INDUSTRIAL HOVERBIKE — ZERO WHEELS)
   // ==================================================================
   if (id === 'viperx') {
-    const paintMat = new THREE.MeshPhysicalMaterial({
-      color: 0x1a2230,
-      roughness: 0.22,
-      metalness: 0.8,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.1,
+    const hullMat = new THREE.MeshPhysicalMaterial({
+      color: paintSpec.bodyHex,
+      roughness: paintSpec.roughness,
+      metalness: paintSpec.metalness,
+      clearcoat: paintSpec.clearcoat,
+      clearcoatRoughness: 0.16,
     });
-    const carbonMat = new THREE.MeshStandardMaterial({
-      color: 0x0e131b,
-      roughness: 0.44,
-      metalness: 0.55,
+    const armorDarkMat = new THREE.MeshStandardMaterial({
+      color: paintSpec.secondaryHex,
+      roughness: 0.56,
+      metalness: 0.52,
     });
     const metalMat = new THREE.MeshStandardMaterial({
-      color: 0x64748b,
-      roughness: 0.26,
-      metalness: 0.88,
+      color: 0x627082,
+      roughness: 0.3,
+      metalness: 0.86,
+    });
+    const tubeMat = new THREE.MeshStandardMaterial({
+      color: 0x262c34,
+      roughness: 0.44,
+      metalness: 0.68,
     });
     const seatLeatherMat = new THREE.MeshStandardMaterial({
-      color: 0x1b2029,
-      roughness: 0.86,
-      metalness: 0.05,
+      color: 0x1a1e24,
+      roughness: 0.88,
+      metalness: 0.04,
     });
-    const bikeAccent = accentHex === 0x38bdf8 ? 0xfbbf24 : accentHex;
-    const glowMat = new THREE.MeshBasicMaterial({ color: bikeAccent, toneMapped: false });
+    const opticGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x050b14,
+      roughness: 0.08,
+      metalness: 0.85,
+      clearcoat: 1.0,
+    });
+    const glowMat = new THREE.MeshBasicMaterial({ color: glowHex, toneMapped: false });
     const tailRedMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, toneMapped: false });
 
-    // Sculpted side-profile superbike fuselage (ExtrudeGeometry + smooth bevels)
-    // Remember: after rotateY(PI/2), Shape X < 0 maps to -Z (front nose)
-    // Wait: rotateY(+PI/2) maps (x, y, z) -> (z, y, -x), so +X maps to -Z (front)!
-    // Let's write bike profile with +X = FRONT (-Z) and -X = REAR (+Z)!
+    // Ground-effect hover elevation container (floats ~0.75m off ground, zero wheels!)
+    const craft = new THREE.Group();
+    craft.position.y = 0.28;
+    group.add(craft);
+
+    // A) Primary AV-4 Aquila tapered angular nose & raised rear cowling profile
+    // Remember: buildSideExtrude maps Shape +X -> -Z (FRONT) and Shape -X -> +Z (REAR)
     const bikeShape = new THREE.Shape();
-    bikeShape.moveTo(-1.72, 0.96); // sharp rear tail tip
-    bikeShape.quadraticCurveTo(-1.25, 1.04, -0.78, 0.86); // tail deck slope to seat
-    bikeShape.quadraticCurveTo(-0.35, 0.78, 0.1, 0.98); // scooped seat valley rising into tank
-    bikeShape.quadraticCurveTo(0.52, 1.24, 0.95, 1.14); // muscular fuel tank hump
-    bikeShape.quadraticCurveTo(1.36, 1.02, 1.88, 0.68); // aggressive swooping front beak nose
-    bikeShape.lineTo(1.74, 0.46); // under-beak chin
-    bikeShape.quadraticCurveTo(1.18, 0.34, 0.55, 0.32); // sculpted belly pan
-    bikeShape.quadraticCurveTo(-0.45, 0.3, -1.18, 0.46); // tapered rear swingarm sweep
-    bikeShape.quadraticCurveTo(-1.55, 0.62, -1.72, 0.96);
+    bikeShape.moveTo(-1.82, 0.72); // blunt armored rear exhaust bulkhead
+    bikeShape.lineTo(-1.62, 1.08); // raised rear thrust cowling slope
+    bikeShape.lineTo(-0.88, 1.24); // high headrest / countermeasure cowling peak
+    bikeShape.lineTo(-0.56, 0.72); // vertical drop into recessed rider cockpit tub
+    bikeShape.lineTo(-0.02, 0.66); // cockpit footwell floor
+    bikeShape.lineTo(0.32, 1.06); // upright dashboard/control console bulkhead
+    bikeShape.lineTo(1.24, 0.92); // sweeping angular forward armored nose fairing
+    bikeShape.lineTo(1.94, 0.66); // tapered nose sensor brow
+    bikeShape.lineTo(1.82, 0.36); // recessed optical sensor chin
+    bikeShape.lineTo(1.12, 0.26); // lower armored belly chin
+    bikeShape.lineTo(-1.18, 0.26); // flat grav-levitation underbelly
+    bikeShape.lineTo(-1.78, 0.42); // rear diffuser kick-up
     bikeShape.closePath();
 
-    const bikeGeo = buildSideExtrude(bikeShape, 0.52, 0.09, 0.07, 4, 22);
+    const bikeGeo = buildSideExtrude(bikeShape, 0.88, 0.08, 0.06, 3, 12);
     taperAndSculptGeometry(bikeGeo, {
-      frontZ: -1.96,
-      rearZ: 1.8,
-      noseTaper: 0.42,
-      tailTaper: 0.46,
-      haunchCenterZ: -0.55,
-      haunchWidth: 0.55,
-      haunchFlare: 0.24,
+      frontZ: -2.02,
+      rearZ: 1.9,
+      noseTaper: 0.56,
+      tailTaper: 0.74,
+      haunchCenterZ: 0.85,
+      haunchWidth: 0.75,
+      haunchFlare: 0.16,
     });
-    const bikeBody = new THREE.Mesh(bikeGeo, paintMat);
-    group.add(bikeBody);
+    const hull = new THREE.Mesh(bikeGeo, hullMat);
+    craft.add(hull);
 
-    // Sculpted belly pan keel trim in matte carbon
-    const keelShape = new THREE.Shape();
-    keelShape.moveTo(-1.12, 0.42);
-    keelShape.lineTo(1.22, 0.38);
-    keelShape.lineTo(0.95, 0.24);
-    keelShape.lineTo(-0.85, 0.26);
-    keelShape.closePath();
-    const keelGeo = buildSideExtrude(keelShape, 0.34, 0.04, 0.04, 2, 10);
-    const keel = new THREE.Mesh(keelGeo, carbonMat);
-    group.add(keel);
+    // B) Heavy industrial dark underbelly chassis tub & grav-levitation core frame
+    const tubShape = new THREE.Shape();
+    tubShape.moveTo(-1.58, 0.22);
+    tubShape.lineTo(1.42, 0.22);
+    tubShape.lineTo(1.28, 0.38);
+    tubShape.lineTo(-1.46, 0.38);
+    tubShape.closePath();
+    const tubGeo = buildSideExtrude(tubShape, 0.68, 0.04, 0.03, 2, 6);
+    const tub = new THREE.Mesh(tubGeo, armorDarkMat);
+    craft.add(tub);
 
-    // Contoured leather rider saddle nestled in the frame valley
-    const saddleGeo = new THREE.CapsuleGeometry(0.18, 0.68, 8, 16);
-    saddleGeo.rotateX(Math.PI * 0.5);
+    // C) Recessed nose optical sensor / FLIR / LiDAR cluster at the tip
+    const sensorHousing = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.22, 0.18), armorDarkMat);
+    sensorHousing.position.set(0, 0.5, -1.94);
+    const flirLens = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.072, 0.08, 12), opticGlassMat);
+    flirLens.rotation.x = Math.PI * 0.5;
+    flirLens.position.set(0, 0.48, -2.03);
+    const lidarL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.055, 0.05), glowMat);
+    lidarL.position.set(-0.14, 0.55, -2.02);
+    const lidarR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.055, 0.05), glowMat);
+    lidarR.position.set(0.14, 0.55, -2.02);
+    craft.add(sensorHousing, flirLens, lidarL, lidarR);
+
+    // Forward upper brow plate (angled armored hood hatch)
+    const hoodPlate = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.06, 1.18), armorDarkMat);
+    hoodPlate.position.set(0, 0.96, -1.04);
+    hoodPlate.rotation.x = 0.18;
+    const hudTrim = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.03, 0.06), glowMat);
+    hudTrim.position.set(0, 1.07, -0.44);
+    craft.add(hoodPlate, hudTrim);
+
+    // D) Open cockpit tub: contoured rider saddle, backrest, handlebars/flywheel & tinted visor
+    const saddleGeo = new THREE.BoxGeometry(0.46, 0.12, 0.56);
     const saddle = new THREE.Mesh(saddleGeo, seatLeatherMat);
-    saddle.scale.set(1.25, 0.45, 1.0);
-    saddle.position.set(0, 0.95, 0.42);
-    saddle.rotation.x = -0.14;
-    group.add(saddle);
+    saddle.position.set(0, 0.72, 0.28);
+    const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.48, 0.14), seatLeatherMat);
+    backrest.position.set(0, 0.98, 0.62);
+    backrest.rotation.x = -0.18;
+    craft.add(saddle, backrest);
 
-    // Glossy bubble windscreen curving cleanly from the front fairing cowl
-    const visorGeo = new THREE.SphereGeometry(0.46, 20, 14, 0, Math.PI, 0, Math.PI * 0.55);
-    const visor = new THREE.Mesh(visorGeo, canopyGlassMat);
-    visor.scale.set(0.76, 0.85, 1.5);
-    visor.position.set(0, 1.15, -0.78);
-    visor.rotation.x = -0.72;
-    group.add(visor);
-
-    // Swept-back cyber handlebars with brake levers & grips
+    // Flywheel/handlebar control yoke
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.26, 8), metalMat);
+    stem.position.set(0, 0.96, -0.26);
+    stem.rotation.x = 0.42;
     const barCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.56, 1.12, -0.34),
-      new THREE.Vector3(-0.34, 1.18, -0.58),
-      new THREE.Vector3(0, 1.19, -0.64),
-      new THREE.Vector3(0.34, 1.18, -0.58),
-      new THREE.Vector3(0.56, 1.12, -0.34),
+      new THREE.Vector3(-0.38, 1.02, -0.14),
+      new THREE.Vector3(-0.22, 1.06, -0.28),
+      new THREE.Vector3(0, 1.05, -0.32),
+      new THREE.Vector3(0.22, 1.06, -0.28),
+      new THREE.Vector3(0.38, 1.02, -0.14),
     ]);
-    const bar = new THREE.Mesh(new THREE.TubeGeometry(barCurve, 24, 0.024, 8, false), metalMat);
-    group.add(bar);
+    const bar = new THREE.Mesh(new THREE.TubeGeometry(barCurve, 18, 0.022, 8, false), metalMat);
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.16, 0.03), canopyGlassMat);
+    visor.position.set(0, 1.14, -0.44);
+    visor.rotation.x = -0.58;
+    craft.add(stem, bar, visor);
 
-    // Sculpted side-mounted aerodynamic hover-nacelle fairings (ExtrudeGeometry, NO bare cylinders!)
-    const nacShape = new THREE.Shape();
-    nacShape.moveTo(-0.78, 0.42);
-    nacShape.quadraticCurveTo(-0.18, 0.72, 0.72, 0.62);
-    nacShape.quadraticCurveTo(1.06, 0.56, 0.96, 0.36);
-    nacShape.quadraticCurveTo(0.28, 0.28, -0.72, 0.32);
-    nacShape.closePath();
-    const nacGeo = buildSideExtrude(nacShape, 0.24, 0.06, 0.05, 3, 14);
-    taperAndSculptGeometry(nacGeo, {
-      frontZ: -1.05,
-      rearZ: 0.86,
-      noseTaper: 0.52,
-      tailTaper: 0.58,
-    });
+    // E) Flared armored side panels, heat-sink louvers, exposed piping & hydraulic struts (both flanks)
+    const cheekShape = new THREE.Shape();
+    cheekShape.moveTo(-1.12, 0.34);
+    cheekShape.lineTo(0.88, 0.34);
+    cheekShape.lineTo(1.24, 0.54);
+    cheekShape.lineTo(0.76, 0.88);
+    cheekShape.lineTo(-0.74, 0.86);
+    cheekShape.closePath();
+    const cheekGeo = buildSideExtrude(cheekShape, 0.18, 0.04, 0.03, 2, 8);
 
     for (const side of [-1, 1]) {
-      const nac = new THREE.Mesh(nacGeo, paintMat);
-      nac.position.set(side * 0.62, 0.08, -0.38);
-      nac.rotation.z = side * -0.18;
-      group.add(nac);
+      const cheek = new THREE.Mesh(cheekGeo, hullMat);
+      cheek.position.set(side * 0.52, 0.04, -0.36);
+      cheek.rotation.z = side * -0.1;
+      craft.add(cheek);
 
-      // Glowing accent fairing blade sweeping along side pod
-      const bladeCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(side * 0.75, 0.64, -1.16),
-        new THREE.Vector3(side * 0.79, 0.68, -0.42),
-        new THREE.Vector3(side * 0.68, 0.54, 0.32),
+      // Dark matte inset weapon-bay / armor panel on flank
+      const bayPanel = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.24, 0.94), armorDarkMat);
+      bayPanel.position.set(side * 0.62, 0.64, -0.62);
+      craft.add(bayPanel);
+
+      // Exposed heat-sink intake grille louvers in rear cowling
+      for (let slat = 0; slat < 4; slat++) {
+        const louver = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.03, 0.42), armorDarkMat);
+        louver.position.set(side * 0.54, 0.82 + slat * 0.075, 1.02);
+        louver.rotation.z = side * 0.2;
+        craft.add(louver);
+      }
+
+      // Exposed heavy industrial hydraulic pipe/conduit (inspired by reference bike #2)
+      const pipeCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.54, 0.42, -1.28),
+        new THREE.Vector3(side * 0.64, 0.42, -0.45),
+        new THREE.Vector3(side * 0.58, 0.34, 0.25),
+        new THREE.Vector3(side * 0.52, 0.46, 0.95),
       ]);
-      const blade = new THREE.Mesh(new THREE.TubeGeometry(bladeCurve, 18, 0.022, 6, false), glowMat);
-      group.add(blade);
+      const pipe = new THREE.Mesh(new THREE.TubeGeometry(pipeCurve, 18, 0.028, 8, false), tubeMat);
+      craft.add(pipe);
 
-      // Rear twin tapered jet thruster cones
-      const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.125, 0.46, 16), carbonMat);
-      exhaust.rotation.x = Math.PI * 0.5 - 0.12;
-      exhaust.position.set(side * 0.24, 0.86, 1.56);
-      const exhaustGlow = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.018, 6, 16), glowMat);
-      exhaustGlow.position.set(side * 0.24, 0.89, 1.79);
-      group.add(exhaust, exhaustGlow);
+      // Hydraulic side strut connecting cockpit flank to rear thruster pod
+      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.03, 0.68, 8), metalMat);
+      strut.rotation.x = Math.PI * 0.5 - 0.32;
+      strut.position.set(side * 0.56, 0.48, 0.58);
+      craft.add(strut);
+
+      // Subtle glowing flank status strip
+      const sideGlow = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.026, 0.58), glowMat);
+      sideGlow.position.set(side * 0.64, 0.5, -0.46);
+      craft.add(sideGlow);
+
+      // Twin flush-mounted rear thrust-vectoring nozzles
+      const nozzleHousing = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.22, 0.34), armorDarkMat);
+      nozzleHousing.position.set(side * 0.24, 0.72, 1.72);
+      const nozzleCore = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.08), glowMat);
+      nozzleCore.position.set(side * 0.24, 0.72, 1.88);
+      const rearTail = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.035, 0.04), tailRedMat);
+      rearTail.position.set(side * 0.3, 0.94, 1.66);
+      craft.add(nozzleHousing, nozzleCore, rearTail);
     }
 
-    // Razor front LED light-blade across beak nose
-    const noseLedCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.34, 0.74, -1.58),
-      new THREE.Vector3(0, 0.68, -1.94),
-      new THREE.Vector3(0.34, 0.74, -1.58),
-    ]);
-    const noseLed = new THREE.Mesh(new THREE.TubeGeometry(noseLedCurve, 16, 0.026, 6, false), glowMat);
-    group.add(noseLed);
-
-    // Continuous crimson-red neon rear taillight strip wrapping tail tip
-    const tailCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.28, 0.94, 1.66),
-      new THREE.Vector3(0, 0.98, 1.82),
-      new THREE.Vector3(0.28, 0.94, 1.66),
-    ]);
-    const tailStrip = new THREE.Mesh(new THREE.TubeGeometry(tailCurve, 14, 0.024, 6, false), tailRedMat);
-    group.add(tailStrip);
-
-    // Integrated downward hover emitter rings tucked cleanly inside nacelles & rear belly
+    // F) Underbelly cyan gravity-levitation modules casting soft downward ground wash (ZERO WHEELS!)
     addHoverThrusterRings(
-      group,
+      craft,
       [
-        [-0.64, 0.36, -0.45],
-        [0.64, 0.36, -0.45],
-        [0, 0.42, 0.95],
+        [0, 0.22, -0.78],
+        [-0.36, 0.22, 0.58],
+        [0.36, 0.22, 0.58],
       ],
-      0.28,
-      bikeAccent
+      0.27,
+      glowHex
     );
+
+    const floorWashMat = new THREE.MeshBasicMaterial({
+      color: glowHex,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const wash = new THREE.Mesh(new THREE.CircleGeometry(1.45, 24), floorWashMat);
+    wash.rotation.x = -Math.PI * 0.5;
+    wash.scale.set(0.75, 1.45, 1.0);
+    wash.position.set(0, 0.03, -0.04);
+    group.add(wash);
+
+    // G) Modular 3D weapon & tech hardpoints
+    addVehicleAttachments(craft, true, equipped, glowHex, armorDarkMat, metalMat, hullMat);
+
+    group.scale.setScalar(1.16);
     return group;
   }
 
@@ -485,14 +696,14 @@ export function buildExteriorVehicleMesh(id: VehicleId, accentHex: number): THRE
   const isPhantom = id === 'phantomgt';
 
   const bodyPaintMat = new THREE.MeshPhysicalMaterial({
-    color: isPhantom ? 0x1a202b : 0x26303d, // obsidian metallic gunmetal
-    metalness: 0.78,
-    roughness: 0.22,
-    clearcoat: 1.0,
+    color: custom ? paintSpec.bodyHex : isPhantom ? 0x1a202b : 0x26303d,
+    metalness: custom ? paintSpec.metalness : 0.78,
+    roughness: custom ? paintSpec.roughness : 0.22,
+    clearcoat: custom ? paintSpec.clearcoat : 1.0,
     clearcoatRoughness: 0.1,
   });
   const lowerAeroMat = new THREE.MeshStandardMaterial({
-    color: 0x0e131b,
+    color: custom ? paintSpec.secondaryHex : 0x0e131b,
     metalness: 0.65,
     roughness: 0.36,
   });
@@ -501,7 +712,11 @@ export function buildExteriorVehicleMesh(id: VehicleId, accentHex: number): THRE
     metalness: 0.88,
     roughness: 0.24,
   });
-  const primaryGlowHex = isPhantom && accentHex === 0x38bdf8 ? 0x34d399 : accentHex;
+  const primaryGlowHex = custom
+    ? glowHex
+    : isPhantom && accentHex === 0x38bdf8
+      ? 0x34d399
+      : accentHex;
   const frontLedMat = new THREE.MeshBasicMaterial({ color: primaryGlowHex, toneMapped: false });
   const tailNeonMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, toneMapped: false });
   const grilleTex = createGrilleTexture();
@@ -797,6 +1012,9 @@ export function buildExteriorVehicleMesh(id: VehicleId, accentHex: number): THRE
     trimMetalMat,
     lowerAeroMat
   );
+
+  // H) Modular 3D weapon & tech hardpoints (mounted on Spectre V1 & Phantom-GT too!)
+  addVehicleAttachments(group, false, equipped, primaryGlowHex, lowerAeroMat, trimMetalMat, bodyPaintMat);
 
   // Preserve exact 1.42x scale & raycast landing offset so the car sits flush on AEGIS SAFE-01!
   group.scale.setScalar(1.42);

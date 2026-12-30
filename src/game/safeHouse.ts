@@ -5,6 +5,7 @@ import type {
   LandingPadInfo,
   SuitTierId,
   TechModuleId,
+  VehicleCustomConfig,
   VehicleId,
   WeaponId,
 } from './types';
@@ -45,7 +46,12 @@ export interface SafeHouseRig {
     cabY: number;
     doorOpen: number;
   };
-  syncOwnedVehicles: (owned: VehicleId[], active: VehicleId, accent: CockpitAccent) => void;
+  syncOwnedVehicles: (
+    owned: VehicleId[],
+    active: VehicleId,
+    accent: CockpitAccent,
+    custom?: VehicleCustomConfig
+  ) => void;
   syncWardrobe: (
     ownedWeapons: WeaponId[],
     equippedWeapon: WeaponId | null,
@@ -606,7 +612,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   group.add(displayVehicleGroup);
   let displayRotors: THREE.Group[] = [];
 
-  const syncOwnedVehicles: SafeHouseRig['syncOwnedVehicles'] = (owned, active, accent) => {
+  const syncOwnedVehicles: SafeHouseRig['syncOwnedVehicles'] = (owned, active, accent, custom) => {
     while (displayVehicleGroup.children.length > 0) {
       const child = displayVehicleGroup.children[0];
       child.traverse((obj) => {
@@ -627,7 +633,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
 
     showList.forEach((vid, idx) => {
       if (!displaySlots[idx]) return;
-      const mesh = buildExteriorVehicleMesh(vid, accentHex);
+      const mesh = buildExteriorVehicleMesh(vid, accentHex, custom);
       mesh.position.copy(displaySlots[idx]);
       mesh.scale.setScalar(1.18);
       mesh.rotation.y = Math.PI * 0.08 * (idx === 0 ? 1 : -1);

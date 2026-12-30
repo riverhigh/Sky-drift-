@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
-import { X, Check, Flag, Package, Car, ShieldAlert, KeyRound, Database } from 'lucide-react';
-import { ACCENT_PRESETS, VEHICLE_SPECS, type CockpitAccent, type HudSnapshot, type MissionKind, type VehicleId } from '../game/types';
+import { X, Check, Flag, Package, Car, ShieldAlert, KeyRound, Database, Wrench, Lock } from 'lucide-react';
+import {
+  ACCENT_PRESETS,
+  BLACKJACK_SPECTRE_GOAL,
+  VEHICLE_SPECS,
+  type CockpitAccent,
+  type HudSnapshot,
+  type MissionKind,
+  type VehicleId,
+} from '../game/types';
 
 interface TerminalModalProps {
   hud: HudSnapshot;
@@ -11,6 +19,7 @@ interface TerminalModalProps {
   onStartMission: (kind: MissionKind) => void;
   onCallTaxi: () => void;
   onFlyHome: () => void;
+  onOpenModBay?: () => void;
 }
 
 export const TerminalModal: React.FC<TerminalModalProps> = ({
@@ -22,6 +31,7 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
   onStartMission,
   onCallTaxi,
   onFlyHome,
+  onOpenModBay,
 }) => {
   const [tab, setTab] = useState<'garage' | 'missions'>('garage');
   const speedCost = 400 + hud.speedUpgradeLevel * 350;
@@ -81,14 +91,15 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
               {VEHICLE_SPECS.map((v) => {
                 const owned = hud.ownedVehicles.includes(v.id);
                 const active = hud.activeVehicle === v.id;
-                const canAfford = hud.credits >= v.cost;
+                const spectreLocked = v.id === 'spectre' && !hud.spectreUnlocked && !owned;
+                const canAfford = !spectreLocked && hud.credits >= v.cost;
                 return (
                   <button
                     key={v.id}
                     type="button"
                     disabled={!owned && !canAfford}
                     onClick={() => onSelectVehicle(v.id)}
-                    className={`w-full text-left p-3 rounded-lg border transition-colors flex items-center justify-between gap-3 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                    className={`w-full text-left p-3 rounded-lg border transition-colors flex items-center justify-between gap-3 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
                       active
                         ? 'bg-emerald-500/15 border-emerald-400/60'
                         : 'bg-slate-900 border-white/10 hover:border-sky-400/50'
@@ -115,6 +126,10 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
                         </span>
                       ) : owned ? (
                         <span className="text-xs font-semibold text-sky-300">Equip</span>
+                      ) : spectreLocked ? (
+                        <span className="inline-flex items-center gap-1 font-display text-[11px] font-semibold text-amber-300 tabular-nums">
+                          <Lock className="w-3 h-3" /> {hud.blackjackMissionsCompleted}/{BLACKJACK_SPECTRE_GOAL} BJ
+                        </span>
                       ) : (
                         <span className="font-display text-xs font-semibold text-amber-300 tabular-nums">
                           {v.cost} CR
@@ -125,6 +140,20 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
                 );
               })}
             </div>
+
+            {onOpenModBay && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenModBay();
+                }}
+                className="w-full py-2.5 rounded-lg bg-cyan-400/15 hover:bg-cyan-400/25 border border-cyan-400/50 text-cyan-200 font-display text-xs font-bold tracking-wider uppercase flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                Open 3D Mechanic & Mod Bay
+              </button>
+            )}
 
             {/* Performance Tuning */}
             <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-white/10">

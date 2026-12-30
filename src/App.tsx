@@ -37,6 +37,7 @@ import { CompassBar } from './components/CompassBar';
 import { Minimap } from './components/Minimap';
 import { Thumbstick } from './components/Thumbstick';
 import { TerminalModal } from './components/TerminalModal';
+import { ModBayModal } from './components/ModBayModal';
 import { WardrobeModal } from './components/WardrobeModal';
 import { NavModal } from './components/NavModal';
 import { CityMapModal } from './components/CityMapModal';
@@ -69,8 +70,17 @@ const INITIAL_HUD: HudSnapshot = {
   phaseLabel: 'Sunset',
   weather: 'clear',
   accent: 'cyan',
-  activeVehicle: 'spectre',
-  ownedVehicles: ['spectre'],
+  activeVehicle: 'viperx',
+  ownedVehicles: ['viperx'],
+  blackjackMissionsCompleted: 0,
+  spectreUnlocked: false,
+  vehicleCustom: {
+    paint: 'tan',
+    glow: 'cyan',
+    unlockedAttachments: [],
+    equippedAttachments: [],
+  },
+  modBayOpen: false,
   equippedSuit: 'standard',
   ownedSuits: ['standard'],
   equippedWeapon: null,
@@ -426,7 +436,7 @@ export default function App() {
 
   const activeVehicleLabel =
     hud.activeVehicle === 'viperx'
-      ? 'Viper-X'
+      ? 'AV-4 Bike'
       : hud.activeVehicle === 'phantomgt'
         ? 'Phantom-GT'
         : 'Spectre V1';
@@ -440,7 +450,8 @@ export default function App() {
     blackjackOpen ||
     activeSpot !== null ||
     bagMode !== 'closed' ||
-    hud.pcFocused;
+    hud.pcFocused ||
+    hud.modBayOpen;
   const isDriver = hud.mode === 'playing' && hud.seat === 'driver';
   const isPassenger = hud.mode === 'playing' && hud.seat !== 'driver';
   const canFly = !hud.prologue.usingPrologueCar;
@@ -1127,13 +1138,22 @@ export default function App() {
                 )}
 
                 {hud.mode === 'onfoot' && hud.nearParkedVehicle && (
-                  <button
-                    type="button"
-                    onClick={() => engineRef.current?.boardVehicle()}
-                    className="font-display px-4 py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
-                  >
-                    {hud.summonStatus === 'ready' ? 'STEP TO BOARD [E]' : 'BOARD VEHICLE [E]'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.boardVehicle()}
+                      className="font-display px-4 py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                    >
+                      {hud.summonStatus === 'ready' ? 'STEP TO BOARD [E]' : 'BOARD VEHICLE [E]'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.openModBay()}
+                      className="font-display px-3.5 py-2 rounded-lg bg-slate-950/90 hover:bg-slate-900 border border-cyan-400/60 text-cyan-200 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                    >
+                      MOD BAY [G]
+                    </button>
+                  </div>
                 )}
 
                 {hud.mode === 'onfoot' && hud.nearWardrobe && (
@@ -1522,6 +1542,20 @@ export default function App() {
               onStartMission={(k) => engineRef.current?.startMission(k)}
               onCallTaxi={() => engineRef.current?.callTaxi()}
               onFlyHome={() => engineRef.current?.flyToSafeHouse()}
+              onOpenModBay={() => engineRef.current?.openModBay()}
+            />
+          )}
+
+          {/* 3D Vehicle Mechanic & Customization Bay */}
+          {hud.modBayOpen && (
+            <ModBayModal
+              hud={hud}
+              onClose={() => engineRef.current?.closeModBay()}
+              onSetPaint={(p) => engineRef.current?.setVehiclePaint(p)}
+              onSetGlow={(g) => engineRef.current?.setVehicleGlow(g)}
+              onToggleAttachment={(id) => engineRef.current?.toggleOrBuyVehicleAttachment(id)}
+              onSelectVehicle={(id) => engineRef.current?.buyOrSelectVehicle(id)}
+              onZoom={(d) => engineRef.current?.setModBayZoom(d)}
             />
           )}
 
