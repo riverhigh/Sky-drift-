@@ -1136,14 +1136,74 @@ export function createCockpitRig(
   const prSpokeBot = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.138, 0.016), smugglerSteelMat);
   prSpokeBot.position.set(0, -0.105, 0.002);
   prologueWheelVisuals.add(prRim, prStripe, prHub, prCap, prSpokeL, prSpokeR, prSpokeBot);
+  // Explicit 9-and-3 grip sockets inside the rotating/pitching steering wheel
+  const prologueLeftGripSocket = new THREE.Object3D();
+  prologueLeftGripSocket.position.set(-0.172, 0.012, 0.008);
+  const prologueRightGripSocket = new THREE.Object3D();
+  prologueRightGripSocket.position.set(0.172, 0.012, 0.008);
+  prologueWheelVisuals.add(prologueLeftGripSocket, prologueRightGripSocket);
   carWheel.add(prologueWheelVisuals);
 
-  // Sculpted VEX driver sitting snugly and proportionally in the driver seat with generous headroom
+  // Sculpted VEX driver raised +0.16m in bucket seat so shoulders align naturally with dash & eyes sit just below passenger cam
   const vexDriverRig = buildSculptedHumanoid({ preset: 'vex', seated: true, scale: 0.84 });
   const vexDriverFigure = vexDriverRig.group;
-  vexDriverFigure.position.set(-0.48, -0.53, 0.05);
+  vexDriverFigure.position.set(-0.48, -0.37, -0.02);
   vexDriverFigure.visible = false;
   carGroup.add(vexDriverFigure);
+
+  // Preallocated zero-GC scratch math for Vex's per-frame 2-bone hands-on-wheel IK
+  const _vexNegY = new THREE.Vector3(0, -1, 0);
+  const _vexGripWorld = new THREE.Vector3();
+  const _vexWristLocal = new THREE.Vector3();
+  const _vexDiff = new THREE.Vector3();
+  const _vexFwd = new THREE.Vector3();
+  const _vexPerp = new THREE.Vector3();
+  const _vexPole = new THREE.Vector3();
+  const _vexElbow = new THREE.Vector3();
+  const _vexArmDir = new THREE.Vector3();
+  const _vexForeDir = new THREE.Vector3();
+  const _vexInvArmQ = new THREE.Quaternion();
+
+  const solveVexArmIK = (
+    torso: THREE.Group,
+    arm: THREE.Group,
+    forearm: THREE.Group,
+    gripSocket: THREE.Object3D,
+    side: -1 | 1
+  ) => {
+    const l1 = 0.255;
+    const l2 = 0.270;
+    gripSocket.getWorldPosition(_vexGripWorld);
+    _vexWristLocal.copy(_vexGripWorld);
+    torso.worldToLocal(_vexWristLocal);
+
+    _vexDiff.subVectors(_vexWristLocal, arm.position);
+    const maxReach = l1 + l2 - 0.004;
+    const dist = THREE.MathUtils.clamp(_vexDiff.length(), 0.08, maxReach);
+    _vexFwd.copy(_vexDiff).normalize();
+
+    const cosA = THREE.MathUtils.clamp((l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist), -1, 1);
+    const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+
+    // Natural outward & downward elbow bend
+    _vexPole.set(side * 0.56, -0.82, 0.16);
+    const dot = _vexPole.dot(_vexFwd);
+    _vexPerp.copy(_vexPole).addScaledVector(_vexFwd, -dot);
+    if (_vexPerp.lengthSq() < 1e-5) _vexPerp.set(side, -1, 0).normalize();
+    else _vexPerp.normalize();
+
+    _vexElbow.copy(arm.position).addScaledVector(_vexFwd, l1 * cosA).addScaledVector(_vexPerp, l1 * sinA);
+
+    _vexArmDir.subVectors(_vexElbow, arm.position).normalize();
+    arm.quaternion.setFromUnitVectors(_vexNegY, _vexArmDir);
+
+    _vexInvArmQ.copy(arm.quaternion).invert();
+    _vexForeDir.subVectors(_vexWristLocal, _vexElbow);
+    if (_vexForeDir.lengthSq() > 1e-6) {
+      _vexForeDir.normalize().applyQuaternion(_vexInvArmQ);
+      forearm.quaternion.setFromUnitVectors(_vexNegY, _vexForeDir);
+    }
+  };
 
   // Natural sculpted human hands on the yoke with sleek 3D Smartwatch-Phone permanently anchored to left wrist
   const carWatchHW = buildSmartWatchHardware(initialAccent);
@@ -2910,17 +2970,21 @@ export function createCockpitRig(
       }
 
       // Open-top aviation yoke rotates left/right and pushes/pulls forward/back with vertical pitch
+      const wheelBaseY = activeView === 'prologue' ? -0.025 : -0.015;
+      const wheelBaseZ = activeView === 'prologue' ? -0.40 : -0.49;
+      const colBaseZ = activeView === 'prologue' ? -0.58 : -0.66;
       carWheel.rotation.z = smoothSteer * 0.92;
       carWheel.rotation.x = -0.20 + smoothThrottle * 0.055 + smoothVert * 0.12;
-      carWheel.position.z = -0.49 + smoothVert * 0.075;
-      steeringColumn.position.z = -0.66 + smoothVert * 0.036;
+      carWheel.position.set(-0.46, wheelBaseY, wheelBaseZ + smoothVert * 0.075);
+      steeringColumn.position.set(-0.46, wheelBaseY - 0.075, colBaseZ + smoothVert * 0.036);
 
       // Strict driver-only hand/arm rig gating: immediately hide & reset when in Passenger/Rear or exit
       vexDriverFigure.visible = activeView === 'prologue' && !showDriverHands;
       if (vexDriverFigure.visible) {
-        vexDriverRig.armL.rotation.x = 0.72 + smoothSteer * 0.12;
-        vexDriverRig.armR.rotation.x = 0.72 - smoothSteer * 0.12;
         animateHumanoid(vexDriverRig, dt, elapsed, 0, true);
+        carGroup.updateMatrixWorld(true);
+        solveVexArmIK(vexDriverRig.torso, vexDriverRig.armL, vexDriverRig.forearmL, prologueLeftGripSocket, -1);
+        solveVexArmIK(vexDriverRig.torso, vexDriverRig.armR, vexDriverRig.forearmR, prologueRightGripSocket, 1);
       }
       if (!showDriverHands) {
         yokeLeftHand.visible = false;
@@ -3137,12 +3201,19 @@ export function createCockpitRig(
       waypointArrow.position.y = 0.18 + Math.sin(elapsed * 3.5) * 0.01;
     }
 
-    const streakAlpha = boosting ? 0.34 : THREE.MathUtils.clamp((speedKmh - 210) / 140, 0, 0.14);
+    const cruiseStreak =
+      activeView === 'prologue' && speedKmh > 6
+        ? THREE.MathUtils.clamp((speedKmh - 6) / 48, 0, 1) * 0.12
+        : 0;
+    const streakAlpha = boosting
+      ? 0.34
+      : Math.max(cruiseStreak, THREE.MathUtils.clamp((speedKmh - 210) / 140, 0, 0.14));
     streakMat.opacity = THREE.MathUtils.damp(streakMat.opacity, streakAlpha, 10, dt);
     if (streakMat.opacity > 0.01) {
+      const streakSpeedMult = boosting ? 2.2 : activeView === 'prologue' ? THREE.MathUtils.clamp(speedKmh / 42, 0.45, 1.5) : 1.0;
       for (let i = 0; i < streaks.length; i++) {
         const s = streaks[i];
-        s.z += s.speed * (boosting ? 2.2 : 1.0) * dt;
+        s.z += s.speed * streakSpeedMult * dt;
         if (s.z > -0.4) s.z = -3.2;
         s.mesh.position.z = s.z;
       }

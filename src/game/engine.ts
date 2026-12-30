@@ -123,6 +123,7 @@ import {
 import {
   buildPrologueChaseCoupe,
   createPrologueSystem,
+  updatePrologueChaseThrusters,
   type PrologueHudState,
   type ProloguePhase,
   type PrologueSystem,
@@ -3086,8 +3087,19 @@ export class SkylineEngine {
    * and ground/park boulevard level.
    */
   private sampleGroundSurface(x: number, z: number, refY: number): { y: number; name: string; isSafeHouse: boolean } {
-    let bestY = 0;
-    let bestName = Math.abs(x) < 33 && Math.abs(z) < 310 ? 'Central Park' : 'City Street';
+    const borderZ = this.prologue?.borderZ ?? 850;
+    const isDesert = this.worldZone === 'desert' || z > borderZ;
+    const isCorridor = !isDesert && this.prologuePhase !== 'inactive' && z > borderZ - 200;
+    let bestY = isDesert ? 0.14 : 0;
+    let bestName = isDesert
+      ? Math.abs(x) <= 13.5
+        ? 'Desert Highway'
+        : 'Desert Sand'
+      : isCorridor
+        ? 'Border Corridor'
+        : Math.abs(x) < 33 && Math.abs(z) < 310
+          ? 'Central Park'
+          : 'City Street';
     let bestIsSafeHouse = false;
 
     // 1. Check AEGIS SAFE-01 cantilevered pad / terrace / upper deck
@@ -3774,6 +3786,7 @@ export class SkylineEngine {
       this.rebuildParkedVehicle();
       this.syncVehicleVisibility();
       this.audio.playIgnitionOn();
+      this.autoLanded = false;
       this.showBanner('info', 'Approaching Border Gate 04', 'VEX is driving — hold for security scan');
       this.emitHud();
     } else if (this.prologuePhase === 'border_bribe_take') {
@@ -4877,6 +4890,38 @@ export class SkylineEngine {
     return THREE.MathUtils.clamp(maxY, 125, 290);
   }
 
+  private resolveVehicleOBBCollision(
+    pos: THREE.Vector3,
+    playerRadius: number,
+    cx: number,
+    cz: number,
+    yaw: number,
+    halfW: number,
+    halfL: number
+  ): void {
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+    const dx = pos.x - cx;
+    const dz = pos.z - cz;
+    // Transform world delta into vehicle local frame
+    let lx = dx * cos - dz * sin;
+    let lz = dx * sin + dz * cos;
+    const ex = halfW + playerRadius;
+    const ez = halfL + playerRadius;
+    if (Math.abs(lx) >= ex || Math.abs(lz) >= ez) return;
+
+    const penX = ex - Math.abs(lx);
+    const penZ = ez - Math.abs(lz);
+    // Push smoothly out along the minimum penetration axis
+    if (penX < penZ) {
+      lx += lx >= 0 ? penX : -penX;
+    } else {
+      lz += lz >= 0 ? penZ : -penZ;
+    }
+    pos.x = cx + lx * cos + lz * sin;
+    pos.z = cz - lx * sin + lz * cos;
+  }
+
   private resolveCollisions(colliders: BuildingCollider[]): void {
     const playerRadius = 3.8;
     const vertPad = 2.0;
@@ -5077,7 +5122,9 @@ export class SkylineEngine {
     if (this.mode === 'taxiRide') return out.set(0.25, 0.24, 0.62);
     if (!this.drivingPrologueCar && this.save.activeVehicle === 'viperx') return out.set(0, 0.14, 0);
     if (this.mode === 'title') return out.set(-0.46, 0.30, -0.04);
-    if (this.seat === 'passenger') return out.set(0.46, 0.30, -0.04);
+    if (this.seat === 'passenger') {
+      return out.set(0.46, this.drivingPrologueCar ? 0.35 : 0.30, -0.04);
+    }
     if (this.seat === 'rear') return out.set(0.0, 0.48, 0.84);
     return out.set(-0.46, 0.30, -0.04);
   }
@@ -5120,8 +5167,17 @@ export class SkylineEngine {
     this.shipRig.quaternion.copy(_shipQuat);
 
     this.bumpShake = Math.max(0, this.bumpShake - dt * 3.8);
-    const sx = (Math.random() - 0.5) * this.bumpShake * 0.1;
-    const sy = (Math.random() - 0.5) * this.bumpShake * 0.1;
+    // Subtle, clamped high-frequency suspension micro-vibration while cruising on ground (speed > 2 m/s)
+    let vibX = 0;
+    let vibY = 0;
+    if (this.drivingPrologueCar && this.mode === 'playing' && speed > 2) {
+      const vibNorm = THREE.MathUtils.clamp((speed - 2) / 15, 0, 1);
+      const vibAmp = vibNorm * 0.0055;
+      vibX = Math.sin(this.elapsed * 31.0) * vibAmp * 0.55;
+      vibY = (Math.sin(this.elapsed * 43.0) * 0.65 + Math.cos(this.elapsed * 27.0) * 0.35) * vibAmp;
+    }
+    const sx = (Math.random() - 0.5) * this.bumpShake * 0.1 + vibX;
+    const sy = (Math.random() - 0.5) * this.bumpShake * 0.1 + vibY;
     const boostPull = this.isBoosting ? 0.06 : 0;
 
     if (this.modBayOpen) {
@@ -5212,7 +5268,15 @@ export class SkylineEngine {
     }
 
     const baseFov = getBaseFovForAspect(this.camera.aspect);
-    const targetFov = baseFov + (this.mode === 'playing' ? Math.min(7, speed * 0.06) + (this.isBoosting ? 8 : 0) : 0);
+    const fovLift =
+      this.mode !== 'playing'
+        ? 0
+        : this.drivingPrologueCar
+          ? speed > 2
+            ? THREE.MathUtils.clamp((speed - 2) / 15, 0, 1) * 3.2
+            : 0
+          : Math.min(7, speed * 0.06) + (this.isBoosting ? 8 : 0);
+    const targetFov = baseFov + fovLift;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt || 0.016);
       this.camera.updateProjectionMatrix();
@@ -5656,10 +5720,57 @@ export class SkylineEngine {
         this.position.x += _forward.x * throttleInput * walkSpeed * dt;
         this.position.z += _forward.z * throttleInput * walkSpeed * dt;
 
-        // Solid collision against retro JET-RENT kiosks & The Hangar Club walls
+        // Solid collision against retro JET-RENT kiosks, The Hangar Club walls, and ALL active/parked vehicles
         this.jetpacks?.resolveCollision(this.position, 0.72);
         if (this.hangarClub && this.hangarClub.isInsideBounds(this.position)) {
           this.hangarClub.resolveOnFootCollision(this.position, 0.72);
+        }
+        if (
+          this.prologue &&
+          this.prologuePhase !== 'inactive' &&
+          this.prologue.isCarVisible() &&
+          this.position.y < 6.0
+        ) {
+          this.resolveVehicleOBBCollision(
+            this.position,
+            0.72,
+            this.prologue.carPos.x,
+            this.prologue.carPos.z,
+            0,
+            1.48,
+            2.95
+          );
+        }
+        if (
+          this.parkedVehicleMesh?.visible &&
+          Math.abs(this.position.y - (this.parkedPos.y + 2.25)) < 3.6
+        ) {
+          const isBike = this.save.activeVehicle === 'viperx';
+          this.resolveVehicleOBBCollision(
+            this.position,
+            0.72,
+            this.parkedPos.x,
+            this.parkedPos.z,
+            this.parkedVehicleMesh.rotation.y,
+            isBike ? 0.95 : 1.45,
+            isBike ? 2.05 : 2.85
+          );
+        }
+        if (
+          this.taxiSummoned &&
+          this.taxiArrived &&
+          this.summonedTaxiMesh?.visible &&
+          Math.abs(this.position.y - (this.taxiPos.y + 2.25)) < 4.0
+        ) {
+          this.resolveVehicleOBBCollision(
+            this.position,
+            0.72,
+            this.taxiPos.x,
+            this.taxiPos.z,
+            this.summonedTaxiMesh.rotation.y,
+            1.55,
+            3.0
+          );
         }
 
         let floorY = this.landedSurfaceY;
@@ -5874,22 +5985,22 @@ export class SkylineEngine {
         this.seat = 'passenger';
         const stopZ = (this.prologue?.borderZ ?? 850) + 13.0;
         const remZ = Math.max(0, this.position.z - stopZ);
-        // Fast ~142 km/h (44.5 m/s, +30% faster) open-desert highway run, braking smoothly within 115m of Border Gate 04
+        // Steady ~50-56 km/h (15.5 m/s) desert highway cruise, braking smoothly within 52m of Border Gate 04
         const targetSpeedMs =
-          remZ > 115
-            ? 44.5
+          remZ > 52
+            ? 15.5
             : remZ > 2.5
-              ? THREE.MathUtils.clamp(remZ * 0.39, 4.5, 44.5)
+              ? THREE.MathUtils.clamp(remZ * 0.30, 3.8, 15.5)
               : 0;
         const curFwdSpeed = Math.max(0, -this.velocity.z);
         throttleInput =
           targetSpeedMs <= 0.1
             ? 0
-            : curFwdSpeed < targetSpeedMs - 0.8
-              ? THREE.MathUtils.clamp((targetSpeedMs - curFwdSpeed) * 0.25, 0.42, 1.0)
-              : curFwdSpeed > targetSpeedMs + 1.2
-                ? -THREE.MathUtils.clamp((curFwdSpeed - targetSpeedMs) * 0.20, 0.22, 0.85)
-                : 0.48;
+            : curFwdSpeed < targetSpeedMs - 0.5
+              ? THREE.MathUtils.clamp((targetSpeedMs - curFwdSpeed) * 0.28, 0.38, 0.95)
+              : curFwdSpeed > targetSpeedMs + 0.8
+                ? -THREE.MathUtils.clamp((curFwdSpeed - targetSpeedMs) * 0.22, 0.18, 0.75)
+                : 0.42;
         steerInput = 0;
         verticalInput = 0;
         this.throttleSetting = 0;
@@ -6426,8 +6537,13 @@ export class SkylineEngine {
           this.autoLanded = false;
           this.hoverAltitude = this.position.y;
         }
-        // Generous landing scan & soft magnetic pad centering when slow enough to land
-        if (speedKmhNow < 82) {
+        // Generous landing scan & soft magnetic pad centering — ONLY in city after prologue exit!
+        const canTriggerCityLanding =
+          this.prologuePhase === 'inactive' &&
+          !this.drivingPrologueCar &&
+          this.worldZone === 'city' &&
+          this.seat === 'driver';
+        if (canTriggerCityLanding && speedKmhNow < 82) {
           const surf = this.sampleGroundSurface(this.position.x, this.position.z, this.position.y);
           const clearance = this.position.y - surf.y - landingOffset;
           if (clearance >= -1.2 && clearance <= 3.6 && speedKmhNow < 38) {
@@ -7142,7 +7258,11 @@ export class SkylineEngine {
     this.pulseScan?.update(dt, scanNowMs, scanActive ? this.collectScanTargets() : []);
     this.prologue?.updateWallEffects(dt, this.elapsed);
     if (this.prologue && this.prologuePhase !== 'inactive') {
-      this.prologue.update(dt, this.elapsed, this.position, this.prologuePhase);
+      const prologueSpeedMs = this.drivingPrologueCar ? Math.hypot(this.velocity.x, this.velocity.z) : 0;
+      this.prologue.update(dt, this.elapsed, this.position, this.prologuePhase, prologueSpeedMs);
+      if (this.drivingPrologueCar && this.chaseVehicleMesh) {
+        updatePrologueChaseThrusters(this.chaseVehicleMesh, prologueSpeedMs, this.elapsed);
+      }
       if (this.prologuePhase === 'rendezvous_walk') {
         const dBeacon = Math.hypot(
           this.position.x - this.prologue.rendezvousPos.x,
@@ -7189,8 +7309,8 @@ export class SkylineEngine {
           this.audio.playChime(2);
           this.emitHud();
         }
-        // Keep hard cruise cap at ~58 km/h (18.0 m/s) during the desert drive
-        if (this.velocity.z < -18.0) this.velocity.z = -18.0;
+        // Keep desert cruise firmly inside 12-17 m/s (~43-61 km/h)
+        if (this.velocity.z < -17.0) this.velocity.z = -17.0;
         if (this.position.z <= stopZ + 1.5) {
           this.velocity.set(0, 0, 0);
           this.position.z = stopZ + 0.5;

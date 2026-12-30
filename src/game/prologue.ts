@@ -67,6 +67,7 @@ export interface PrologueSystem {
   borderCleared: () => boolean;
   getDoorHeight: () => number;
   isCarArrived: () => boolean;
+  isCarVisible: () => boolean;
   isCrateStowAnimating: () => boolean;
   triggerVexArrival: () => void;
   startCrateStow: () => void;
@@ -79,7 +80,7 @@ export interface PrologueSystem {
   getWaveTotal: () => number;
   fireVexTracer: (fromPos: THREE.Vector3, dt: number) => { killed: number };
   firePlayerShot: (origin: THREE.Vector3, dir: THREE.Vector3) => { hit: boolean; killed: boolean };
-  update: (dt: number, elapsed: number, playerPos: THREE.Vector3, phase: ProloguePhase) => void;
+  update: (dt: number, elapsed: number, playerPos: THREE.Vector3, phase: ProloguePhase, vehicleSpeedMs?: number) => void;
   updateWallEffects: (dt: number, elapsed: number) => void;
   dispose: () => void;
 }
@@ -246,6 +247,8 @@ function buildSculptedHoverCoupe(
   vexRig: HumanoidRig;
   repulsorGlowMats: THREE.MeshBasicMaterial[];
   groundGlowDiscs: THREE.Mesh[];
+  thrusterStreaks: THREE.Mesh[];
+  thrusterMat: THREE.MeshBasicMaterial;
 } {
   const shell = new THREE.Group();
   const bodyBob = new THREE.Group();
@@ -445,10 +448,39 @@ function buildSculptedHoverCoupe(
     groundGlowDiscs.push(disc);
   }
 
-  // Sculpted VEX sitting cleanly inside the left driver seat (head safely below roofCap y=1.34!)
-  const vexRig = buildSculptedHumanoid({ preset: 'vex', seated: true, scale: 0.68 });
-  vexRig.group.position.set(-0.44, 0.44, 0.05);
+  // Subtle rear/underbelly hover-pod thruster trail streaks (intensify dynamically when speed > 2 m/s)
+  const thrusterStreaks: THREE.Mesh[] = [];
+  const thrusterMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const streakPlaneGeo = new THREE.PlaneGeometry(0.28, 1.0);
+  streakPlaneGeo.rotateX(-Math.PI * 0.5);
+  const rearStreakSpecs: [number, number, number][] = [
+    [-0.66, 0.34, 3.0],
+    [0.66, 0.34, 3.0],
+    [-1.04, 0.08, 1.72],
+    [1.04, 0.08, 1.72],
+  ];
+  for (const [sx, sy, sz] of rearStreakSpecs) {
+    const streak = new THREE.Mesh(streakPlaneGeo, thrusterMat);
+    streak.position.set(sx, sy, sz);
+    bodyBob.add(streak);
+    thrusterStreaks.push(streak);
+  }
+
+  // Sculpted VEX sitting cleanly inside the left driver seat (raised proportionally below roofCap y=1.34!)
+  const vexRig = buildSculptedHumanoid({ preset: 'vex', seated: true, scale: 0.72 });
+  vexRig.group.position.set(-0.44, 0.52, 0.03);
   bodyBob.add(vexRig.group);
+
+  shell.userData.thrusterStreaks = thrusterStreaks;
+  shell.userData.thrusterMat = thrusterMat;
 
   return {
     shell,
@@ -458,7 +490,33 @@ function buildSculptedHoverCoupe(
     vexRig,
     repulsorGlowMats,
     groundGlowDiscs,
+    thrusterStreaks,
+    thrusterMat,
   };
+}
+
+export function updatePrologueChaseThrusters(shell: THREE.Object3D, speedMs: number, elapsed: number): void {
+  const streaks = shell.userData?.thrusterStreaks as THREE.Mesh[] | undefined;
+  const mat = shell.userData?.thrusterMat as THREE.MeshBasicMaterial | undefined;
+  if (!streaks || !mat) return;
+  if (speedMs > 2) {
+    const norm = THREE.MathUtils.clamp((speedMs - 2) / 15, 0, 1);
+    const flicker = 0.86 + Math.sin(elapsed * 38.0) * 0.14;
+    mat.opacity = (0.18 + norm * 0.48) * flicker;
+    const len = 0.9 + norm * 2.4;
+    for (let i = 0; i < streaks.length; i++) {
+      const s = streaks[i];
+      s.visible = true;
+      s.scale.set(0.85 + norm * 0.35, 1, len);
+      const baseZ = i < 2 ? 2.9 : 1.65;
+      s.position.z = baseZ + len * 0.5;
+    }
+  } else {
+    mat.opacity = 0;
+    for (let i = 0; i < streaks.length; i++) {
+      streaks[i].visible = false;
+    }
+  }
 }
 
 /**
@@ -666,6 +724,50 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
       desertGroup.add(scrub);
     }
   }
+
+  // Recycled high-density motion reference pool (lane dashes, shoulder reflectors, low scrub/rocks)
+  // Scrolls cleanly along -Z relative to vehicle velocity while speed > 2 m/s!
+  const motionGroup = new THREE.Group();
+  const motionSpan = 160;
+  const motionDashes: THREE.Mesh[] = [];
+  const motionDashGeo = new THREE.PlaneGeometry(0.38, 3.8);
+  for (let i = 0; i < 16; i++) {
+    const d = new THREE.Mesh(motionDashGeo, dashMat);
+    d.rotation.x = -Math.PI * 0.5;
+    d.position.set(0, 0.165, -i * (motionSpan / 16));
+    motionGroup.add(d);
+    motionDashes.push(d);
+  }
+  const motionReflectors: THREE.Group[] = [];
+  const reflPostGeo = new THREE.BoxGeometry(0.14, 0.72, 0.14);
+  const reflCapGeo = new THREE.BoxGeometry(0.22, 0.16, 0.22);
+  for (let i = 0; i < 20; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const rg = new THREE.Group();
+    const post = new THREE.Mesh(reflPostGeo, darkConcreteMat);
+    post.position.y = 0.44;
+    const cap = new THREE.Mesh(reflCapGeo, side < 0 ? whiteLineMat : bollardGlowMat);
+    cap.position.y = 0.84;
+    rg.add(post, cap);
+    rg.position.set(side * 11.9, 0.12, -i * (motionSpan / 20));
+    motionGroup.add(rg);
+    motionReflectors.push(rg);
+  }
+  const motionSideProps: THREE.Mesh[] = [];
+  for (let i = 0; i < 24; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const isRock = i % 3 === 0;
+    const m = new THREE.Mesh(isRock ? boulderGeo : scrubGeo, isRock ? rockMat : scrubMat);
+    const s = isRock ? 0.45 + (i % 4) * 0.16 : 0.75 + (i % 3) * 0.22;
+    m.scale.setScalar(s);
+    if (isRock) m.scale.y *= 0.65;
+    m.position.set(side * (14.8 + ((i * 7) % 10)), isRock ? s * 0.28 : s * 0.42, -i * (motionSpan / 24));
+    m.rotation.y = i * 1.1;
+    motionGroup.add(m);
+    motionSideProps.push(m);
+  }
+  motionGroup.visible = false;
+  desertGroup.add(motionGroup);
 
   // Overhead highway distance sign gantries along the 600m approach
   const legGeo = new THREE.BoxGeometry(0.75, 11.2, 0.75);
@@ -1339,7 +1441,8 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
     animateHumanoid(supportOfficerRig, dt, elapsed, 0, false);
   };
 
-  const update = (dt: number, elapsed: number, playerPos: THREE.Vector3, phase: ProloguePhase) => {
+  let motionScrollZ = 0;
+  const update = (dt: number, elapsed: number, playerPos: THREE.Vector3, phase: ProloguePhase, vehicleSpeedMs = 0) => {
     if (!group.visible) return;
 
     // Gentle hover bob + pulsing repulsor pod glow discs (ZERO allocations!)
@@ -1352,6 +1455,33 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
     const discScale = 0.96 + Math.sin(elapsed * 5.0) * 0.05;
     for (let i = 0; i < coupe.groundGlowDiscs.length; i++) {
       coupe.groundGlowDiscs[i].scale.setScalar(discScale);
+    }
+
+    // Update hover-pod thruster streaks when parked car drives in
+    updatePrologueChaseThrusters(carShell, phase === 'vex_arriving' ? carDriveSpeed : 0, elapsed);
+
+    // Diegetic ground-reference motion cues (ONLY run while speed > 2 m/s on desert highway!)
+    const showMotionProps =
+      (phase === 'border_drive' || phase === 'wave1' || phase === 'wave2') &&
+      playerPos.z > borderZ + 8;
+    motionGroup.visible = showMotionProps;
+    if (showMotionProps) {
+      if (vehicleSpeedMs > 2) {
+        motionScrollZ = (motionScrollZ + vehicleSpeedMs * 1.25 * dt) % motionSpan;
+      }
+      const baseZ = playerPos.z + 24;
+      for (let i = 0; i < motionDashes.length; i++) {
+        const raw = (i * (motionSpan / motionDashes.length) + motionScrollZ) % motionSpan;
+        motionDashes[i].position.z = Math.max(borderZ + 12, baseZ - raw);
+      }
+      for (let i = 0; i < motionReflectors.length; i++) {
+        const raw = (i * (motionSpan / motionReflectors.length) + motionScrollZ) % motionSpan;
+        motionReflectors[i].position.z = Math.max(borderZ + 12, baseZ - raw);
+      }
+      for (let i = 0; i < motionSideProps.length; i++) {
+        const raw = (i * (motionSpan / motionSideProps.length) + motionScrollZ) % motionSpan;
+        motionSideProps[i].position.z = Math.max(borderZ + 14, baseZ - raw);
+      }
     }
 
     // Rendezvous beacon pulse
@@ -1476,6 +1606,7 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
     borderCleared: () => scanState === 'cleared',
     getDoorHeight: () => doorCurrentY,
     isCarArrived: () => carArrived,
+    isCarVisible: () => carShell.visible,
     isCrateStowAnimating: () => crateStowT >= 0 && !crateStowed,
     triggerVexArrival,
     startCrateStow,
