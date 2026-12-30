@@ -537,6 +537,7 @@ export class SkylineEngine {
   private prologueScanTimer = 0;
   private prologueDialogue = '';
   private drivingPrologueCar = false;
+  private lastProloguePrompt = '';
   private groundBlend = 0; // 0 = full flight, 1 = ground cruise
   private clubBoostActiveVehicle: VehicleId | null = null;
 
@@ -3474,10 +3475,11 @@ export class SkylineEngine {
   public startPrologue(): void {
     if (!this.prologue) return;
     this.audio.unlock();
-    this.prologuePhase = 'rendezvous_crate';
+    this.prologuePhase = 'rendezvous_walk';
     this.prologueScanTimer = 0;
-    this.prologueDialogue = 'VEX: Load the illegal tech crate into the trunk. Border gate is dead ahead.';
-    this.drivingPrologueCar = true;
+    this.lastProloguePrompt = '';
+    this.prologueDialogue = 'VEX (COMMS): Meet me at the beacon on the desert highway. Don’t draw attention.';
+    this.drivingPrologueCar = false;
     this.wakeUpActive = false;
     this.pendingRest = false;
     this.sleepFade = 0;
@@ -3494,16 +3496,17 @@ export class SkylineEngine {
     this.prologue.setCrateStowed(false);
     this.prologue.setScanState('idle');
     this.prologue.clearPirates();
-    this.position.set(-2.2, 2.53, 655.0);
-    this.landedSurfaceY = 0.28;
-    this.yaw = -0.78;
+    // Spawn on foot in the warm sandy desert highway (z=912) facing straight north (-Z) toward the beacon & Border Gate 04 (z=792)!
+    this.position.set(0, 2.39, 912);
+    this.landedSurfaceY = 0.14;
+    this.yaw = 0;
     this.pitch = 0;
     this.roll = 0;
     this.lookYaw = 0;
-    this.lookPitch = -0.05;
+    this.lookPitch = -0.01;
     this.velocity.set(0, 0, 0);
     this.syncVehicleVisibility();
-    this.showBanner('info', 'PROLOGUE: HOT CARGO', 'Meet VEX and stow the illegal tech crate [E]');
+    this.showBanner('info', 'PROLOGUE: HOT CARGO', 'Walk to the glowing rendezvous beacon ahead');
     this.emitHud();
   }
 
@@ -3511,35 +3514,46 @@ export class SkylineEngine {
     if (!this.prologue) return;
     this.audio.unlock();
     if (this.prologuePhase === 'rendezvous_crate') {
-      this.prologue.setCrateStowed(true);
+      const distCrate = Math.hypot(
+        this.position.x - this.prologue.cratePos.x,
+        this.position.z - this.prologue.cratePos.z
+      );
+      if (distCrate > 5.4 || this.prologue.isCrateStowAnimating()) return;
+      this.prologue.startCrateStow();
       this.prologuePhase = 'rendezvous_board';
-      this.prologueDialogue = 'VEX: Stowed! Hop in the driver seat—no flight gear on this old rig.';
+      this.prologueDialogue = 'VEX: Tech’s stowed! Hop in the passenger seat—I’ll drive us through Border Gate 04.';
       this.audio.playSwitchClick(true);
-      this.showBanner('info', 'Illegal Tech Stowed', 'Board PROLOGUE_CAR [E] and drive north');
+      this.showBanner('info', 'Illegal Tech Stowed', 'Board passenger seat [E] — VEX is driving');
       this.emitHud();
     } else if (this.prologuePhase === 'rendezvous_board') {
+      const distCar = Math.hypot(
+        this.position.x - this.prologue.carPos.x,
+        this.position.z - this.prologue.carPos.z
+      );
+      if (distCar > 6.8) return;
       this.prologuePhase = 'border_drive';
       this.drivingPrologueCar = true;
       this.mode = 'playing';
-      this.seat = 'driver';
+      // Board as PASSENGER while VEX chauffeurs PROLOGUE_CAR straight to the border scanner arch!
+      this.seat = 'passenger';
       this.cameraMode = 'cockpit';
-      this.position.set(0, 1.45, 648);
+      this.position.set(0, 1.32, 892);
       this.yaw = 0;
       this.pitch = 0;
       this.roll = 0;
       this.lookYaw = 0;
-      this.lookPitch = -0.06;
+      this.lookPitch = -0.04;
       this.velocity.set(0, 0, 0);
       this.switches.ignition = true;
       this.switches.autopilot = false;
       this.switches.stealth = false;
       this.switches.scanner = false;
       this.switches.hoverLock = false;
-      this.prologueDialogue = 'VEX: Drive into Border Gate 04 ahead. Keep it smooth.';
+      this.prologueDialogue = 'VEX: Sit tight. Taking us up to the Border Gate 04 scanner arch.';
       this.cockpit?.setVehicleView('prologue');
       this.syncVehicleVisibility();
       this.audio.playIgnitionOn();
-      this.showBanner('info', 'Border Gate Ahead', 'Drive north (W) into the 3D scanner arch');
+      this.showBanner('info', 'Approaching Border Gate 04', 'VEX is driving — hold for security scan');
       this.emitHud();
     } else if (this.prologuePhase === 'border_bribe_take') {
       this.prologuePhase = 'border_bribe_hand';
@@ -3549,11 +3563,13 @@ export class SkylineEngine {
     } else if (this.prologuePhase === 'border_bribe_hand') {
       this.prologue.setScanState('cleared');
       this.prologuePhase = 'wave1';
+      // Switch player into the driver seat for Wave 1 escape while VEX shoots!
+      this.seat = 'driver';
       this.prologue.spawnWave(1, this.position);
-      this.prologueDialogue = 'VEX: Gate is rising! Tech Pirates on the highway—drive, I got the passenger gun!';
+      this.prologueDialogue = 'VEX: Gate is rising! Take the wheel—Tech Pirates ahead, I’ll shoot!';
       this.audio.playIgnitionOn();
       this.audio.playChime(3);
-      this.showBanner('fail', 'GATE OPENING · AMBUSH', 'Drive under the blast gate while VEX returns fire!');
+      this.showBanner('fail', 'GATE OPENING · AMBUSH', 'Drive under the blast gate (W) while VEX shoots!');
       this.emitHud();
     }
   }
@@ -4558,14 +4574,15 @@ export class SkylineEngine {
       if (this.velocity.y > 0) this.velocity.y = 0;
     }
 
-    const maxBound = 920;
-    if (Math.abs(this.position.x) > maxBound) {
-      this.position.x = Math.sign(this.position.x) * maxBound;
+    const maxBoundX = 920;
+    const maxBoundZ = this.prologuePhase !== 'inactive' ? 1200 : 920;
+    if (Math.abs(this.position.x) > maxBoundX) {
+      this.position.x = Math.sign(this.position.x) * maxBoundX;
       this.velocity.x *= -0.5;
       bounced = true;
     }
-    if (Math.abs(this.position.z) > maxBound) {
-      this.position.z = Math.sign(this.position.z) * maxBound;
+    if (Math.abs(this.position.z) > maxBoundZ) {
+      this.position.z = Math.sign(this.position.z) * maxBoundZ;
       this.velocity.z *= -0.5;
       bounced = true;
     }
@@ -4706,29 +4723,43 @@ export class SkylineEngine {
   private buildPrologueHud(): PrologueHudState {
     const p = this.prologuePhase;
     const active = p !== 'inactive';
+    const distToCrate = this.prologue
+      ? Math.hypot(this.position.x - this.prologue.cratePos.x, this.position.z - this.prologue.cratePos.z)
+      : 999;
+    const distToCar = this.prologue
+      ? Math.hypot(this.position.x - this.prologue.carPos.x, this.position.z - this.prologue.carPos.z)
+      : 999;
     const objective =
-      p === 'rendezvous_crate'
-        ? 'Load illegal tech crate into trunk'
-        : p === 'rendezvous_board'
-          ? 'Board PROLOGUE_CAR'
-          : p === 'border_drive'
-            ? 'Drive north into Border Gate 04'
-            : p === 'border_scan'
-              ? 'Hold for cargo laser scan...'
-              : p === 'border_bribe_take'
-                ? 'Take ID + hidden Bribe Chip from VEX'
-                : p === 'border_bribe_hand'
-                  ? 'Hand chip stack to Border Officer'
-                  : p === 'wave1'
-                    ? 'Drive north manually · VEX shoots!'
-                    : p === 'wave2'
-                      ? 'Shoot Wave 2 Tech Pirates!'
-                      : '';
+      p === 'rendezvous_walk'
+        ? 'Walk to the glowing rendezvous beacon ahead'
+        : p === 'vex_arriving'
+          ? 'Stand by — VEX is pulling up'
+          : p === 'rendezvous_crate'
+            ? distToCrate <= 5.4
+              ? 'Load illegal tech crate into open trunk'
+              : 'Walk to the glowing crate behind the car'
+            : p === 'rendezvous_board'
+              ? distToCar <= 6.8
+                ? 'Board passenger seat'
+                : 'Walk to the passenger side of VEX’s car'
+              : p === 'border_drive'
+                ? 'Riding shotgun · Approaching Border Gate 04'
+                : p === 'border_scan'
+                  ? 'Hold for cargo laser scan...'
+                  : p === 'border_bribe_take'
+                    ? 'Take ID + hidden Bribe Chip from VEX'
+                    : p === 'border_bribe_hand'
+                      ? 'Hand chip stack to Border Officer'
+                      : p === 'wave1'
+                        ? 'Drive north manually · VEX shoots!'
+                        : p === 'wave2'
+                          ? 'Shoot Wave 2 Tech Pirates!'
+                          : '';
     const promptLabel =
-      p === 'rendezvous_crate'
+      p === 'rendezvous_crate' && distToCrate <= 5.4 && !this.prologue?.isCrateStowAnimating()
         ? 'STOW ILLEGAL TECH [E]'
-        : p === 'rendezvous_board'
-          ? 'BOARD PROLOGUE_CAR [E]'
+        : p === 'rendezvous_board' && distToCar <= 6.8
+          ? 'BOARD PASSENGER [E]'
           : p === 'border_bribe_take'
             ? 'TAKE CHIP STACK [E]'
             : p === 'border_bribe_hand'
@@ -5135,8 +5166,9 @@ export class SkylineEngine {
             floorY = Math.max(0.28, surf.y);
           }
         } else {
+          const maxOnFootZ = this.prologuePhase !== 'inactive' ? 1185 : 880;
           this.position.x = THREE.MathUtils.clamp(this.position.x, -880, 880);
-          this.position.z = THREE.MathUtils.clamp(this.position.z, -880, 880);
+          this.position.z = THREE.MathUtils.clamp(this.position.z, -880, maxOnFootZ);
           if (this.position.y < 14 && this.position.x >= 54 && this.position.x <= 118 && this.position.z >= 54 && this.position.z <= 114) {
             this.safeHouse.resolveOnFootCollision(this.position, 0.72);
           }
@@ -5323,7 +5355,17 @@ export class SkylineEngine {
       const spec = VEHICLE_SPECS.find((v) => v.id === this.save.activeVehicle) ?? VEHICLE_SPECS[0];
       const isDriver = this.seat === 'driver';
 
-      if (this.prologuePhase === 'wave2' && this.mode === 'playing') {
+      if (this.prologuePhase === 'border_drive' && this.mode === 'playing') {
+        // Chauffeured VEX drive from rendezvous bay (z=892) straight to Border Gate 04 scanner arch (z=805)!
+        this.seat = 'passenger';
+        const remZ = this.position.z - 805;
+        throttleInput = remZ > 1.2 ? THREE.MathUtils.clamp(remZ * 0.038, 0.16, 0.72) : 0;
+        steerInput = 0;
+        verticalInput = 0;
+        this.throttleSetting = 0;
+        this.switches.ignition = true;
+        this.switches.autopilot = false;
+      } else if (this.prologuePhase === 'wave2' && this.mode === 'playing') {
         // Role Swap Wave 2: VEX drives evasively north along the highway while player aims & shoots!
         this.seat = 'passenger';
         throttleInput = 0;
@@ -5628,7 +5670,13 @@ export class SkylineEngine {
       const blendedTurnRate = spec.turnRate * (1 + this.groundBlend * 0.28);
       const blendedBank = spec.bankAngle * (1 - this.groundBlend * 0.48);
 
-      if (this.prologuePhase === 'wave2' && this.mode === 'playing') {
+      if (this.prologuePhase === 'border_drive' && this.mode === 'playing') {
+        // VEX smoothly centers car on highway lane & rolls straight toward the border scanner arch
+        this.position.x = THREE.MathUtils.damp(this.position.x, 0, 3.0, dt);
+        this.yaw = THREE.MathUtils.damp(this.yaw, 0, 5.0, dt);
+        this.roll = THREE.MathUtils.damp(this.roll, 0, 6.0, dt);
+        this.pitch = THREE.MathUtils.damp(this.pitch, 0, 6.0, dt);
+      } else if (this.prologuePhase === 'wave2' && this.mode === 'playing') {
         // VEX evasive AI steering north along highway lane while player shoots!
         const evadeX = Math.sin(this.elapsed * 0.95) * 6.5;
         this.position.x = THREE.MathUtils.damp(this.position.x, evadeX, 2.2, dt);
@@ -5705,9 +5753,9 @@ export class SkylineEngine {
         this.position.y = THREE.MathUtils.damp(this.position.y, roadY, 12.0, dt);
         this.hoverAltitude = roadY;
         if (this.prologuePhase === 'border_drive' || this.prologuePhase === 'border_scan' || this.prologuePhase === 'border_bribe_take' || this.prologuePhase === 'border_bribe_hand') {
-          // Hold car cleanly at the border gate until bribe clears it
-          if (this.prologuePhase !== 'border_drive' && this.position.z < 362) {
-            this.position.z = 362;
+          // Hold car cleanly right in front of the locked Border Gate 04 blast door (z=792) until bribe clears it
+          if (!this.prologue?.borderCleared() && this.position.z < 799) {
+            this.position.z = 799;
             this.velocity.z = Math.max(0, this.velocity.z);
           }
         }
@@ -6551,7 +6599,36 @@ export class SkylineEngine {
     this.pulseScan?.update(dt, performance.now(), this.collectScanTargets());
     if (this.prologue && this.prologuePhase !== 'inactive') {
       this.prologue.update(dt, this.elapsed, this.position, this.prologuePhase);
-      if (this.prologuePhase === 'border_drive' && this.mode === 'playing' && this.position.z < 370) {
+      if (this.prologuePhase === 'rendezvous_walk') {
+        const dBeacon = Math.hypot(
+          this.position.x - this.prologue.rendezvousPos.x,
+          this.position.z - this.prologue.rendezvousPos.z
+        );
+        if (dBeacon < 7.5) {
+          this.prologuePhase = 'vex_arriving';
+          this.prologue.triggerVexArrival();
+          this.prologueDialogue = 'VEX (COMMS): I see you. Pulling in along the highway now.';
+          this.audio.playChime(2);
+          this.showBanner('info', 'VEX INBOUND', 'Stay clear of the left lane while VEX pulls up');
+          this.emitHud();
+        }
+      } else if (this.prologuePhase === 'vex_arriving') {
+        if (this.prologue.isCarArrived()) {
+          this.prologuePhase = 'rendezvous_crate';
+          this.prologueDialogue = 'VEX: Trunk’s popped. Walk over to the glowing crate and load it in.';
+          this.audio.playSwitchClick(true);
+          this.showBanner('info', 'VEX Arrived', 'Walk to the illegal tech crate behind the car');
+          this.emitHud();
+        }
+      } else if (this.prologuePhase === 'rendezvous_crate' || this.prologuePhase === 'rendezvous_board') {
+        const curPrompt = this.buildPrologueHud().promptLabel;
+        if (curPrompt !== this.lastProloguePrompt) {
+          this.lastProloguePrompt = curPrompt;
+          this.emitHud();
+        }
+      } else if (this.prologuePhase === 'border_drive' && this.mode === 'playing' && this.position.z <= 806.5) {
+        this.velocity.set(0, 0, 0);
+        this.position.z = 805.5;
         this.prologuePhase = 'border_scan';
         this.prologueScanTimer = 2.1;
         this.prologue.setScanState('scanning');
@@ -6559,6 +6636,7 @@ export class SkylineEngine {
         this.audio.playChime(2);
         this.emitHud();
       } else if (this.prologuePhase === 'border_scan') {
+        this.velocity.multiplyScalar(Math.exp(-8 * dt));
         this.prologueScanTimer -= dt;
         if (this.prologueScanTimer <= 0) {
           this.prologuePhase = 'border_bribe_take';
@@ -6573,7 +6651,7 @@ export class SkylineEngine {
           dt
         );
         if (res.killed > 0) this.audio.playExplosion();
-        if (this.prologue.getAlivePirateCount() === 0 || this.position.z < 195) {
+        if (this.prologue.getAlivePirateCount() === 0 || this.position.z < 640) {
           this.prologuePhase = 'wave2';
           this.seat = 'passenger';
           this.switches.windowsDown = true;
@@ -6584,7 +6662,7 @@ export class SkylineEngine {
           this.emitHud();
         }
       } else if (this.prologuePhase === 'wave2' && this.mode === 'playing') {
-        if (this.position.z < 88 || this.prologue.getAlivePirateCount() === 0) {
+        if (this.position.z < 500 || this.prologue.getAlivePirateCount() === 0) {
           this.completePrologue(false);
         }
       }

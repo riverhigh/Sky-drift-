@@ -1032,9 +1032,9 @@ export default function App() {
 
           {/* PROLOGUE: HOT CARGO Objective Pill, VEX Dialogue & Subtle Skip Button */}
           {hud.prologue.active && !anyModalOpen && (
-            <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 w-[min(440px,92vw)] pointer-events-auto flex flex-col items-center gap-1.5">
+            <div className="fixed top-[112px] sm:top-20 left-1/2 -translate-x-1/2 z-30 w-[min(420px,92vw)] pointer-events-auto flex flex-col items-center gap-1">
               <div
-                className={`w-full rounded-xl bg-slate-950/92 border px-3.5 py-2 shadow-2xl ${
+                className={`w-full rounded-xl bg-slate-950/92 border px-3 py-1.5 shadow-2xl ${
                   hud.prologue.scanAlert === 'alert' || hud.prologue.waveNumber > 0
                     ? 'border-rose-400/70'
                     : hud.prologue.scanAlert === 'cleared'
@@ -1043,7 +1043,7 @@ export default function App() {
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="font-display text-[11px] font-bold tracking-wider text-amber-300 truncate">
+                  <div className="font-display text-[10px] font-bold tracking-wider text-amber-300 truncate">
                     {hud.prologue.title}
                     {hud.prologue.waveNumber > 0 && (
                       <span className="ml-2 text-rose-400">
@@ -1059,11 +1059,11 @@ export default function App() {
                     SKIP PROLOGUE
                   </button>
                 </div>
-                <div className="text-xs font-semibold text-white mt-0.5">
+                <div className="text-[11px] font-semibold text-white mt-0.5 leading-tight">
                   {hud.prologue.objective}
                 </div>
                 {hud.prologue.dialogue && (
-                  <div className="text-[11px] text-sky-200/90 mt-0.5 leading-snug">
+                  <div className="text-[10px] text-sky-200/90 mt-0.5 leading-snug">
                     {hud.prologue.dialogue}
                   </div>
                 )}
@@ -1621,6 +1621,12 @@ export default function App() {
                     FIRE [SPACE / C]
                   </button>
                 </>
+              ) : hud.prologue.active ? (
+                !hud.prologue.promptLabel ? (
+                  <div className="px-3 py-1.5 rounded-lg bg-slate-950/90 border border-amber-400/40 font-display text-[10px] font-bold tracking-wider text-amber-200 whitespace-nowrap">
+                    VEX DRIVING · PASSENGER
+                  </div>
+                ) : null
               ) : (
                 <>
                   <div className="px-3 py-1.5 rounded-lg bg-slate-950/90 border border-amber-400/40 font-display text-[10px] font-bold tracking-wider text-amber-200 whitespace-nowrap">
