@@ -1138,10 +1138,10 @@ export function createCockpitRig(
   prologueWheelVisuals.add(prRim, prStripe, prHub, prCap, prSpokeL, prSpokeR, prSpokeBot);
   carWheel.add(prologueWheelVisuals);
 
-  // Sculpted VEX driver sitting snugly in the driver seat cushion — eyes aligned horizontally with passenger camera (y≈0.29m vs 0.30m)!
-  const vexDriverRig = buildSculptedHumanoid({ preset: 'vex', seated: true, scale: 0.94 });
+  // Sculpted VEX driver sitting snugly and proportionally in the driver seat with generous headroom
+  const vexDriverRig = buildSculptedHumanoid({ preset: 'vex', seated: true, scale: 0.84 });
   const vexDriverFigure = vexDriverRig.group;
-  vexDriverFigure.position.set(-0.48, -0.50, 0.05);
+  vexDriverFigure.position.set(-0.48, -0.53, 0.05);
   vexDriverFigure.visible = false;
   carGroup.add(vexDriverFigure);
 

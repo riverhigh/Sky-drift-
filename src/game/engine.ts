@@ -121,6 +121,7 @@ import {
   type ScanTarget,
 } from './pulseScan';
 import {
+  buildPrologueChaseCoupe,
   createPrologueSystem,
   type PrologueHudState,
   type ProloguePhase,
@@ -1107,8 +1108,10 @@ export class SkylineEngine {
     this.parkedVehicleMesh = parked;
     this.scene.add(parked);
 
-    const chase = buildExteriorVehicleMesh(this.save.activeVehicle, accentHex, this.save.vehicleCustom);
-    chase.position.set(0, -1.0, 0);
+    const chase = this.drivingPrologueCar
+      ? buildPrologueChaseCoupe()
+      : buildExteriorVehicleMesh(this.save.activeVehicle, accentHex, this.save.vehicleCustom);
+    chase.position.set(0, this.drivingPrologueCar ? -0.95 : -1.0, 0);
     chase.visible = !this.modBayOpen && this.mode === 'playing' && this.cameraMode === 'chase';
     this.chaseVehicleMesh = chase;
     this.shipRig.add(chase);
@@ -3768,6 +3771,7 @@ export class SkylineEngine {
       this.switches.hoverLock = false;
       this.prologueDialogue = 'VEX: Sit tight. Taking us up to the Border Gate 04 scanner arch.';
       this.cockpit?.setVehicleView('prologue');
+      this.rebuildParkedVehicle();
       this.syncVehicleVisibility();
       this.audio.playIgnitionOn();
       this.showBanner('info', 'Approaching Border Gate 04', 'VEX is driving — hold for security scan');
@@ -5071,7 +5075,7 @@ export class SkylineEngine {
   private getSeatTargetLocal(out: THREE.Vector3): THREE.Vector3 {
     if (this.mode === 'onfoot') return out.set(0, 0, 0);
     if (this.mode === 'taxiRide') return out.set(0.25, 0.24, 0.62);
-    if (this.save.activeVehicle === 'viperx') return out.set(0, 0.14, 0);
+    if (!this.drivingPrologueCar && this.save.activeVehicle === 'viperx') return out.set(0, 0.14, 0);
     if (this.mode === 'title') return out.set(-0.46, 0.30, -0.04);
     if (this.seat === 'passenger') return out.set(0.46, 0.30, -0.04);
     if (this.seat === 'rear') return out.set(0.0, 0.48, 0.84);
@@ -5870,22 +5874,22 @@ export class SkylineEngine {
         this.seat = 'passenger';
         const stopZ = (this.prologue?.borderZ ?? 850) + 13.0;
         const remZ = Math.max(0, this.position.z - stopZ);
-        // Brisk ~109 km/h (34 m/s) open-desert highway run, braking smoothly within 95m of Border Gate 04
+        // Fast ~142 km/h (44.5 m/s, +30% faster) open-desert highway run, braking smoothly within 115m of Border Gate 04
         const targetSpeedMs =
-          remZ > 95
-            ? 34.0
+          remZ > 115
+            ? 44.5
             : remZ > 2.5
-              ? THREE.MathUtils.clamp(remZ * 0.36, 4.0, 34.0)
+              ? THREE.MathUtils.clamp(remZ * 0.39, 4.5, 44.5)
               : 0;
         const curFwdSpeed = Math.max(0, -this.velocity.z);
         throttleInput =
           targetSpeedMs <= 0.1
             ? 0
             : curFwdSpeed < targetSpeedMs - 0.8
-              ? THREE.MathUtils.clamp((targetSpeedMs - curFwdSpeed) * 0.22, 0.28, 0.94)
+              ? THREE.MathUtils.clamp((targetSpeedMs - curFwdSpeed) * 0.25, 0.42, 1.0)
               : curFwdSpeed > targetSpeedMs + 1.2
-                ? -THREE.MathUtils.clamp((curFwdSpeed - targetSpeedMs) * 0.18, 0.18, 0.78)
-                : 0.34;
+                ? -THREE.MathUtils.clamp((curFwdSpeed - targetSpeedMs) * 0.20, 0.22, 0.85)
+                : 0.48;
         steerInput = 0;
         verticalInput = 0;
         this.throttleSetting = 0;
@@ -6330,15 +6334,17 @@ export class SkylineEngine {
       const lowApproachAssist = !this.drivingPrologueCar && (aglNow < 28 || this.approachingSafeHouse);
       const baseHDamp = !this.switches.ignition
         ? 0.28
-        : this.drivingPrologueCar
-          ? 2.8
-          : isActiveBraking
-            ? 4.6
-            : Math.abs(throttleInput) < 0.08
-              ? (lowApproachAssist ? 4.1 : 2.9)
-              : this.switches.hoverLock
-                ? 2.4
-                : 1.65;
+        : this.prologuePhase === 'border_drive'
+          ? 0.95
+          : this.drivingPrologueCar
+            ? 2.8
+            : isActiveBraking
+              ? 4.6
+              : Math.abs(throttleInput) < 0.08
+                ? (lowApproachAssist ? 4.1 : 2.9)
+                : this.switches.hoverLock
+                  ? 2.4
+                  : 1.65;
       const hDamp = Math.exp(-baseHDamp * dt);
       const vDamp = Math.exp(-(!this.switches.ignition ? 0.16 : verticalInput < 0 ? 2.4 : this.switches.hoverLock ? 4.6 : 2.3) * dt);
       this.velocity.x *= hDamp;

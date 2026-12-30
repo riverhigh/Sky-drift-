@@ -446,8 +446,8 @@ function buildSculptedHoverCoupe(
   }
 
   // Sculpted VEX sitting cleanly inside the left driver seat (head safely below roofCap y=1.34!)
-  const vexRig = buildSculptedHumanoid({ preset: 'vex', seated: true, scale: 0.78 });
-  vexRig.group.position.set(-0.44, 0.48, 0.05);
+  const vexRig = buildSculptedHumanoid({ preset: 'vex', seated: true, scale: 0.68 });
+  vexRig.group.position.set(-0.44, 0.44, 0.05);
   bodyBob.add(vexRig.group);
 
   return {
@@ -459,6 +459,43 @@ function buildSculptedHoverCoupe(
     repulsorGlowMats,
     groundGlowDiscs,
   };
+}
+
+/**
+ * Standalone exterior mesh of Vex's wheel-free PROLOGUE_CAR hover-coupe
+ * for chase/third-person camera during the border run so switching view
+ * shows Vex's car (never the starter hoverbike).
+ */
+export function buildPrologueChaseCoupe(): THREE.Group {
+  const carBodyMat = new THREE.MeshStandardMaterial({ color: 0x3b4452, roughness: 0.56, metalness: 0.44 });
+  const carSlateMat = new THREE.MeshStandardMaterial({ color: 0x2a313d, roughness: 0.62, metalness: 0.46 });
+  const carRustMat = new THREE.MeshStandardMaterial({ color: 0x9a4d2c, roughness: 0.72, metalness: 0.25 });
+  const carTrimMat = new THREE.MeshStandardMaterial({ color: 0x161b24, roughness: 0.48, metalness: 0.68 });
+  const carGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0e1826,
+    roughness: 0.16,
+    metalness: 0.28,
+    transmission: 0.18,
+    transparent: true,
+    opacity: 0.86,
+  });
+  const cyanTrimMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, toneMapped: false });
+  const redTrimMat = new THREE.MeshBasicMaterial({ color: 0xef4444, toneMapped: false });
+  const amberGlowMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, toneMapped: false });
+
+  const coupe = buildSculptedHoverCoupe(
+    carBodyMat,
+    carSlateMat,
+    carRustMat,
+    carTrimMat,
+    carGlassMat,
+    cyanTrimMat,
+    redTrimMat,
+    amberGlowMat
+  );
+  // Hide flat asphalt glow discs on chase rig so they don't float under elevated camera angles
+  for (const d of coupe.groundGlowDiscs) d.visible = false;
+  return coupe.shell;
 }
 
 export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
