@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Car,
   Crosshair,
   Eye,
   Flag,
+  FolderOpen,
   Home,
   Menu,
   Moon,
   Navigation,
   Package,
+  Plus,
   RotateCcw,
   Shield,
   SlidersHorizontal,
+  Smartphone,
+  Trash2,
   Volume2,
   VolumeX,
   Wind,
@@ -22,11 +27,13 @@ import {
 } from 'lucide-react';
 import { SkylineEngine, TAXI_DESTINATIONS } from './game/engine';
 import type { HudSnapshot, MinimapData, SeatPosition } from './game/types';
+import { VEHICLE_SPECS } from './game/types';
 import { CompassBar } from './components/CompassBar';
 import { Minimap } from './components/Minimap';
 import { Thumbstick } from './components/Thumbstick';
 import { TerminalModal } from './components/TerminalModal';
 import { WardrobeModal } from './components/WardrobeModal';
+import { NavModal } from './components/NavModal';
 
 const INITIAL_HUD: HudSnapshot = {
   mode: 'title',
@@ -51,13 +58,14 @@ const INITIAL_HUD: HudSnapshot = {
   ownedVehicles: ['spectre'],
   equippedSuit: 'standard',
   ownedSuits: ['standard'],
-  equippedWeapon: 'pistol',
-  ownedWeapons: ['pistol'],
+  equippedWeapon: null,
+  ownedWeapons: [],
   ownedTechModules: [],
   muted: false,
   speedUpgradeLevel: 0,
   boostUpgradeLevel: 0,
   switches: {
+    ignition: true,
     lights: true,
     hoverLock: true,
     stealth: false,
@@ -65,12 +73,25 @@ const INITIAL_HUD: HudSnapshot = {
     boostArmed: true,
     autopilot: false,
     windowsDown: false,
-    weaponsArmed: true,
+    weaponsArmed: false,
   },
   seat: 'driver',
   cameraMode: 'cockpit',
+  roofFocused: false,
   throttleSetting: 0,
   autopilotLabel: '',
+  autopilotPhase: 'idle',
+  autopilotDestName: '',
+  autopilotDestDist: 0,
+  autopilotEtaSec: 0,
+  autopilotDestPos: null,
+  landmarks: [],
+  watchOpen: false,
+  summonStatus: 'idle',
+  summonDist: 0,
+  summonVehicle: 'spectre',
+  summonCooldown: 0,
+  summonBearingDeg: 0,
   taxiDuty: false,
   canLandPad: null,
   approachingSafeHouse: false,
@@ -79,6 +100,9 @@ const INITIAL_HUD: HudSnapshot = {
   nearTerminal: false,
   nearWardrobe: false,
   nearBed: false,
+  nearElevator: false,
+  elevatorFloor: 'penthouse',
+  elevatorState: 'idle_ph',
   nearParkedVehicle: false,
   landedOnSafeHouse: true,
   sleepFade: 0,
@@ -88,8 +112,8 @@ const INITIAL_HUD: HudSnapshot = {
   nearSummonedTaxi: false,
   taxiRideProgress: 0,
   taxiDestinationLabel: '',
-  weaponEquipped: true,
-  ammo: 24,
+  weaponEquipped: false,
+  ammo: 0,
   maxAmmo: 24,
   targetLocked: false,
   targetLockDist: 0,
@@ -108,6 +132,8 @@ const INITIAL_HUD: HudSnapshot = {
     targetBearingDeg: 0,
     targetColor: 'cyan',
   },
+  activeSlot: 1,
+  saveSlots: [],
   banner: null,
   webglError: null,
 };
@@ -121,6 +147,24 @@ function formatTime(sec: number): string {
 
 function formatWeather(w: HudSnapshot['weather']): string {
   return w === 'rain' ? 'Rain' : w === 'haze' ? 'Haze' : 'Clear';
+}
+
+function formatSavedAt(ts: number): string {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
+function getVehicleLabel(id: HudSnapshot['activeVehicle']): string {
+  return VEHICLE_SPECS.find((v) => v.id === id)?.name ?? 'Spectre V1';
 }
 
 const SEAT_OPTIONS: { id: SeatPosition; label: string }[] = [
@@ -139,7 +183,10 @@ export default function App() {
   const [showControls, setShowControls] = useState(true);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [wardrobeOpen, setWardrobeOpen] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
   const [taxiMenuOpen, setTaxiMenuOpen] = useState(false);
+  const [titlePanel, setTitlePanel] = useState<'main' | 'new' | 'load'>('main');
+  const [confirmOverwriteSlot, setConfirmOverwriteSlot] = useState<(1 | 2 | 3) | null>(null);
   const [isTouch, setIsTouch] = useState(false);
 
   useEffect(() => {
@@ -150,12 +197,33 @@ export default function App() {
     const engine = new SkylineEngine(mountRef.current, (snapshot) => {
       setHud(snapshot);
     });
+    engine.setUiCallbacks({
+      onOpenNav: () => {
+        setActiveSheet('none');
+        setTerminalOpen(false);
+        setWardrobeOpen(false);
+        setNavOpen(true);
+      },
+      onOpenGarage: () => {
+        setActiveSheet('none');
+        setNavOpen(false);
+        setWardrobeOpen(false);
+        setTerminalOpen(true);
+      },
+      onOpenWardrobe: () => {
+        setActiveSheet('none');
+        setNavOpen(false);
+        setTerminalOpen(false);
+        setWardrobeOpen(true);
+      },
+    });
     engineRef.current = engine;
 
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
         setTerminalOpen(false);
         setWardrobeOpen(false);
+        setNavOpen(false);
         setTaxiMenuOpen(false);
         setActiveSheet('none');
       }
@@ -204,7 +272,9 @@ export default function App() {
         ? 'Phantom-GT'
         : 'Spectre V1';
 
-  const anyModalOpen = terminalOpen || wardrobeOpen || taxiMenuOpen;
+  const anyModalOpen = terminalOpen || wardrobeOpen || navOpen || taxiMenuOpen;
+  const isDriver = hud.mode === 'playing' && hud.seat === 'driver';
+  const isPassenger = hud.mode === 'playing' && hud.seat !== 'driver';
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-slate-950 text-slate-100">
@@ -267,13 +337,209 @@ export default function App() {
           </div>
 
           <div className="flex flex-col sm:flex-row items-start sm:items-end justify-between gap-4 pb-2">
-            <button
-              type="button"
-              onClick={() => engineRef.current?.launchFlight()}
-              className="pointer-events-auto font-display px-8 py-3.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-base tracking-wide transition-colors cursor-pointer w-fit whitespace-nowrap"
-            >
-              Enter Safe House
-            </button>
+            {titlePanel === 'main' ? (
+              <div className="pointer-events-auto flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmOverwriteSlot(null);
+                    setTitlePanel('new');
+                  }}
+                  className="font-display flex items-center gap-2 px-7 py-3.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-base tracking-wide transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>New Game</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmOverwriteSlot(null);
+                    setTitlePanel('load');
+                  }}
+                  className="font-display flex items-center gap-2 px-7 py-3.5 rounded-lg bg-slate-950/88 hover:bg-slate-900 border border-white/25 text-white font-semibold text-base tracking-wide transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <FolderOpen className="w-4 h-4 text-sky-300" />
+                  <span>Load Game</span>
+                  {hud.saveSlots.some((s) => !s.empty) && (
+                    <span className="ml-1 px-1.5 py-0.5 rounded bg-sky-400/20 text-sky-200 text-xs font-bold tabular-nums">
+                      {hud.saveSlots.filter((s) => !s.empty).length}/3
+                    </span>
+                  )}
+                </button>
+              </div>
+            ) : (
+              <div className="pointer-events-auto w-[min(460px,92vw)] rounded-xl bg-slate-950/92 border border-white/20 p-4 space-y-3 shadow-2xl">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmOverwriteSlot(null);
+                        setTitlePanel('main');
+                      }}
+                      className="w-8 h-8 flex items-center justify-center rounded-lg bg-slate-900 border border-white/15 text-slate-200 hover:text-white cursor-pointer"
+                      aria-label="Back to title menu"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                    </button>
+                    <div>
+                      <h2 className="font-display text-sm font-bold tracking-wider uppercase text-white">
+                        {titlePanel === 'new' ? 'New Game · Select Slot' : 'Load Game · Select Slot'}
+                      </h2>
+                      <p className="text-[11px] text-slate-300/80">
+                        {titlePanel === 'new'
+                          ? 'Choose an empty slot or overwrite an existing save.'
+                          : 'Resume your saved skyline progress.'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {([1, 2, 3] as const).map((slotId) => {
+                    const meta = hud.saveSlots.find((s) => s.slot === slotId) ?? {
+                      slot: slotId,
+                      empty: true,
+                      updatedAt: 0,
+                      credits: 0,
+                      missionsCompleted: 0,
+                      shardsCollected: 0,
+                      activeVehicle: 'spectre' as const,
+                      clockLabel: '18:40',
+                      phaseLabel: 'Sunset',
+                    };
+                    const isConfirming = titlePanel === 'new' && confirmOverwriteSlot === slotId;
+
+                    return (
+                      <div
+                        key={slotId}
+                        className={`rounded-lg border p-3 transition-colors ${
+                          meta.empty
+                            ? 'bg-slate-900/70 border-white/12'
+                            : 'bg-slate-900/95 border-sky-400/30'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="font-display text-xs font-bold tracking-wider uppercase text-sky-300">
+                                Slot {slotId}
+                              </span>
+                              {!meta.empty && (
+                                <span className="text-xs font-semibold text-white truncate">
+                                  {getVehicleLabel(meta.activeVehicle)}
+                                </span>
+                              )}
+                              {meta.empty && (
+                                <span className="text-xs text-slate-400">Empty Slot</span>
+                              )}
+                            </div>
+
+                            {!meta.empty ? (
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-display tabular-nums text-slate-200/90">
+                                <span className="text-amber-300 font-semibold">
+                                  {meta.credits.toLocaleString()} CR
+                                </span>
+                                <span className="text-white/30">·</span>
+                                <span>{meta.missionsCompleted} Missions</span>
+                                <span className="text-white/30">·</span>
+                                <span className="text-emerald-300">{meta.shardsCollected} Shards</span>
+                                <span className="text-white/30">·</span>
+                                <span className="text-slate-300">
+                                  {meta.clockLabel} {meta.phaseLabel}
+                                </span>
+                                {typeof meta.updatedAt === 'number' && meta.updatedAt > 0 && (
+                                  <span className="text-slate-400 w-full text-[10px] font-sans">
+                                    Saved {formatSavedAt(meta.updatedAt)}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="mt-0.5 text-[11px] text-slate-400">
+                                {titlePanel === 'new'
+                                  ? 'Start fresh at AEGIS SAFE-01'
+                                  : 'No saved data in this slot'}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {titlePanel === 'new' ? (
+                              isConfirming ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmOverwriteSlot(null);
+                                      setTitlePanel('main');
+                                      engineRef.current?.startNewGame(slotId);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-md bg-rose-500 hover:bg-rose-400 text-white text-xs font-bold cursor-pointer"
+                                  >
+                                    Overwrite
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmOverwriteSlot(null)}
+                                    className="px-2 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (meta.empty) {
+                                      setTitlePanel('main');
+                                      engineRef.current?.startNewGame(slotId);
+                                    } else {
+                                      setConfirmOverwriteSlot(slotId);
+                                    }
+                                  }}
+                                  className={`px-3 py-1.5 rounded-md text-xs font-display font-bold cursor-pointer ${
+                                    meta.empty
+                                      ? 'bg-sky-400 hover:bg-sky-300 text-slate-950'
+                                      : 'bg-amber-400/90 hover:bg-amber-300 text-slate-950'
+                                  }`}
+                                >
+                                  {meta.empty ? 'Start' : 'Overwrite?'}
+                                </button>
+                              )
+                            ) : (
+                              <>
+                                {!meta.empty && (
+                                  <button
+                                    type="button"
+                                    onClick={() => engineRef.current?.deleteSlot(slotId)}
+                                    className="w-8 h-8 flex items-center justify-center rounded-md bg-slate-800 hover:bg-rose-500/30 border border-white/10 text-slate-300 hover:text-rose-200 cursor-pointer"
+                                    aria-label={`Delete Slot ${slotId}`}
+                                    title={`Delete Slot ${slotId}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={meta.empty}
+                                  onClick={() => {
+                                    setTitlePanel('main');
+                                    engineRef.current?.loadGame(slotId);
+                                  }}
+                                  className="px-3.5 py-1.5 rounded-md bg-sky-400 hover:bg-sky-300 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 text-xs font-display font-bold cursor-pointer disabled:cursor-not-allowed"
+                                >
+                                  {meta.empty ? 'Empty' : 'Load'}
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="text-xs text-slate-100/85 flex flex-wrap items-center gap-x-2 gap-y-1 drop-shadow">
               <span>WASD / Stick move</span>
@@ -290,9 +556,9 @@ export default function App() {
       {hud.mode !== 'title' && !hud.webglError && (
         <>
           {/* Center Holographic Targeting Crosshair Reticle */}
-          {((hud.mode === 'playing' && hud.switches.weaponsArmed) ||
-            (hud.mode === 'onfoot' && hud.weaponEquipped && !hud.wakingUp)) &&
-            !anyModalOpen && (
+          {((isDriver && hud.switches.weaponsArmed) ||
+            (hud.mode === 'onfoot' && hud.weaponEquipped && hud.equippedWeapon !== null && !hud.wakingUp)) &&
+            !anyModalOpen && !hud.watchOpen && !hud.roofFocused && (
               <div className="fixed inset-0 z-10 pointer-events-none flex items-center justify-center">
                 <div className="relative flex flex-col items-center">
                   <div
@@ -365,17 +631,60 @@ export default function App() {
                 {hud.mode === 'onfoot'
                   ? hud.landedOnSafeHouse
                     ? 'On Foot · AEGIS SAFE-01'
-                    : 'On Foot · City Rooftop'
+                    : hud.altitudeM < 12
+                      ? 'On Foot · City Street'
+                      : 'On Foot · City Rooftop'
                   : hud.mode === 'taxiRide'
                     ? `Aero-Taxi → ${hud.taxiDestinationLabel}`
                     : `${activeVehicleLabel} · ${hud.mission.label}`}
               </div>
 
-              {hud.mode === 'playing' && hud.switches.autopilot && (
-                <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-400/90 text-slate-950 text-[10px] font-display font-bold tracking-wide whitespace-nowrap mt-0.5">
-                  <Navigation className="w-2.5 h-2.5" />
-                  <span>AUTOPILOT · {hud.autopilotLabel || 'Active'}</span>
+              {/* Compact In-Car WATCH & Driver Ceiling ROOF Pills (clear of FLY stick) */}
+              {hud.mode === 'playing' && !anyModalOpen && !hud.wakingUp && (
+                <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.toggleWatch()}
+                    className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap ${
+                      hud.watchOpen
+                        ? 'bg-cyan-400 border-cyan-200 text-slate-950'
+                        : 'bg-slate-950/85 border-cyan-400/40 text-cyan-200 hover:bg-slate-900'
+                    }`}
+                    aria-label="Toggle 3D Smartwatch Phone"
+                  >
+                    <Smartphone className="w-3 h-3" />
+                    <span>{hud.watchOpen ? 'CLOSE [P]' : 'WATCH [P]'}</span>
+                  </button>
+                  {isDriver && hud.activeVehicle !== 'viperx' && hud.cameraMode === 'cockpit' && (
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.toggleRoofFocus()}
+                      className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap ${
+                        hud.roofFocused
+                          ? 'bg-amber-400 border-amber-200 text-slate-950'
+                          : 'bg-slate-950/85 border-white/25 text-slate-100 hover:bg-slate-900'
+                      }`}
+                      aria-label="Focus Overhead Ceiling Switches"
+                    >
+                      <ArrowUp className={`w-3 h-3 transition-transform ${hud.roofFocused ? 'rotate-180' : ''}`} />
+                      <span>{hud.roofFocused ? 'FLY VIEW' : 'ROOF'}</span>
+                    </button>
+                  )}
                 </div>
+              )}
+
+              {hud.mode === 'playing' && hud.switches.autopilot && (
+                <button
+                  type="button"
+                  onClick={() => setNavOpen(true)}
+                  className="pointer-events-auto inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-400/95 hover:bg-amber-300 text-slate-950 text-[10px] font-display font-bold tracking-wide whitespace-nowrap mt-0.5 cursor-pointer"
+                >
+                  <Navigation className="w-2.5 h-2.5" />
+                  <span>
+                    {hud.autopilotDestName || hud.autopilotLabel || 'AUTO'} · {hud.autopilotPhase.toUpperCase()}
+                    {hud.autopilotDestDist > 0 ? ` · ${hud.autopilotDestDist}m` : ''}
+                  </span>
+                </button>
               )}
 
               {hud.mode === 'playing' && hud.mission.active && (
@@ -456,13 +765,23 @@ export default function App() {
                   </button>
                 )}
 
+                {hud.mode === 'onfoot' && hud.nearElevator && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.rideElevator()}
+                    className="font-display px-4 py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                  >
+                    {hud.elevatorFloor === 'penthouse' ? 'RIDE TO GROUND [E]' : 'RIDE TO PENTHOUSE [E]'}
+                  </button>
+                )}
+
                 {hud.mode === 'onfoot' && hud.nearParkedVehicle && (
                   <button
                     type="button"
                     onClick={() => engineRef.current?.boardVehicle()}
                     className="font-display px-4 py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
                   >
-                    BOARD VEHICLE [E]
+                    {hud.summonStatus === 'ready' ? 'STEP TO BOARD [E]' : 'BOARD VEHICLE [E]'}
                   </button>
                 )}
 
@@ -584,32 +903,77 @@ export default function App() {
             />
           )}
 
-          {/* On-Foot Blaster Energy Cell Readout (compact bottom-right above bar) */}
+          {/* Destination-Based Corridor Autopilot Navigation Modal */}
+          {navOpen && (
+            <NavModal
+              hud={hud}
+              getMinimapData={getMinimapData}
+              onClose={() => setNavOpen(false)}
+              onSetDestination={(dest) => engineRef.current?.setAutopilotDestination(dest)}
+              onSelectSafeHouse={() => engineRef.current?.setAutopilotSafeHouse()}
+              onSelectNearestPad={() => engineRef.current?.setAutopilotNearestPad()}
+              onSelectMission={() => engineRef.current?.setAutopilotMission()}
+              onClearRoute={() => engineRef.current?.clearAutopilot()}
+            />
+          )}
+
+          {/* Passenger / Rear Seat Bar: sleek badge + TAKE DRIVER SEAT pill (zero flight inputs!) */}
+          {isPassenger && !anyModalOpen && (
+            <div className="fixed bottom-[76px] left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 pointer-events-auto">
+              <div className="px-3 py-1.5 rounded-lg bg-slate-950/90 border border-amber-400/40 font-display text-[10px] font-bold tracking-wider text-amber-200 whitespace-nowrap">
+                {hud.seat === 'rear' ? 'REAR VIEW' : 'PASSENGER VIEW'} · AUTO ON
+              </div>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.setSeat('driver')}
+                className="px-3 py-1.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-display text-[10px] font-bold tracking-wider cursor-pointer whitespace-nowrap"
+              >
+                TAKE DRIVER SEAT
+              </button>
+            </div>
+          )}
+
+          {/* On-Foot Watch Toggle & Blaster Energy Cell Readout (bottom-right above bar — keeps left WALK joystick clear!) */}
           {hud.mode === 'onfoot' && !anyModalOpen && !hud.wakingUp && (
             <div className="fixed right-3 sm:right-5 bottom-[74px] z-20 flex flex-col items-end gap-1.5 pointer-events-auto">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => engineRef.current?.toggleHolster()}
-                  className={`px-2.5 py-1 rounded-md border text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap ${
-                    hud.weaponEquipped
-                      ? 'bg-slate-950/85 border-cyan-400/50 text-cyan-300 hover:bg-slate-900'
-                      : 'bg-slate-950/85 border-white/20 text-slate-300 hover:text-white'
-                  }`}
-                >
-                  {hud.weaponEquipped ? 'HOLSTER [H]' : 'EQUIP [H]'}
-                </button>
-                {hud.weaponEquipped && hud.ammo < hud.maxAmmo && (
-                  <button
-                    type="button"
-                    onClick={() => engineRef.current?.reloadWeapon()}
-                    className="px-2 py-1 rounded-md border border-amber-400/50 bg-slate-950/85 text-amber-300 text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap"
-                  >
-                    RECHARGE [R]
-                  </button>
-                )}
-              </div>
-              {hud.weaponEquipped && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.toggleWatch()}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap ${
+                  hud.watchOpen
+                    ? 'bg-cyan-400 border-cyan-200 text-slate-950'
+                    : 'bg-slate-950/85 border-cyan-400/40 text-cyan-200 hover:bg-slate-900'
+                }`}
+                aria-label="Toggle 3D Smartwatch Phone"
+              >
+                <Smartphone className="w-3 h-3" />
+                <span>{hud.watchOpen ? 'CLOSE [P]' : 'WATCH [P]'}</span>
+              </button>
+              {hud.equippedWeapon !== null && (
+                <>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.toggleHolster()}
+                      className={`px-2.5 py-1 rounded-md border text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap ${
+                        hud.weaponEquipped
+                          ? 'bg-slate-950/85 border-cyan-400/50 text-cyan-300 hover:bg-slate-900'
+                          : 'bg-slate-950/85 border-white/20 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {hud.weaponEquipped ? 'HOLSTER [H]' : 'EQUIP [H]'}
+                    </button>
+                    {hud.weaponEquipped && hud.ammo < hud.maxAmmo && (
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.reloadWeapon()}
+                        className="px-2 py-1 rounded-md border border-amber-400/50 bg-slate-950/85 text-amber-300 text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap"
+                      >
+                        RECHARGE [R]
+                      </button>
+                    )}
+                  </div>
+                  {hud.weaponEquipped && (
                 <div className="px-2.5 py-1.5 rounded-lg bg-slate-950/85 border border-cyan-400/35 text-right pointer-events-none">
                   <div className="flex items-center justify-end gap-0.5 mb-1">
                     {Array.from({ length: 6 }).map((_, i) => {
@@ -635,13 +999,15 @@ export default function App() {
                     {hud.ammo}/{hud.maxAmmo}
                   </div>
                 </div>
+                  )}
+                </>
               )}
             </div>
           )}
 
-          {/* Mobile Touch Controls (Floating Thumbstick + Vertical Rocker + Boost + Fire / Sprint) */}
-          {isTouch && showControls && hud.mode !== 'taxiRide' && !anyModalOpen && !hud.wakingUp && (
-            <div className="fixed inset-x-4 bottom-[86px] z-20 flex items-end justify-between pointer-events-none">
+          {/* Mobile Touch Controls (Seat-Gated: hidden completely in Passenger/Rear seats!) */}
+          {isTouch && showControls && hud.mode !== 'taxiRide' && !isPassenger && !anyModalOpen && !hud.wakingUp && (
+            <div className="fixed inset-x-3.5 bottom-[114px] z-20 flex items-end justify-between pointer-events-none">
               <div className="pointer-events-auto">
                 <Thumbstick
                   onChange={handleThumbChange}
@@ -650,8 +1016,12 @@ export default function App() {
               </div>
 
               {hud.mode === 'onfoot' && (
-                <div className="flex flex-col items-center gap-2 pointer-events-auto touch-none mb-[74px]">
-                  {hud.weaponEquipped && (
+                <div
+                  className={`flex flex-col items-center gap-2 pointer-events-auto touch-none ${
+                    hud.weaponEquipped && hud.equippedWeapon !== null ? 'mb-[82px]' : 'mb-[42px]'
+                  }`}
+                >
+                  {hud.weaponEquipped && hud.equippedWeapon !== null && (
                     <button
                       type="button"
                       onPointerDown={(e) => {
@@ -692,8 +1062,8 @@ export default function App() {
                 </div>
               )}
 
-              {hud.mode === 'playing' && (
-                <div className="flex flex-col items-center gap-2 pointer-events-auto touch-none">
+              {isDriver && (
+                <div className="flex flex-col items-center gap-1.5 pointer-events-auto touch-none">
                   {hud.switches.weaponsArmed && (
                     <button
                       type="button"
@@ -701,14 +1071,14 @@ export default function App() {
                         e.stopPropagation();
                         engineRef.current?.fireWeapon();
                       }}
-                      className={`w-14 h-12 rounded-xl border flex flex-col items-center justify-center text-[10px] font-display font-bold tracking-wider touch-none ${
+                      className={`w-13 h-11 rounded-xl border flex flex-col items-center justify-center text-[9px] font-display font-bold tracking-wider touch-none ${
                         hud.targetLocked
                           ? 'bg-rose-500 border-amber-300 text-white active:bg-rose-400'
-                          : 'bg-rose-500/80 border-white/50 text-white active:bg-rose-400'
+                          : 'bg-rose-500/85 border-white/40 text-white active:bg-rose-400'
                       }`}
                       aria-label="Fire Laser Cannons"
                     >
-                      <Crosshair className="w-4 h-4" />
+                      <Crosshair className="w-3.5 h-3.5" />
                       <span>FIRE</span>
                     </button>
                   )}
@@ -723,18 +1093,18 @@ export default function App() {
                       engineRef.current?.setTouchInput({ boost: false });
                     }}
                     onPointerCancel={() => engineRef.current?.setTouchInput({ boost: false })}
-                    className={`w-14 h-12 rounded-xl border flex flex-col items-center justify-center text-[10px] font-display font-bold tracking-wider touch-none ${
+                    className={`w-13 h-11 rounded-xl border flex flex-col items-center justify-center text-[9px] font-display font-bold tracking-wider touch-none ${
                       hud.switches.boostArmed
-                        ? 'bg-sky-400/85 border-white/60 text-slate-950 active:bg-white'
-                        : 'bg-slate-800/75 border-white/15 text-slate-400'
+                        ? 'bg-sky-400/90 border-white/50 text-slate-950 active:bg-white'
+                        : 'bg-slate-800/80 border-white/15 text-slate-400'
                     }`}
                     aria-label="Boost"
                   >
-                    <Zap className="w-4 h-4" />
+                    <Zap className="w-3.5 h-3.5" />
                     <span>BOOST</span>
                   </button>
 
-                  <div className="flex flex-col rounded-xl overflow-hidden border border-white/20 bg-slate-950/60">
+                  <div className="flex flex-col rounded-xl overflow-hidden border border-white/20 bg-slate-950/75">
                     <button
                       type="button"
                       onPointerDown={(e) => {
@@ -746,10 +1116,10 @@ export default function App() {
                         engineRef.current?.setTouchInput({ vertical: 0 });
                       }}
                       onPointerCancel={() => engineRef.current?.setTouchInput({ vertical: 0 })}
-                      className="w-14 h-12 flex items-center justify-center text-white active:bg-sky-500/50 border-b border-white/15 touch-none"
+                      className="w-13 h-11 flex items-center justify-center text-white active:bg-sky-500/50 border-b border-white/15 touch-none"
                       aria-label="Ascend"
                     >
-                      <ArrowUp className="w-5 h-5" />
+                      <ArrowUp className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
@@ -762,10 +1132,10 @@ export default function App() {
                         engineRef.current?.setTouchInput({ vertical: 0 });
                       }}
                       onPointerCancel={() => engineRef.current?.setTouchInput({ vertical: 0 })}
-                      className="w-14 h-12 flex items-center justify-center text-white active:bg-sky-500/50 touch-none"
+                      className="w-13 h-11 flex items-center justify-center text-white active:bg-sky-500/50 touch-none"
                       aria-label="Descend"
                     >
-                      <ArrowDown className="w-5 h-5" />
+                      <ArrowDown className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
@@ -906,16 +1276,42 @@ export default function App() {
                 </button>
               </div>
               {hud.mode === 'onfoot' && hud.landedOnSafeHouse && (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      engineRef.current?.goToSafeHouseFloor('ground');
+                      setActiveSheet('none');
+                    }}
+                    className="flex items-center justify-center gap-1.5 py-2 rounded-lg bg-sky-500/20 border border-sky-400/40 text-xs font-semibold text-sky-200 cursor-pointer"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" />
+                    <span>Ground Plaza</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      engineRef.current?.restOnBed();
+                      setActiveSheet('none');
+                    }}
+                    className="flex items-center justify-center gap-1.5 py-2 rounded-lg bg-amber-500/20 border border-amber-400/40 text-xs font-semibold text-amber-200 cursor-pointer"
+                  >
+                    <Moon className="w-3.5 h-3.5" />
+                    <span>Rest (+6h)</span>
+                  </button>
+                </div>
+              )}
+              {hud.mode === 'onfoot' && !hud.landedOnSafeHouse && hud.altitudeM < 14 && (
                 <button
                   type="button"
                   onClick={() => {
-                    engineRef.current?.restOnBed();
+                    engineRef.current?.goToSafeHouseFloor('penthouse');
                     setActiveSheet('none');
                   }}
-                  className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-amber-500/20 border border-amber-400/40 text-xs font-semibold text-amber-200 cursor-pointer"
+                  className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-xs font-semibold text-emerald-200 cursor-pointer"
                 >
-                  <Moon className="w-3.5 h-3.5" />
-                  <span>Rest / Advance +6 Hours</span>
+                  <ArrowUp className="w-3.5 h-3.5" />
+                  <span>Ride Elevator to Penthouse</span>
                 </button>
               )}
             </div>
@@ -925,9 +1321,14 @@ export default function App() {
           {activeSheet === 'menu' && !anyModalOpen && (
             <div className="fixed bottom-[66px] left-1/2 -translate-x-1/2 z-30 w-[min(380px,94vw)] rounded-xl bg-slate-950/96 border border-white/20 p-3 space-y-2.5">
               <div className="flex items-center justify-between px-1">
-                <span className="font-display text-xs font-bold tracking-wider text-slate-200 uppercase">
-                  Systems & Settings
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-display text-xs font-bold tracking-wider text-slate-200 uppercase">
+                    Systems & Settings
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-sky-400/15 border border-sky-400/35 text-[10px] font-display font-bold tracking-wider text-sky-300 uppercase">
+                    Slot {hud.activeSlot}
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={() => setActiveSheet('none')}
@@ -1041,6 +1442,30 @@ export default function App() {
                   <span>Respawn</span>
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSheet('none');
+                  setNavOpen(true);
+                }}
+                className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-xs font-semibold text-amber-200 cursor-pointer"
+              >
+                <Navigation className="w-3.5 h-3.5 text-amber-300" />
+                <span>DEST / NAV · Autopilot Map</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSheet('none');
+                  setTitlePanel('main');
+                  setConfirmOverwriteSlot(null);
+                  engineRef.current?.returnToTitle();
+                }}
+                className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-semibold text-slate-100 cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-sky-300" />
+                <span>Main Menu · Save Slots</span>
+              </button>
             </div>
           )}
 
@@ -1078,13 +1503,20 @@ export default function App() {
             <button
               type="button"
               disabled={hud.mode !== 'playing'}
-              onClick={() => engineRef.current?.toggleSwitch('autopilot')}
+              onClick={() => {
+                if (hud.switches.autopilot) {
+                  engineRef.current?.clearAutopilot();
+                } else {
+                  setActiveSheet('none');
+                  setNavOpen(true);
+                }
+              }}
               className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                 hud.switches.autopilot
                   ? 'bg-amber-400 text-slate-950'
                   : 'text-slate-200 hover:bg-white/10'
               }`}
-              aria-label="Toggle Autopilot"
+              aria-label="Open Autopilot Navigation"
             >
               <Navigation className="w-4 h-4" />
               <span>Auto</span>

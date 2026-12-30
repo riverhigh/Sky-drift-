@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import type { CockpitAccent, SuitTierId, SwitchId, SwitchStates, VehicleId } from './types';
+import type { AutopilotPhase, CockpitAccent, SuitTierId, SwitchId, SwitchStates, VehicleId } from './types';
 import { ACCENT_PRESETS } from './types';
 import { createPlayerHands, disposeObject3D } from './playerGear';
+import { buildSmartWatchHardware, type HoloWatchState } from './holoWatch';
 
 export interface CockpitRig {
   group: THREE.Group;
@@ -10,6 +11,8 @@ export interface CockpitRig {
   setVehicleView: (view: VehicleId | 'taxi') => void;
   raycastSwitch: (raycaster: THREE.Raycaster) => SwitchId | null;
   raycastThrottle: (raycaster: THREE.Raycaster) => boolean;
+  getWatchHitMesh: () => THREE.Object3D | null;
+  getWatchWorldPos: (out: THREE.Vector3) => THREE.Vector3 | null;
   setThrottleGrabbed: (grabbed: boolean) => void;
   triggerCannonFlash: () => void;
   update: (params: {
@@ -30,6 +33,11 @@ export interface CockpitRig {
     isStealth: boolean;
     autopilotEngaged: boolean;
     autopilotLabel: string;
+    autopilotPhase?: AutopilotPhase;
+    autopilotDestName?: string;
+    autopilotDestDist?: number;
+    autopilotEtaSec?: number;
+    watchState?: HoloWatchState;
     showDriverHands?: boolean;
     rainIntensity?: number;
   }) => void;
@@ -55,16 +63,69 @@ function makeSwitchLabelTexture(label: string, colorHex: string): THREE.CanvasTe
   c.width = 160;
   c.height = 56;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#090e1a';
+  ctx.fillStyle = '#0c121d';
   ctx.fillRect(0, 0, 160, 56);
-  ctx.strokeStyle = 'rgba(125,211,252,0.28)';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(148,163,184,0.22)';
+  ctx.lineWidth = 2;
   ctx.strokeRect(2, 2, 156, 52);
   ctx.fillStyle = colorHex;
   ctx.font = '700 22px Oxanium, system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, 80, 29);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeStartButtonTexture(isOn: boolean): THREE.CanvasTexture {
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(s * 0.5, s * 0.42, 16, s * 0.5, s * 0.5, 128);
+  if (isOn) {
+    grad.addColorStop(0, '#b91c1c');
+    grad.addColorStop(0.72, '#7f1d1d');
+    grad.addColorStop(1, '#450a0a');
+  } else {
+    grad.addColorStop(0, '#ef4444');
+    grad.addColorStop(0.72, '#b91c1c');
+    grad.addColorStop(1, '#580c0c');
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, s, s);
+
+  // Crisp inner status ring (emerald when running, bright white/red when stopped)
+  ctx.strokeStyle = isOn ? '#6ee7b7' : '#fecaca';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.arc(s * 0.5, s * 0.5, 96, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Power symbol at top
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 11;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(s * 0.5, 82, 21, -Math.PI * 0.25, Math.PI * 1.25);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(s * 0.5, 55);
+  ctx.lineTo(s * 0.5, 80);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 28px Oxanium, system-ui, sans-serif';
+  ctx.fillText('ENGINE', s * 0.5, 134);
+  ctx.fillStyle = isOn ? '#6ee7b7' : '#fef2f2';
+  ctx.font = '700 34px Oxanium, system-ui, sans-serif';
+  ctx.fillText(isOn ? 'STOP' : 'START', s * 0.5, 174);
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
@@ -557,15 +618,15 @@ export function createCockpitRig(
   // A. INTERCEPTOR TWIN-SEAT COCKPIT INTERIOR (Spectre V1 & Phantom-GT)
   // ==================================================================
 
-  // 1. Interior Fill Lights (balanced cool cyan/indigo bounce — zero whiteout glare)
-  const consoleFill = new THREE.PointLight(0x7dd3fc, 2.2, 4.6);
-  consoleFill.position.set(0, -0.05, -0.35);
-  const domeLight = new THREE.PointLight(0x818cf8, 1.55, 5.2);
-  domeLight.position.set(0, 0.56, 0.18);
-  const rearLight = new THREE.PointLight(0x60a5fa, 1.25, 4.8);
-  rearLight.position.set(0, 0.35, 1.08);
-  const footwellLight = new THREE.PointLight(0x38bdf8, 1.6, 3.6);
-  footwellLight.position.set(-0.46, -0.58, -0.78);
+  // 1. Interior Fill Lights (toned down & positioned away from hands so gloves NEVER blow out white!)
+  const consoleFill = new THREE.PointLight(0x7dd3fc, 0.55, 4.2, 1.5);
+  consoleFill.position.set(0, -0.34, -0.72);
+  const domeLight = new THREE.PointLight(0x818cf8, 0.68, 5.2, 1.4);
+  domeLight.position.set(0, 0.58, 0.28);
+  const rearLight = new THREE.PointLight(0x60a5fa, 0.55, 4.8, 1.4);
+  rearLight.position.set(0, 0.35, 1.12);
+  const footwellLight = new THREE.PointLight(0x38bdf8, 0.62, 3.2, 1.6);
+  footwellLight.position.set(-0.46, -0.62, -0.84);
   carGroup.add(consoleFill, domeLight, rearLight, footwellLight);
 
   // 2. Solid Carbon Floor Pan, Ribbed Floor Mats, Recessed Pedals & Footwell LEDs
@@ -604,11 +665,11 @@ export function createCockpitRig(
   carGroup.add(deadPedal, brakePedal, accelPedal);
 
   // 3. Three-Panel Panoramic Canopy Frame (Wide Trapezoid Center + Angled Triangular Side Windows)
-  // Upper windshield header beam
-  const roofHeader = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.12, 0.28), headlinerMat);
-  roofHeader.position.set(0, 0.68, -0.34);
-  const headerLed = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.012, 0.016), accentStripMat);
-  headerLed.position.set(0, 0.62, -0.42);
+  // Upper windshield header beam (tucked forward so the driver ceiling switch grid sits completely clear!)
+  const roofHeader = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.09, 0.16), headlinerMat);
+  roofHeader.position.set(0, 0.69, -0.42);
+  const headerLed = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.01, 0.014), accentStripMat);
+  headerLed.position.set(0, 0.64, -0.45);
   carGroup.add(roofHeader, headerLed);
 
   // Thick sculpted inner A-pillars framing the wide central trapezoidal windshield
@@ -994,19 +1055,56 @@ export function createCockpitRig(
   lowerTrim.position.set(0, -0.046, 0.008);
   carWheel.add(lowerTrim);
 
-  // Shared cybernetic/tactical robotic hands gripping left & right yoke horns + throttle shift hand!
-  let yokeLeftHand: THREE.Group = createPlayerHands(currentSuitTier, 'left', 'grip');
-  let yokeRightHand: THREE.Group = createPlayerHands(currentSuitTier, 'right', 'grip');
-  let throttleHand: THREE.Group = createPlayerHands(currentSuitTier, 'right', 'grip');
+  // Natural sculpted human hands on the yoke with sleek 3D Smartwatch-Phone permanently anchored to left wrist
+  const carWatchHW = buildSmartWatchHardware(initialAccent);
+  const bikeWatchHW = buildSmartWatchHardware(initialAccent);
+  const yokeLeftHand = new THREE.Group();
+  let leftGripMesh: THREE.Group = createPlayerHands(currentSuitTier, 'left', 'grip', { omitSleeve: true, cockpitGlove: false });
+  let leftWatchMesh: THREE.Group = createPlayerHands(currentSuitTier, 'left', 'watch', { omitSleeve: true, cockpitGlove: false });
+  let yokeRightHand: THREE.Group = createPlayerHands(currentSuitTier, 'right', 'grip', { omitSleeve: true, cockpitGlove: false });
+  let throttleHand: THREE.Group = createPlayerHands(currentSuitTier, 'right', 'grip', { omitSleeve: true, cockpitGlove: false });
+
+  const attachCockpitWatch = (target: THREE.Group, hw: ReturnType<typeof buildSmartWatchHardware>) => {
+    const anchor = target.getObjectByName('watchAnchor');
+    if (anchor) {
+      hw.group.position.set(0, 0, 0);
+      hw.group.rotation.set(0, 0, 0);
+      anchor.add(hw.group);
+    } else {
+      hw.group.position.set(0, 0.02, 0.068);
+      hw.group.rotation.set(0, 0, 0);
+      target.add(hw.group);
+    }
+  };
+
+  // Explicit yoke hand orientation matching exact vertical horn bar at (±0.188, -0.012, 0.012, r=0.021):
+  // Local +Z = wrist, -Z = curled fingers wrapping forward around front of grip, +Y = knuckles outward, -Y = palm flush on tube.
+  const yokeLeftSocket = new THREE.Object3D();
+  yokeLeftSocket.position.set(-0.204, -0.008, 0.026);
+  yokeLeftSocket.rotation.set(-0.08, -0.10, Math.PI * 0.46);
+  carWheel.add(yokeLeftSocket);
+
+  // Raised watch-inspection pose pulled left/back from driver center (-0.46) so the wrist frames the
+  // bottom-left edge of the hologram without blocking FLY HOME / HOVER tiles!
+  const leftWatchSocket = new THREE.Object3D();
+  leftWatchSocket.rotation.order = 'YXZ';
+  leftWatchSocket.position.set(-0.565, 0.085, -0.46);
+  leftWatchSocket.rotation.set(0.48, -1.04, 0.16);
+  carGroup.add(leftWatchSocket);
 
   const mountHandsOnYoke = () => {
-    yokeLeftHand.position.set(-0.19, 0.012, 0.055);
-    yokeLeftHand.rotation.set(0.18, 0.22, -Math.PI * 0.42);
+    yokeLeftHand.position.set(-0.204, -0.008, 0.026);
+    yokeLeftHand.rotation.set(-0.08, -0.10, Math.PI * 0.46);
     yokeLeftHand.scale.setScalar(0.92);
-    carWheel.add(yokeLeftHand);
+    leftWatchMesh.visible = false;
+    leftGripMesh.visible = true;
+    yokeLeftHand.add(leftGripMesh, leftWatchMesh);
+    attachCockpitWatch(yokeLeftHand, carWatchHW);
+    // Mounted on carGroup so it smoothly detaches from the rotating yoke to lift the watch!
+    carGroup.add(yokeLeftHand);
 
-    yokeRightHand.position.set(0.19, 0.012, 0.055);
-    yokeRightHand.rotation.set(0.18, -0.22, Math.PI * 0.42);
+    yokeRightHand.position.set(0.204, -0.008, 0.026);
+    yokeRightHand.rotation.set(-0.08, 0.10, -Math.PI * 0.46);
     yokeRightHand.scale.setScalar(0.92);
     carWheel.add(yokeRightHand);
 
@@ -1015,6 +1113,154 @@ export function createCockpitRig(
     carGroup.add(throttleHand);
   };
   mountHandsOnYoke();
+
+  // Connected First-Person Seated Character Upper Body (matte-carbon torso, shoulders, articulated IK arms!)
+  // Seated flush against the driver seat backrest (-0.48, 0, 0.04) — NO head/neck above y=0.06 so camera never clips!
+  const suitTorsoMat = new THREE.MeshStandardMaterial({
+    color: 0x161b24,
+    roughness: 0.84,
+    metalness: 0.14,
+  });
+  const suitArmorMat = new THREE.MeshStandardMaterial({
+    color: 0x1f2633,
+    roughness: 0.62,
+    metalness: 0.28,
+  });
+  const suitSeamMat = new THREE.MeshStandardMaterial({
+    color: accentHex,
+    emissive: accentHex,
+    emissiveIntensity: 0.42,
+    roughness: 0.35,
+    metalness: 0.1,
+  });
+
+  const pilotBody = new THREE.Group();
+  // Torso seated snugly in driver bucket seat (slightly behind driver eye at x=-0.46, y=0.30, z=-0.04)
+  const torsoMain = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.38, 10, 18), suitTorsoMat);
+  torsoMain.scale.set(1.18, 1.0, 0.68);
+  torsoMain.position.set(-0.48, -0.34, 0.18);
+  torsoMain.rotation.x = -0.14;
+  pilotBody.add(torsoMain);
+
+  // Sculpted matte-carbon chest armor panel & subtle thin cyan collar seam
+  const chestPlate = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.08), suitArmorMat);
+  chestPlate.position.set(-0.48, -0.22, 0.06);
+  chestPlate.rotation.x = -0.18;
+  const collarRing = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.018, 10, 22), suitArmorMat);
+  collarRing.rotation.x = Math.PI * 0.5 - 0.14;
+  collarRing.position.set(-0.48, -0.055, 0.16);
+  const chestSeamL = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.18, 0.01), suitSeamMat);
+  chestSeamL.position.set(-0.56, -0.22, 0.02);
+  chestSeamL.rotation.set(-0.18, 0, -0.18);
+  const chestSeamR = chestSeamL.clone();
+  chestSeamR.position.x = -0.40;
+  chestSeamR.rotation.z = 0.18;
+  pilotBody.add(chestPlate, collarRing, chestSeamL, chestSeamR);
+
+  // Seated thigh bolsters resting naturally on the seat cushion toward pedals
+  for (const side of [-1, 1]) {
+    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.078, 0.34, 8, 14), suitTorsoMat);
+    thigh.rotation.x = Math.PI * 0.5 - 0.08;
+    thigh.position.set(-0.48 + side * 0.11, -0.60, -0.08);
+    pilotBody.add(thigh);
+  }
+
+  // Helper: 2-bone articulated arm segment builder (tapered organic flight-suit sleeves + elbow armor pad)
+  const makeArmSegment = (rNear: number, rFar: number) => {
+    const pts = [
+      new THREE.Vector2(rNear * 0.9, 0.0),
+      new THREE.Vector2(rNear, 0.18),
+      new THREE.Vector2((rNear + rFar) * 0.52, 0.55),
+      new THREE.Vector2(rFar, 0.9),
+      new THREE.Vector2(rFar * 0.92, 1.0),
+    ];
+    const geo = new THREE.LatheGeometry(pts, 16);
+    geo.rotateX(Math.PI * 0.5); // points along +Z for easy lookAt!
+    const grp = new THREE.Group();
+    const mesh = new THREE.Mesh(geo, suitTorsoMat);
+    mesh.scale.set(1.0, 0.88, 1.0);
+    grp.add(mesh);
+    return grp;
+  };
+
+  interface ArticulatedArmRig {
+    shoulderPos: THREE.Vector3;
+    poleHint: THREE.Vector3;
+    l1: number;
+    l2: number;
+    shoulderCap: THREE.Mesh;
+    upper: THREE.Group;
+    elbowPad: THREE.Mesh;
+    forearm: THREE.Group;
+  }
+
+  const buildArmRig = (parent: THREE.Group, sx: number, sy: number, sz: number, side: -1 | 1): ArticulatedArmRig => {
+    const shoulderCap = new THREE.Mesh(new THREE.SphereGeometry(0.076, 14, 12), suitArmorMat);
+    shoulderCap.scale.set(1.05, 0.92, 1.05);
+    shoulderCap.position.set(sx, sy, sz);
+    const upper = makeArmSegment(0.066, 0.052);
+    const elbowPad = new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 10), suitTorsoMat);
+    elbowPad.scale.set(1.0, 0.9, 1.12);
+    const forearm = makeArmSegment(0.052, 0.036);
+    parent.add(shoulderCap, upper, elbowPad, forearm);
+    return {
+      shoulderPos: new THREE.Vector3(sx, sy, sz),
+      poleHint: new THREE.Vector3(side * 0.42, -0.58, 0.16),
+      l1: 0.34,
+      l2: 0.36,
+      shoulderCap,
+      upper,
+      elbowPad,
+      forearm,
+    };
+  };
+
+  const carArmL = buildArmRig(pilotBody, -0.71, -0.10, 0.14, -1);
+  const carArmR = buildArmRig(pilotBody, -0.25, -0.10, 0.14, 1);
+  carGroup.add(pilotBody);
+
+  // Preallocated vectors for zero-GC analytical 2-bone IK solver
+  const _ikDiff = new THREE.Vector3();
+  const _ikFwd = new THREE.Vector3();
+  const _ikPerp = new THREE.Vector3();
+  const _ikElbow = new THREE.Vector3();
+  const _ikTarget = new THREE.Vector3();
+  const _ikWristAnchor = new THREE.Vector3();
+
+  const solveArmIK = (rig: ArticulatedArmRig, wristTarget: THREE.Vector3) => {
+    _ikDiff.subVectors(wristTarget, rig.shoulderPos);
+    const maxReach = rig.l1 + rig.l2 - 0.01;
+    const dist = THREE.MathUtils.clamp(_ikDiff.length(), 0.1, maxReach);
+    _ikFwd.copy(_ikDiff).normalize();
+
+    const cosA = THREE.MathUtils.clamp(
+      (rig.l1 * rig.l1 + dist * dist - rig.l2 * rig.l2) / (2 * rig.l1 * dist),
+      -1,
+      1
+    );
+    const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+
+    // Orthogonal elbow pole projection
+    const dot = rig.poleHint.dot(_ikFwd);
+    _ikPerp.copy(rig.poleHint).addScaledVector(_ikFwd, -dot);
+    if (_ikPerp.lengthSq() < 1e-5) _ikPerp.set(0, -1, 0);
+    else _ikPerp.normalize();
+
+    _ikElbow.copy(rig.shoulderPos)
+      .addScaledVector(_ikFwd, rig.l1 * cosA)
+      .addScaledVector(_ikPerp, rig.l1 * sinA);
+
+    rig.upper.position.copy(rig.shoulderPos);
+    rig.upper.lookAt(rig.upper.parent ? rig.upper.parent.localToWorld(_ikTarget.copy(_ikElbow)) : _ikElbow);
+    rig.upper.scale.set(1, 1, rig.l1);
+
+    rig.elbowPad.position.copy(_ikElbow);
+
+    rig.forearm.position.copy(_ikElbow);
+    rig.forearm.lookAt(rig.forearm.parent ? rig.forearm.parent.localToWorld(_ikTarget.copy(wristTarget)) : wristTarget);
+    const foreLen = _ikElbow.distanceTo(wristTarget);
+    rig.forearm.scale.set(1, 1, Math.max(0.08, foreLen));
+  };
 
   // Subtle dynamic rain streaks sheet layered gently over the panoramic windshield
   const rainCanvas = document.createElement('canvas');
@@ -1104,26 +1350,108 @@ export function createCockpitRig(
     carGroup.add(doorWall, sillTop, sillLed, armrest, panel);
   }
 
-  // Real movable Left & Right sliding side window glass panes inside the door frames!
+  // Custom-shaped FLUSH Side Windows fitted inside the slanted A-pillar -> Roof Rail -> B-pillar -> Door Sill opening!
+  // Plus recessed black rubber weatherstripping window tracks & beltline clipping retraction inside the lower door cavity.
+  const winTiltAngle = Math.atan2(0.34, 0.81); // matches exact cabin tumblehome from x=1.12 (y=-0.16) to x=0.78 (y=0.65)
+  const winSlopeLen = Math.hypot(0.34, 0.81);  // ~0.878m along the slanted plane
+
+  // World-space clipping plane aligned to door sill beltline (y >= -0.165 in carGroup space)
+  const sillClipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.165);
+  const _localClipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.165);
+
   const sideWinGlassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x7dd3fc,
+    color: 0x1e293b,
     roughness: 0.08,
-    metalness: 0.14,
+    metalness: 0.26,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
     transparent: true,
-    opacity: 0.22,
+    opacity: 0.26,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    clippingPlanes: [sillClipPlane],
+  });
+  const fixedQuarterGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x1a2433,
+    roughness: 0.08,
+    metalness: 0.28,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
+    transparent: true,
+    opacity: 0.28,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
+  const weatherstripMat = new THREE.MeshStandardMaterial({
+    color: 0x0b0e14,
+    roughness: 0.9,
+    metalness: 0.08,
+  });
+
   const sideWindowPanes: THREE.Group[] = [];
   for (const side of [-1, 1]) {
+    // Anchor plane along the exact slanted door-frame surface (local +Y runs straight up the slanted glass plane!)
+    const frameGrp = new THREE.Group();
+    frameGrp.position.set(side * 1.12, -0.16, 0);
+    frameGrp.rotation.z = side * winTiltAngle;
+
+    // 1. Slotted rubber weatherstripping window-track channel tracing front/top/rear perimeter + beltline seal
+    const buildTrackBar = (p1: THREE.Vector3, p2: THREE.Vector3, r = 0.017) => {
+      const dir = new THREE.Vector3().subVectors(p2, p1);
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, dir.length(), 8), weatherstripMat);
+      mesh.position.copy(p1).addScaledVector(dir, 0.5);
+      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+      return mesh;
+    };
+    const wFB = new THREE.Vector3(0, 0.0, -0.20);
+    const wFT = new THREE.Vector3(0, winSlopeLen - 0.02, -0.24);
+    const wRT = new THREE.Vector3(0, winSlopeLen - 0.02, 0.60);
+    const wRB = new THREE.Vector3(0, 0.0, 0.54);
+    frameGrp.add(
+      buildTrackBar(wFB, wFT, 0.020),
+      buildTrackBar(wFT, wRT, 0.020),
+      buildTrackBar(wRT, wRB, 0.020),
+      buildTrackBar(wFB, wRB, 0.022)
+    );
+
+    // 2. Custom-shaped ExtrudeGeometry moving glass pane matching exact slanted trapezoid contour
+    const winShape = new THREE.Shape();
+    // Note: rotateY(PI/2) maps Shape (+X -> -Z), so use (-z, s)!
+    winShape.moveTo(0.20, 0.0);               // front-bottom (-0.20)
+    winShape.lineTo(0.24, winSlopeLen - 0.02); // front-top (-0.24)
+    winShape.lineTo(-0.60, winSlopeLen - 0.02); // rear-top (+0.60)
+    winShape.lineTo(-0.54, 0.0);              // rear-bottom (+0.54)
+    winShape.closePath();
+
+    const winGeo = new THREE.ExtrudeGeometry(winShape, {
+      depth: 0.014,
+      bevelEnabled: false,
+    });
+    winGeo.translate(0, 0, -0.007);
+    winGeo.rotateY(Math.PI * 0.5);
+
     const winGrp = new THREE.Group();
-    const glass = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.72, 1.38), sideWinGlassMat);
-    const topSeal = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.024, 1.38), aluminumMat);
-    topSeal.position.y = 0.36;
-    winGrp.add(glass, topSeal);
-    winGrp.position.set(side * 1.15, 0.22, 0.02);
-    carGroup.add(winGrp);
+    const glassMesh = new THREE.Mesh(winGeo, sideWinGlassMat);
+    const topEdgeRubber = new THREE.Mesh(new THREE.BoxGeometry(0.020, 0.022, 0.84), weatherstripMat);
+    topEdgeRubber.position.set(0, winSlopeLen - 0.02, 0.18);
+    winGrp.add(glassMesh, topEdgeRubber);
+    frameGrp.add(winGrp);
     sideWindowPanes.push(winGrp);
+
+    // 3. Flush Fixed Rear Quarter Glass between B-pillar (0.54..0.62) and C-pillar (1.46..1.50)
+    const qShape = new THREE.Shape();
+    qShape.moveTo(-0.55, 0.0);
+    qShape.lineTo(-0.61, winSlopeLen - 0.02);
+    qShape.lineTo(-1.46, winSlopeLen - 0.04);
+    qShape.lineTo(-1.46, 0.0);
+    qShape.closePath();
+    const qGeo = new THREE.ExtrudeGeometry(qShape, { depth: 0.014, bevelEnabled: false });
+    qGeo.translate(0, 0, -0.007);
+    qGeo.rotateY(Math.PI * 0.5);
+    const qMesh = new THREE.Mesh(qGeo, fixedQuarterGlassMat);
+    frameGrp.add(qMesh);
+
+    carGroup.add(frameGrp);
   }
 
   // Twin Retractable Nose/Wing Laser Emitters (extend forward when WEAPONS ARM is active!)
@@ -1144,25 +1472,52 @@ export function createCockpitRig(
     cannonGroups.push(cg);
   }
 
-  // 9. Overhead Roof Console Rail with 8 Directly Clickable Backlit Toggle Switches
+  // 9. Aircraft-Style Overhead Ceiling Switch Grid + Big Red 3D Push-to-Start Ignition Button
+  // Slightly compacted 2x4 grid directly over the driver seat with the ONLY car ignition button integrated below.
   const overheadConsole = new THREE.Group();
-  overheadConsole.position.set(0, 0.61, -0.26);
-  overheadConsole.rotation.x = 0.58;
-  const overheadBody = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.26, 0.085), pianoBlackMat);
-  const overheadTrim = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.025, 0.095), aluminumMat);
-  overheadTrim.position.y = -0.135;
-  overheadConsole.add(overheadBody, overheadTrim);
+  overheadConsole.position.set(-0.44, 0.612, -0.265);
+  overheadConsole.rotation.x = 0.88;
+
+  const panelHousingMat = new THREE.MeshStandardMaterial({
+    color: 0x0e131d,
+    roughness: 0.78,
+    metalness: 0.18,
+  });
+  const bezelDarkMat = new THREE.MeshStandardMaterial({
+    color: 0x161d2b,
+    roughness: 0.62,
+    metalness: 0.35,
+  });
+  const leverMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x64748b,
+    roughness: 0.38,
+    metalness: 0.78,
+  });
+
+  const overheadBody = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.45, 0.044), panelHousingMat);
+  const overheadRim = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.47, 0.016), bezelDarkMat);
+  overheadRim.position.z = -0.016;
+  const overheadTrim = new THREE.Mesh(
+    new THREE.BoxGeometry(0.26, 0.005, 0.009),
+    new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.4 })
+  );
+  overheadTrim.position.y = -0.22;
+  overheadConsole.add(overheadBody, overheadRim, overheadTrim);
   carGroup.add(overheadConsole);
 
-  const switchSpecs: { id: SwitchId; label: string; color: string; hex: number; x: number; isRedGuard?: boolean }[] = [
-    { id: 'lights', label: 'LIGHTS', color: '#fef08a', hex: 0xfde047, x: -0.62 },
-    { id: 'hoverLock', label: 'HOVER', color: '#7dd3fc', hex: 0x38bdf8, x: -0.445 },
-    { id: 'stealth', label: 'STEALTH', color: '#6ee7b7', hex: 0x34d399, x: -0.27 },
-    { id: 'scanner', label: 'SCAN', color: '#c4b5fd', hex: 0xa78bfa, x: -0.095 },
-    { id: 'windowsDown', label: 'WIN', color: '#67e8f9', hex: 0x22d3ee, x: 0.085 },
-    { id: 'weaponsArmed', label: 'WPN', color: '#fca5a5', hex: 0xf43f5e, x: 0.265 },
-    { id: 'boostArmed', label: 'BOOST', color: '#fda4af', hex: 0xfb7185, x: 0.445, isRedGuard: true },
-    { id: 'autopilot', label: 'AUTO', color: '#fcd34d', hex: 0xfbbf24, x: 0.62 },
+  const switchSpecs: { id: SwitchId; label: string; color: string; hex: number; x: number; y: number; isRedGuard?: boolean }[] = [
+    // Row 1 (top)
+    { id: 'lights', label: 'LIGHTS', color: '#e2d68a', hex: 0xcab343, x: -0.064, y: 0.168 },
+    { id: 'hoverLock', label: 'HOVER', color: '#7dd3fc', hex: 0x38bdf8, x: 0.064, y: 0.168 },
+    // Row 2
+    { id: 'stealth', label: 'STEALTH', color: '#6ee7b7', hex: 0x10b981, x: -0.064, y: 0.090 },
+    { id: 'scanner', label: 'SCAN', color: '#c4b5fd', hex: 0x8b5cf6, x: 0.064, y: 0.090 },
+    // Row 3
+    { id: 'windowsDown', label: 'WIN', color: '#67e8f9', hex: 0x06b6d4, x: -0.064, y: 0.012 },
+    { id: 'weaponsArmed', label: 'WPN', color: '#fca5a5', hex: 0xe11d48, x: 0.064, y: 0.012 },
+    // Row 4
+    { id: 'boostArmed', label: 'BOOST', color: '#fda4af', hex: 0xf43f5e, x: -0.064, y: -0.066, isRedGuard: true },
+    { id: 'autopilot', label: 'AUTO', color: '#fcd34d', hex: 0xd97706, x: 0.064, y: -0.066 },
   ];
 
   const carSwitches: SwitchVisual[] = [];
@@ -1172,50 +1527,62 @@ export function createCockpitRig(
     const tex = makeSwitchLabelTexture(spec.label, spec.color);
     switchDisposables.push(tex);
     const holder = new THREE.Group();
-    holder.position.set(spec.x, 0, 0.044);
+    holder.position.set(spec.x, spec.y, 0.024);
+
+    // Compact matte bezel plate (toneMapped: true — zero bloom blowout)
+    const recess = new THREE.Mesh(new THREE.BoxGeometry(0.112, 0.068, 0.009), bezelDarkMat);
+    recess.position.z = -0.002;
+    holder.add(recess);
 
     const plate = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.145, 0.056),
-      new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })
+      new THREE.PlaneGeometry(0.098, 0.025),
+      new THREE.MeshBasicMaterial({ map: tex, toneMapped: true })
     );
-    plate.position.set(0, -0.078, 0.004);
+    plate.position.set(0, -0.021, 0.005);
     holder.add(plate);
 
-    const ledMat = new THREE.MeshBasicMaterial({ color: spec.hex, toneMapped: false });
-    const led = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.018, 0.012), ledMat);
-    led.position.set(0, 0.088, 0.006);
+    // Subtle tiny status LED pip
+    const ledMat = new THREE.MeshBasicMaterial({ color: 0x1e293b, toneMapped: true });
+    const led = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.006, 0.005), ledMat);
+    led.position.set(0, 0.026, 0.005);
     holder.add(led);
 
-    const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, 0.022), aluminumMat);
-    holder.add(bezel);
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.016, 0.012, 12), leverMetalMat);
+    collar.rotation.x = Math.PI * 0.5;
+    collar.position.set(0, 0.004, 0.005);
+    holder.add(collar);
 
     const lever = new THREE.Group();
-    lever.position.set(0, 0, 0.01);
-    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.014, 0.07, 8), aluminumMat);
+    lever.position.set(0, 0.004, 0.007);
+    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.0078, 0.038, 10), leverMetalMat);
     stick.rotation.x = Math.PI * 0.5;
-    stick.position.set(0, 0, 0.035);
-    lever.add(stick);
+    stick.position.set(0, 0, 0.019);
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.008, 10, 8), bezelDarkMat);
+    tip.position.set(0, 0, 0.038);
+    lever.add(stick, tip);
     holder.add(lever);
 
     let guard: THREE.Object3D | undefined;
     if (spec.isRedGuard) {
       guard = new THREE.Group();
-      guard.position.set(0, 0.05, 0.01);
+      guard.position.set(0, 0.028, 0.007);
       const hood = new THREE.Mesh(
-        new THREE.BoxGeometry(0.072, 0.088, 0.068),
-        new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35, metalness: 0.4, transparent: true, opacity: 0.82 })
+        new THREE.BoxGeometry(0.044, 0.048, 0.040),
+        new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.45, metalness: 0.3, transparent: true, opacity: 0.72 })
       );
-      hood.position.set(0, -0.04, 0.034);
+      hood.position.set(0, -0.022, 0.020);
       guard.add(hood);
       holder.add(guard);
     }
 
+    // Tight non-overlapping generous raycast collider box
     const hitMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.2, 0.22, 0.14),
+      new THREE.BoxGeometry(0.118, 0.072, 0.13),
       new THREE.MeshBasicMaterial({ visible: false })
     );
     hitMesh.position.set(0, 0, 0.05);
     hitMesh.userData.switchId = spec.id;
+    hitMesh.userData.requiresSeat = 'driver';
     holder.add(hitMesh);
 
     overheadConsole.add(holder);
@@ -1231,65 +1598,200 @@ export function createCockpitRig(
     });
   });
 
-  // ==================================================================
-  // B. VIPER-X OPEN-AIR HOVERBIKE VIEW
-  // ==================================================================
-  const bikeBody = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.32, 2.2), carbonMat);
-  bikeBody.position.set(0, -0.7, -0.2);
-  const bikeNose = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.18, 0.65), pianoBlackMat);
-  bikeNose.position.set(0, -0.52, -0.96);
-  bikeNose.rotation.x = 0.26;
-  const bikeSeat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.14, 1.05), leatherMat);
-  bikeSeat.position.set(0, -0.5, 0.35);
-  bikeGroup.add(bikeBody, bikeNose, bikeSeat);
+  // 10. Big Red 3D Push-to-Start ENGINE Ignition Button integrated overhead (ONLY car ignition control!)
+  const startTexOn = makeStartButtonTexture(true);
+  const startTexOff = makeStartButtonTexture(false);
+  switchDisposables.push(startTexOn, startTexOff);
 
-  const visor = new THREE.Mesh(
-    new THREE.BoxGeometry(0.68, 0.24, 0.02),
-    new THREE.MeshBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.34, depthWrite: false })
+  const ignCapMat = new THREE.MeshBasicMaterial({ map: startTexOn, toneMapped: false });
+  const ignHaloMat = new THREE.MeshBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0.88,
+    toneMapped: false,
+  });
+  const ignRedSideMat = new THREE.MeshStandardMaterial({
+    color: 0xb91c1c,
+    roughness: 0.32,
+    metalness: 0.25,
+    emissive: 0x7f1d1d,
+    emissiveIntensity: 0.35,
+  });
+
+  // Thin divider bar separating toggle switches from the big red start button
+  const ignDivider = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 0.005, 0.008),
+    new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.45, metalness: 0.55 })
   );
-  visor.position.set(0, -0.31, -0.94);
-  visor.rotation.x = -0.5;
+  ignDivider.position.set(0, -0.108, 0.025);
+  overheadConsole.add(ignDivider);
+
+  const ignPod = new THREE.Group();
+  ignPod.position.set(0, -0.165, 0.022);
+
+  const ignHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.062, 0.028, 28), pianoBlackMat);
+  ignHousing.rotation.x = Math.PI * 0.5;
+  const ignBezel = new THREE.Mesh(new THREE.TorusGeometry(0.051, 0.0075, 10, 28), aluminumMat);
+  ignBezel.position.z = 0.015;
+  const ignHalo = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.005, 8, 28), ignHaloMat);
+  ignHalo.position.z = 0.018;
+
+  const ignCapGroup = new THREE.Group();
+  const ignCapBody = new THREE.Mesh(new THREE.CylinderGeometry(0.041, 0.043, 0.026, 28), ignRedSideMat);
+  ignCapBody.rotation.x = Math.PI * 0.5;
+  ignCapBody.position.z = 0.020;
+  const ignCapFace = new THREE.Mesh(new THREE.CircleGeometry(0.039, 28), ignCapMat);
+  ignCapFace.position.z = 0.034;
+  ignCapGroup.add(ignCapBody, ignCapFace);
+
+  const ignHitMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(0.080, 12, 12),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  ignHitMesh.position.z = 0.026;
+  ignHitMesh.userData.switchId = 'ignition';
+  ignHitMesh.userData.requiresSeat = 'driver';
+
+  ignPod.add(ignHousing, ignBezel, ignHalo, ignCapGroup, ignHitMesh);
+  overheadConsole.add(ignPod);
+  hitMeshesCar.push(ignHitMesh);
+
+  // ==================================================================
+  // B. VIPER-X SCULPTED OPEN-AIR HOVERBIKE COCKPIT
+  // ==================================================================
+  const bikeFairingShape = new THREE.Shape();
+  bikeFairingShape.moveTo(-0.55, -0.78);
+  bikeFairingShape.quadraticCurveTo(0.15, -0.62, 0.52, -0.44);
+  bikeFairingShape.quadraticCurveTo(0.95, -0.34, 1.32, -0.58);
+  bikeFairingShape.lineTo(1.2, -0.76);
+  bikeFairingShape.quadraticCurveTo(0.3, -0.92, -0.55, -0.92);
+  bikeFairingShape.closePath();
+  const bikeFairingGeo = new THREE.ExtrudeGeometry(bikeFairingShape, {
+    depth: 0.52,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.06,
+    bevelSegments: 4,
+    curveSegments: 16,
+  });
+  bikeFairingGeo.translate(0, 0, -0.26);
+  bikeFairingGeo.rotateY(Math.PI * 0.5);
+  const bikeBody = new THREE.Mesh(bikeFairingGeo, new THREE.MeshPhysicalMaterial({
+    color: 0x1a2230,
+    roughness: 0.22,
+    metalness: 0.8,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.1,
+  }));
+  bikeGroup.add(bikeBody);
+
+  // Curved tinted bubble wind-deflector screen
+  const visorGeo = new THREE.SphereGeometry(0.42, 18, 12, 0, Math.PI, 0, Math.PI * 0.52);
+  const visor = new THREE.Mesh(
+    visorGeo,
+    new THREE.MeshPhysicalMaterial({
+      color: 0x0b1626,
+      roughness: 0.06,
+      metalness: 0.68,
+      clearcoat: 1.0,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    })
+  );
+  visor.scale.set(0.88, 0.72, 1.15);
+  visor.position.set(0, -0.34, -0.96);
+  visor.rotation.x = -0.68;
   bikeGroup.add(visor);
 
   const bikeHudFrame = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.22, 0.03), dashBezelMat);
-  bikeHudFrame.position.set(0, -0.36, -0.82);
-  bikeHudFrame.rotation.x = -0.38;
+  bikeHudFrame.position.set(0, -0.35, -0.8);
+  bikeHudFrame.rotation.x = -0.42;
   const bikeHudScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.54, 0.19), centerDisp.mat);
   bikeHudScreen.position.z = 0.017;
   bikeHudFrame.add(bikeHudScreen);
   bikeGroup.add(bikeHudFrame);
 
+  // Sculpted swept-back tubular handlebars with organic grips
   const bikeBars = new THREE.Group();
   bikeBars.position.set(0, -0.45, -0.62);
-  const crossBar = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 1.06, 10), aluminumMat);
-  crossBar.rotation.z = Math.PI * 0.5;
-  const gripBL = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.26, 10), leatherMat);
+  const barCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.56, -0.02, 0.18),
+    new THREE.Vector3(-0.34, 0.02, 0.02),
+    new THREE.Vector3(0, 0.03, -0.02),
+    new THREE.Vector3(0.34, 0.02, 0.02),
+    new THREE.Vector3(0.56, -0.02, 0.18),
+  ]);
+  const crossBar = new THREE.Mesh(new THREE.TubeGeometry(barCurve, 24, 0.022, 10, false), aluminumMat);
+  const gripBL = new THREE.Mesh(new THREE.CapsuleGeometry(0.026, 0.16, 6, 12), leatherMat);
   gripBL.rotation.z = Math.PI * 0.5;
-  gripBL.position.set(-0.46, 0.02, 0.05);
-  gripBL.rotation.y = 0.22;
+  gripBL.position.set(-0.46, 0.0, 0.12);
+  gripBL.rotation.y = 0.54;
   const gripBR = gripBL.clone();
   gripBR.position.x = 0.46;
-  gripBR.rotation.y = -0.22;
+  gripBR.rotation.y = -0.54;
   bikeBars.add(crossBar, gripBL, gripBR);
   bikeGroup.add(bikeBars);
 
+  // Natural human hands & tailored jacket sleeves on Viper-X handlebars with 3D Smartwatch-Phone
+  let bikeLeftHand: THREE.Group = createPlayerHands(currentSuitTier, 'left', 'grip', { omitSleeve: true, cockpitGlove: false });
+  let bikeRightHand: THREE.Group = createPlayerHands(currentSuitTier, 'right', 'grip', { omitSleeve: true, cockpitGlove: false });
+  const bikePilotBody = new THREE.Group();
+  const bikeArmL = buildArmRig(bikePilotBody, -0.24, -0.34, 0.04, -1);
+  const bikeArmR = buildArmRig(bikePilotBody, 0.24, -0.34, 0.04, 1);
+  bikeGroup.add(bikePilotBody);
+  const mountBikeHands = () => {
+    bikeLeftHand.position.set(-0.45, 0.03, 0.16);
+    bikeLeftHand.rotation.set(0.16, 0.46, -0.18);
+    bikeLeftHand.scale.setScalar(0.92);
+    attachCockpitWatch(bikeLeftHand, bikeWatchHW);
+    bikeRightHand.position.set(0.45, 0.03, 0.16);
+    bikeRightHand.rotation.set(0.16, -0.46, 0.18);
+    bikeRightHand.scale.setScalar(0.92);
+    bikeBars.add(bikeLeftHand, bikeRightHand);
+  };
+  mountBikeHands();
+
   const bikeSwitches: SwitchVisual[] = [];
   const hitMeshesBike: THREE.Mesh[] = [];
+  // Sculpted circular 3D Engine START/STOP push-button on left handlebar clamp
+  const bikeIgnPod = new THREE.Group();
+  bikeIgnPod.position.set(-0.24, 0.058, -0.01);
+  bikeIgnPod.rotation.x = -0.58;
+  const bikeIgnBase = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.05, 0.03, 20), pianoBlackMat);
+  bikeIgnBase.rotation.x = Math.PI * 0.5;
+  const bikeIgnBezel = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.0055, 8, 22), aluminumMat);
+  bikeIgnBezel.position.z = 0.015;
+  const bikeIgnHalo = new THREE.Mesh(new THREE.TorusGeometry(0.033, 0.004, 8, 22), ignHaloMat);
+  bikeIgnHalo.position.z = 0.018;
+  const bikeIgnCapGroup = new THREE.Group();
+  const bikeIgnCapFace = new THREE.Mesh(new THREE.CircleGeometry(0.031, 22), ignCapMat);
+  bikeIgnCapFace.position.z = 0.022;
+  const bikeIgnCapSide = new THREE.Mesh(new THREE.CylinderGeometry(0.031, 0.033, 0.016, 20), armorTrimMat);
+  bikeIgnCapSide.rotation.x = Math.PI * 0.5;
+  bikeIgnCapSide.position.z = 0.013;
+  bikeIgnCapGroup.add(bikeIgnCapSide, bikeIgnCapFace);
+  const bikeIgnHit = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 10), new THREE.MeshBasicMaterial({ visible: false }));
+  bikeIgnHit.userData.switchId = 'ignition';
+  bikeIgnPod.add(bikeIgnBase, bikeIgnBezel, bikeIgnHalo, bikeIgnCapGroup, bikeIgnHit);
+  bikeBars.add(bikeIgnPod);
+  hitMeshesBike.push(bikeIgnHit);
+
   [
-    { id: 'lights' as SwitchId, label: 'BEAM', color: '#fef08a', hex: 0xfde047, x: -0.26 },
-    { id: 'boostArmed' as SwitchId, label: 'BOOST', color: '#fda4af', hex: 0xf43f5e, x: 0 },
-    { id: 'autopilot' as SwitchId, label: 'AUTO', color: '#fcd34d', hex: 0xfbbf24, x: 0.26 },
+    { id: 'lights' as SwitchId, label: 'BEAM', color: '#fef08a', hex: 0xfde047, x: -0.08 },
+    { id: 'boostArmed' as SwitchId, label: 'BOOST', color: '#fda4af', hex: 0xf43f5e, x: 0.08 },
+    { id: 'autopilot' as SwitchId, label: 'AUTO', color: '#fcd34d', hex: 0xfbbf24, x: 0.24 },
   ].forEach((d) => {
     const tex = makeSwitchLabelTexture(d.label, d.color);
     switchDisposables.push(tex);
     const holder = new THREE.Group();
-    holder.position.set(d.x, 0.055, 0.02);
+    holder.position.set(d.x, 0.06, -0.01);
     const ledMat = new THREE.MeshBasicMaterial({ color: d.hex, toneMapped: false });
-    const btn = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.032, 0.05), ledMat);
-    const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.12, 0.042), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+    const btn = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.028, 0.044), ledMat);
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.038), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
     plate.rotation.x = -0.6;
-    plate.position.set(0, 0.015, 0.045);
-    const hit = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.14), new THREE.MeshBasicMaterial({ visible: false }));
+    plate.position.set(0, 0.015, 0.042);
+    const hit = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.14), new THREE.MeshBasicMaterial({ visible: false }));
     hit.userData.switchId = d.id;
     holder.add(btn, plate, hit);
     bikeBars.add(holder);
@@ -1384,6 +1886,10 @@ export function createCockpitRig(
     isStealth: boolean,
     autopilotEngaged: boolean,
     autopilotLabel: string,
+    autopilotPhase: AutopilotPhase,
+    autopilotDestName: string,
+    autopilotDestDist: number,
+    autopilotEtaSec: number,
     switches: SwitchStates
   ) => {
     const primary = isStealth ? '#34d399' : accentCss;
@@ -1486,18 +1992,27 @@ export function createCockpitRig(
       ctx.strokeRect(8, 8, W - 16, H - 16);
 
       // Top status bar
-      ctx.fillStyle = autopilotEngaged ? 'rgba(251,191,36,0.22)' : isStealth ? 'rgba(16,185,129,0.18)' : 'rgba(56,189,248,0.16)';
+      const ignOff = !switches.ignition;
+      ctx.fillStyle = ignOff
+        ? 'rgba(244,63,94,0.22)'
+        : autopilotEngaged
+          ? 'rgba(251,191,36,0.22)'
+          : isStealth
+            ? 'rgba(16,185,129,0.18)'
+            : 'rgba(56,189,248,0.16)';
       ctx.fillRect(14, 14, W - 28, 60);
-      ctx.fillStyle = autopilotEngaged ? '#fde68a' : '#e0f2fe';
+      ctx.fillStyle = ignOff ? '#fda4af' : autopilotEngaged ? '#fde68a' : '#e0f2fe';
       ctx.font = '700 30px Oxanium, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(
-        autopilotEngaged
-          ? `AUTOPILOT ACTIVE · ${(autopilotLabel || 'CRUISE').toUpperCase()}`
-          : hasTarget
-            ? 'NAV LOCKED · INTERCEPTOR ONLINE'
-            : 'FLIGHT SYSTEMS NOMINAL',
+        ignOff
+          ? 'STANDBY · IGNITION OFF [I]'
+          : autopilotEngaged
+            ? `AUTOPILOT: ${(autopilotDestName || autopilotLabel || 'ROUTE').toUpperCase()}  [${autopilotPhase.toUpperCase()}]`
+            : hasTarget
+              ? 'NAV LOCKED · INTERCEPTOR ONLINE'
+              : 'FLIGHT SYSTEMS NOMINAL',
         W * 0.5,
         45
       );
@@ -1520,8 +2035,23 @@ export function createCockpitRig(
       ctx.font = '700 26px "Plus Jakarta Sans", system-ui, sans-serif';
       ctx.fillText('KM/H', 154, 240);
 
-      // Heading / Target (Middle third)
-      if (hasTarget) {
+      // Heading / Target / Autopilot ETA (Middle third)
+      if (autopilotEngaged) {
+        const eta = Math.max(0, Math.round(autopilotEtaSec));
+        const etaStr = eta >= 60 ? `${Math.floor(eta / 60)}m${String(eta % 60).padStart(2, '0')}s` : `${eta}s`;
+        ctx.fillStyle = '#fde047';
+        ctx.font = '700 68px Oxanium, system-ui, sans-serif';
+        ctx.fillText(`${Math.round(autopilotDestDist)}m`, 448, 164);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '700 22px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText(
+          autopilotPhase === 'hover' || autopilotPhase === 'landed'
+            ? `ARRIVED · ${autopilotPhase.toUpperCase()}`
+            : `ETA ${etaStr} · ${autopilotPhase.toUpperCase()}`,
+          448,
+          240
+        );
+      } else if (hasTarget) {
         ctx.fillStyle = '#fde047';
         ctx.font = '700 72px Oxanium, system-ui, sans-serif';
         ctx.fillText(`${Math.round(dist)}m`, 448, 168);
@@ -1650,7 +2180,8 @@ export function createCockpitRig(
   addWindowRocker(-1.04, -0.285, -0.06); // Driver door armrest switch
   addWindowRocker(0.14, -0.425, -0.11);  // Center console switch
 
-  drawScreens(0, 0, 48, 0, 1, 0, false, false, false, '', {
+  drawScreens(0, 0, 48, 0, 1, 0, false, false, false, '', 'idle', '', 0, 0, {
+    ignition: true,
     lights: true,
     hoverLock: true,
     stealth: false,
@@ -1658,7 +2189,7 @@ export function createCockpitRig(
     boostArmed: true,
     autopilot: false,
     windowsDown: false,
-    weaponsArmed: true,
+    weaponsArmed: false,
   });
 
   const setAccent = (accent: CockpitAccent) => {
@@ -1673,15 +2204,26 @@ export function createCockpitRig(
   const setSuitTier = (tier: SuitTierId) => {
     if (tier === currentSuitTier) return;
     currentSuitTier = tier;
-    disposeObject3D(yokeLeftHand);
+    if (carWatchHW.group.parent) carWatchHW.group.parent.remove(carWatchHW.group);
+    if (bikeWatchHW.group.parent) bikeWatchHW.group.parent.remove(bikeWatchHW.group);
+    disposeObject3D(leftGripMesh);
+    disposeObject3D(leftWatchMesh);
     disposeObject3D(yokeRightHand);
     disposeObject3D(throttleHand);
-    carWheel.remove(yokeLeftHand, yokeRightHand);
-    carGroup.remove(throttleHand);
-    yokeLeftHand = createPlayerHands(currentSuitTier, 'left', 'grip');
-    yokeRightHand = createPlayerHands(currentSuitTier, 'right', 'grip');
-    throttleHand = createPlayerHands(currentSuitTier, 'right', 'grip');
+    disposeObject3D(bikeLeftHand);
+    disposeObject3D(bikeRightHand);
+    yokeLeftHand.remove(leftGripMesh, leftWatchMesh);
+    carGroup.remove(yokeLeftHand, throttleHand);
+    carWheel.remove(yokeRightHand);
+    bikeBars.remove(bikeLeftHand, bikeRightHand);
+    leftGripMesh = createPlayerHands(currentSuitTier, 'left', 'grip', { omitSleeve: true, cockpitGlove: false });
+    leftWatchMesh = createPlayerHands(currentSuitTier, 'left', 'watch', { omitSleeve: true, cockpitGlove: false });
+    yokeRightHand = createPlayerHands(currentSuitTier, 'right', 'grip', { omitSleeve: true, cockpitGlove: false });
+    throttleHand = createPlayerHands(currentSuitTier, 'right', 'grip', { omitSleeve: true, cockpitGlove: false });
+    bikeLeftHand = createPlayerHands(currentSuitTier, 'left', 'grip', { omitSleeve: true, cockpitGlove: false });
+    bikeRightHand = createPlayerHands(currentSuitTier, 'right', 'grip', { omitSleeve: true, cockpitGlove: false });
     mountHandsOnYoke();
+    mountBikeHands();
   };
 
   const setVehicleView = (view: VehicleId | 'taxi') => {
@@ -1708,6 +2250,20 @@ export function createCockpitRig(
     return hits.length > 0;
   };
 
+  const getWatchHitMesh = (): THREE.Object3D | null => {
+    if (bikeGroup.visible) return bikeWatchHW.hitMesh;
+    if (carGroup.visible) return carWatchHW.hitMesh;
+    return null;
+  };
+
+  const getWatchWorldPos: CockpitRig['getWatchWorldPos'] = (out) => {
+    const target = bikeGroup.visible ? bikeWatchHW.hitMesh : carGroup.visible ? carWatchHW.hitMesh : null;
+    if (!target) return null;
+    target.updateWorldMatrix(true, false);
+    target.getWorldPosition(out);
+    return out;
+  };
+
   const setThrottleGrabbed = (grabbed: boolean): void => {
     throttleGrabbed = grabbed;
   };
@@ -1717,7 +2273,16 @@ export function createCockpitRig(
   let weaponExtend = 1;
   let throttleHandHold = 0;
   let prevThrottleInput = 0;
+  let prevIgnitionState = true;
+  let ignPressAnim = 0;
+  let leftWatchBlend = 0;
   const _rightHandWorld = new THREE.Vector3();
+  const _yokePos = new THREE.Vector3();
+  const _yokeQuat = new THREE.Quaternion();
+  const _watchPos = new THREE.Vector3();
+  const _watchQuat = new THREE.Quaternion();
+  const _tmpInvMat = new THREE.Matrix4();
+  const _tmpWorldMat = new THREE.Matrix4();
   const triggerCannonFlash = (): void => {
     cannonFlashTimer = 0.09;
   };
@@ -1740,9 +2305,18 @@ export function createCockpitRig(
     isStealth,
     autopilotEngaged,
     autopilotLabel,
+    autopilotPhase = 'idle',
+    autopilotDestName = '',
+    autopilotDestDist = 0,
+    autopilotEtaSec = 0,
+    watchState,
     showDriverHands = true,
     rainIntensity = 0,
   }) => {
+    if (watchState) {
+      carWatchHW.updateFace(watchState);
+      bikeWatchHW.updateFace(watchState);
+    }
     smoothSteer = THREE.MathUtils.damp(smoothSteer, steerInput, 9, dt);
     smoothThrottle = THREE.MathUtils.damp(smoothThrottle, throttleInput, 7, dt);
 
@@ -1759,11 +2333,13 @@ export function createCockpitRig(
     }
 
     if (carGroup.visible) {
-      // Animate real sliding side windows down into door sill or up cleanly
+      // Animate flush slanted side windows retracting cleanly down inside the door cavity (clipped at beltline!)
       windowSlide = THREE.MathUtils.damp(windowSlide, switches.windowsDown ? 1 : 0, 5.5, dt);
       for (let i = 0; i < sideWindowPanes.length; i++) {
-        sideWindowPanes[i].position.y = 0.22 - windowSlide * 0.68;
+        sideWindowPanes[i].position.y = -windowSlide * 0.84;
       }
+      carGroup.updateMatrixWorld(true);
+      sillClipPlane.copy(_localClipPlane).applyMatrix4(carGroup.matrixWorld);
       winRockerLedMat.color.setHex(switches.windowsDown ? 0x34d399 : 0x22d3ee);
 
       // Animate twin retractable nose laser emitters + flash!
@@ -1788,10 +2364,11 @@ export function createCockpitRig(
       if (throttleChanging) throttleHandHold = 0.55;
       else throttleHandHold = Math.max(0, throttleHandHold - dt);
 
-      const reachingThrottle = showDriverHands && (throttleGrabbed || throttleHandHold > 0.01);
-      yokeLeftHand.visible = showDriverHands;
-      yokeRightHand.visible = showDriverHands && !reachingThrottle;
+      const reachingThrottle = throttleGrabbed || throttleHandHold > 0.01;
+      yokeLeftHand.visible = true;
+      yokeRightHand.visible = !reachingThrottle;
       throttleHand.visible = reachingThrottle;
+      pilotBody.visible = true;
       if (reachingThrottle) {
         _rightHandWorld.set(
           throttleLever.position.x + 0.02,
@@ -1801,6 +2378,45 @@ export function createCockpitRig(
         throttleHand.position.lerp(_rightHandWorld, 1 - Math.exp(-16 * dt));
         throttleHand.rotation.set(-0.28, 0.35, -0.08);
       }
+
+      // Smooth left-arm mode transition: 'yoke' (gripping left horn) <-> 'watch' (relaxed cupped viewing pose)
+      const leftArmMode: 'yoke' | 'watch' = watchState?.open ? 'watch' : 'yoke';
+      leftWatchBlend = THREE.MathUtils.damp(leftWatchBlend, leftArmMode === 'watch' ? 1 : 0, 8.5, dt);
+      leftGripMesh.visible = leftWatchBlend < 0.45;
+      leftWatchMesh.visible = leftWatchBlend >= 0.45;
+
+      // Update world matrices once so yoke socket matches exact wheel rotation/tilt
+      carGroup.updateMatrixWorld(true);
+      _tmpInvMat.copy(carGroup.matrixWorld).invert();
+      _tmpWorldMat.multiplyMatrices(_tmpInvMat, yokeLeftSocket.matrixWorld);
+      _tmpWorldMat.decompose(_yokePos, _yokeQuat, _ikTarget);
+
+      _watchPos.copy(leftWatchSocket.position);
+      _watchQuat.copy(leftWatchSocket.quaternion);
+
+      yokeLeftHand.position.lerpVectors(_yokePos, _watchPos, leftWatchBlend);
+      yokeLeftHand.quaternion.slerpQuaternions(_yokeQuat, _watchQuat, leftWatchBlend);
+
+      // Live 2-bone analytical IK connecting seated torso shoulders -> elbows -> wrists (ZERO floating tubes!)
+      carGroup.updateMatrixWorld(true);
+      // Left wrist cuff anchor
+      _ikWristAnchor.set(0, -0.004, 0.082);
+      yokeLeftHand.localToWorld(_ikWristAnchor);
+      pilotBody.worldToLocal(_ikWristAnchor);
+      solveArmIK(carArmL, _ikWristAnchor);
+
+      // Right wrist cuff anchor stays anchored firmly to yoke horn (or shifts cleanly to throttle lever)
+      _ikWristAnchor.set(0, -0.004, 0.082);
+      if (reachingThrottle) {
+        throttleHand.localToWorld(_ikWristAnchor);
+      } else {
+        yokeRightHand.localToWorld(_ikWristAnchor);
+      }
+      pilotBody.worldToLocal(_ikWristAnchor);
+      solveArmIK(carArmR, _ikWristAnchor);
+
+      // Subtle shift unused param silence when seated in Passenger/Rear (full body stays visible!)
+      void showDriverHands;
 
       // Interactive physical 3D center-console throttle lever + dynamic track indicator LEDs
       const targetThZ = -0.26 - smoothThrottle * 0.115 - (boosting ? 0.025 : 0);
@@ -1824,15 +2440,26 @@ export function createCockpitRig(
         thKnobLedMat.color.setHex(throttleGrabbed ? 0xfef08a : isStealth ? 0x34d399 : accentHex);
       }
 
-      // Stealth mode dims cabin lighting cleanly to tactical green
-      accentStripMat.emissiveIntensity = isStealth ? 0.32 : 0.78;
-      violetStripMat.emissiveIntensity = isStealth ? 0.22 : 0.68;
-      consoleFill.intensity = isStealth ? 0.75 : 2.2;
-      domeLight.intensity = isStealth ? 0.55 : 1.55;
-      rearLight.intensity = isStealth ? 0.45 : 1.25;
-      footwellLight.intensity = isStealth ? 0.55 : 1.6;
+      // Dim cabin gracefully when ignition is OFF; tactical green in Stealth mode (balanced, zero glare!)
+      const ignFactor = switches.ignition ? 1.0 : 0.28;
+      accentStripMat.emissiveIntensity = (isStealth ? 0.28 : 0.58) * ignFactor;
+      violetStripMat.emissiveIntensity = (isStealth ? 0.2 : 0.5) * ignFactor;
+      suitSeamMat.emissiveIntensity = (switches.ignition ? 0.42 : 0.16);
+      suitSeamMat.color.setHex(isStealth ? 0x34d399 : switches.ignition ? accentHex : 0xf43f5e);
+      suitSeamMat.emissive.setHex(isStealth ? 0x10b981 : switches.ignition ? accentHex : 0xe11d48);
+      consoleFill.intensity = (isStealth ? 0.35 : 0.55) * ignFactor;
+      domeLight.intensity = (isStealth ? 0.4 : 0.68) * (switches.ignition ? 1.0 : 0.6);
+      rearLight.intensity = (isStealth ? 0.3 : 0.55) * (switches.ignition ? 1.0 : 0.5);
+      footwellLight.intensity = (isStealth ? 0.32 : 0.62) * ignFactor;
 
-      if (isStealth) {
+      if (!switches.ignition) {
+        accentStripMat.color.setHex(0xf43f5e);
+        accentStripMat.emissive.setHex(0xe11d48);
+        violetStripMat.color.setHex(0x334155);
+        violetStripMat.emissive.setHex(0x1e293b);
+        ledRingMat.color.setHex(0xf43f5e);
+        consoleFill.color.setHex(0x64748b);
+      } else if (isStealth) {
         accentStripMat.color.setHex(0x34d399);
         accentStripMat.emissive.setHex(0x10b981);
         violetStripMat.color.setHex(0x10b981);
@@ -1863,10 +2490,45 @@ export function createCockpitRig(
     if (bikeGroup.visible) {
       bikeBars.rotation.z = smoothSteer * 0.42;
       bikeBars.rotation.x = smoothThrottle * 0.08;
+      bikeLeftHand.visible = showDriverHands;
+      bikeRightHand.visible = showDriverHands;
+      bikePilotBody.visible = showDriverHands;
+      if (showDriverHands) {
+        bikeGroup.updateMatrixWorld(true);
+        _ikWristAnchor.set(0, -0.004, 0.082);
+        bikeLeftHand.localToWorld(_ikWristAnchor);
+        bikePilotBody.worldToLocal(_ikWristAnchor);
+        solveArmIK(bikeArmL, _ikWristAnchor);
+
+        _ikWristAnchor.set(0, -0.004, 0.082);
+        bikeRightHand.localToWorld(_ikWristAnchor);
+        bikePilotBody.worldToLocal(_ikWristAnchor);
+        solveArmIK(bikeArmR, _ikWristAnchor);
+      }
       for (const sw of bikeSwitches) {
         const isOn = switches[sw.id];
         sw.ledMat.color.setHex(isOn ? sw.baseColor : 0x263142);
       }
+    }
+
+    // Animate the sculpted 3D Engine START/STOP push-button (car dash + hoverbike clamp)
+    if (switches.ignition !== prevIgnitionState) {
+      prevIgnitionState = switches.ignition;
+      ignPressAnim = 1.0;
+      ignCapMat.map = switches.ignition ? startTexOn : startTexOff;
+      ignCapMat.needsUpdate = true;
+    }
+    ignPressAnim = Math.max(0, ignPressAnim - dt * 5.2);
+    const pressDepth = Math.sin(ignPressAnim * Math.PI) * 0.015;
+    ignCapGroup.position.z = -pressDepth;
+    bikeIgnCapGroup.position.z = -pressDepth * 0.7;
+    if (switches.ignition) {
+      ignHaloMat.color.setHex(0x34d399);
+      ignHaloMat.opacity = 0.85;
+    } else {
+      const pulse = 0.55 + Math.sin(elapsed * 5.8) * 0.45;
+      ignHaloMat.color.setHex(0xf43f5e);
+      ignHaloMat.opacity = pulse;
     }
 
     waypointArrow.visible = hasTarget && activeView !== 'taxi';
@@ -1902,6 +2564,10 @@ export function createCockpitRig(
         isStealth,
         autopilotEngaged,
         autopilotLabel,
+        autopilotPhase,
+        autopilotDestName,
+        autopilotDestDist,
+        autopilotEtaSec,
         switches
       );
     }
@@ -1924,6 +2590,8 @@ export function createCockpitRig(
     matTex.dispose();
     keypadTex.dispose();
     doorClusterTex.dispose();
+    carWatchHW.dispose();
+    bikeWatchHW.dispose();
     switchDisposables.forEach((t) => t.dispose());
   };
 
@@ -1934,6 +2602,8 @@ export function createCockpitRig(
     setVehicleView,
     raycastSwitch,
     raycastThrottle,
+    getWatchHitMesh,
+    getWatchWorldPos,
     setThrottleGrabbed,
     triggerCannonFlash,
     update,

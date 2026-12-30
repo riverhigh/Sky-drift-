@@ -12,6 +12,9 @@ import { ACCENT_PRESETS, SUIT_TIERS, TECH_MODULES } from './types';
 import type { CityTextures } from './textures';
 import { buildExteriorVehicleMesh, spinVehicleRotors } from './vehicles';
 import { buildTechModuleMesh, buildWeaponMesh, createPlayerHands, disposeObject3D } from './playerGear';
+import { buildLobbyNpcs } from './lobbyNpcs';
+
+export type ElevatorState = 'idle_ph' | 'closing' | 'transit_down' | 'idle_ground' | 'transit_up' | 'opening';
 
 export interface SafeHouseRig {
   group: THREE.Group;
@@ -19,17 +22,28 @@ export interface SafeHouseRig {
   padInfo: LandingPadInfo;
   roofY: number;
   mezzY: number;
+  groundY: number;
   padCenter: THREE.Vector3;
   terminalPos: THREE.Vector3;
   bedPos: THREE.Vector3;
   wardrobePos: THREE.Vector3;
+  elevatorCenter: THREE.Vector3;
   walkBounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   getFloorHeight: (x: number, z: number, currentY: number) => number;
   resolveOnFootCollision: (pos: THREE.Vector3, radius?: number) => void;
+  isInsideElevatorShaft: (x: number, z: number) => boolean;
+  isUnderGroundLobby: (x: number, y: number, z: number) => boolean;
+  rideElevator: (target?: 'penthouse' | 'ground') => boolean;
+  getElevatorSnapshot: () => {
+    floor: 'penthouse' | 'ground';
+    state: ElevatorState;
+    cabY: number;
+    doorOpen: number;
+  };
   syncOwnedVehicles: (owned: VehicleId[], active: VehicleId, accent: CockpitAccent) => void;
   syncWardrobe: (
     ownedWeapons: WeaponId[],
-    equippedWeapon: WeaponId,
+    equippedWeapon: WeaponId | null,
     ownedSuits: SuitTierId[],
     equippedSuit: SuitTierId,
     ownedTechModules: TechModuleId[]
@@ -46,23 +60,27 @@ export interface SafeHouseRig {
     nearTerminal: boolean;
     nearWardrobe: boolean;
     nearBed: boolean;
+    nearElevator: boolean;
+    elevatorFloor: 'penthouse' | 'ground';
+    elevatorState: ElevatorState;
+    elevatorCabY: number;
+    elevatorArrivedJustNow: boolean;
   };
   dispose: () => void;
 }
 
-function makeMonitorTexture(title: string, subtitle: string, accent: string): THREE.CanvasTexture {
+function makeMonitorTexture(title: string, subtitle: string, accent: string, bg = '#071521'): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 128;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#071521';
+  ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 256, 128);
   ctx.strokeStyle = accent;
   ctx.lineWidth = 4;
   ctx.strokeRect(8, 8, 240, 112);
 
-  // Subtle diagnostic graph bars
-  ctx.fillStyle = 'rgba(56,189,248,0.28)';
+  ctx.fillStyle = 'rgba(56,189,248,0.24)';
   for (let i = 0; i < 8; i++) {
     const bh = 16 + ((i * 23) % 42);
     ctx.fillRect(26 + i * 26, 108 - bh, 16, bh);
@@ -81,21 +99,70 @@ function makeMonitorTexture(title: string, subtitle: string, accent: string): TH
   return tex;
 }
 
+function makeSkylineTvTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#0f172a');
+  grad.addColorStop(0.55, '#1e3a5f');
+  grad.addColorStop(1, '#fb923c');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 256);
+
+  // Subtle sun disc
+  ctx.fillStyle = 'rgba(254, 240, 138, 0.8)';
+  ctx.beginPath();
+  ctx.arc(360, 122, 34, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Stylized skyline silhouette
+  ctx.fillStyle = '#090d16';
+  const towers = [20, 48, 86, 118, 160, 200, 244, 290, 330, 385, 430, 468];
+  towers.forEach((tx, idx) => {
+    const w = 24 + (idx % 3) * 14;
+    const h = 65 + ((idx * 37) % 105);
+    ctx.fillRect(tx, 256 - h, w, h);
+    ctx.fillStyle = idx % 2 === 0 ? 'rgba(56,189,248,0.55)' : 'rgba(251,191,36,0.5)';
+    for (let wy = 256 - h + 10; wy < 246; wy += 14) {
+      ctx.fillRect(tx + 5, wy, w - 10, 4);
+    }
+    ctx.fillStyle = '#090d16';
+  });
+
+  ctx.fillStyle = 'rgba(255,255,255,0.82)';
+  ctx.font = '600 18px Oxanium, system-ui, sans-serif';
+  ctx.fillText('NEO-HORIZON · LIVE FEED', 22, 34);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
- * AEGIS SAFE-01 — Iconic High-Altitude Sky-Penthouse Base (~204m cloud boundary).
- * Features:
- * - Cantilevered matte-carbon landing terrace on angled steel trusses
- * - Cyan approach guide strips, flashing runway lights & holographic "H / SAFE-01" guidance funnel
- * - Covered drive-in Hangar Bay with cyan lights, tool racks, monitors & lit vehicle display pads
- * - Split-level glass penthouse loft with warm indoor light, hanging greenery/vines & overlook balcony
- * - Automatic sliding glass airlock doors, modular sofa, holotable coffee display & mission terminal
- * - Walkable internal stairs leading to Upper Mezzanine observation deck, recharging pod & skylight
+ * AEGIS SAFE-01 — Expanded High-Altitude Sky-Penthouse Base (~204m).
+ * Ground Floor (x: [78..122], z: [54..112]):
+ * - Spacious Living / Sitting Room with U-sectional sofa, holo coffee table, 75" holo-TV & terminal
+ * - Wide, completely unobstructed interior staircase climbing NORTH from the sitting room (x: 88..94, z: 80 -> 68)
+ * - Modern Cyber-Kitchen with double-door stainless smart fridge, induction stove/oven/hood, sink & faucet,
+ *   espresso machine, waterfall marble island with bar stools, and 4-seat dining area
+ * - Luxury Spa Bathroom (frosted glass partition, open doorway facing south) with sculpted porcelain toilet,
+ *   floating vanity sink + backlit LED mirror, and walk-in glass rain shower
+ * - Ground-floor Study / Office Nook beneath the mezzanine
+ * - Panoramic East Outdoor Overlook Balcony with lounge chairs & glowing brazier
+ *
+ * Upper Mezzanine (roofY + 4.4):
+ * - Tech Armory Wardrobe (weapons, suits/sculpted hands, tech modules)
+ * - Master Rest Pod Bed with nightstands, bedside lamps & overlook seating
  */
 export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): SafeHouseRig {
   const group = new THREE.Group();
   const cx = 76;
   const cz = 84;
-  const roofY = 204; // Right below the 228m cloud deck!
+  const roofY = 204;
+  const mezzY = roofY + 4.4;
 
   // Materials
   const obsidianMat = new THREE.MeshStandardMaterial({
@@ -110,18 +177,68 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   });
   const slateFloorMat = new THREE.MeshStandardMaterial({
     color: 0x202938,
-    roughness: 0.56,
+    roughness: 0.54,
     metalness: 0.28,
   });
-  const woodFloorMat = new THREE.MeshStandardMaterial({
-    color: 0x4b382a,
-    roughness: 0.64,
+  const darkTileMat = new THREE.MeshStandardMaterial({
+    color: 0x18202c,
+    roughness: 0.34,
+    metalness: 0.22,
+  });
+  const bathTileMat = new THREE.MeshStandardMaterial({
+    color: 0xd6d3cb,
+    roughness: 0.32,
     metalness: 0.08,
+  });
+  const woodFloorMat = new THREE.MeshStandardMaterial({
+    color: 0x4f3b2b,
+    roughness: 0.62,
+    metalness: 0.08,
+  });
+  const walnutMat = new THREE.MeshStandardMaterial({
+    color: 0x3b2a1e,
+    roughness: 0.52,
+    metalness: 0.1,
   });
   const warmWallMat = new THREE.MeshStandardMaterial({
     color: 0x2b2420,
-    roughness: 0.74,
+    roughness: 0.72,
     metalness: 0.08,
+  });
+  const marbleMat = new THREE.MeshStandardMaterial({
+    color: 0xe6e7e9,
+    roughness: 0.18,
+    metalness: 0.08,
+  });
+  const stainlessMat = new THREE.MeshStandardMaterial({
+    color: 0xbec7d1,
+    roughness: 0.24,
+    metalness: 0.88,
+  });
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: 0xdce3ea,
+    roughness: 0.12,
+    metalness: 0.96,
+  });
+  const porcelainMat = new THREE.MeshStandardMaterial({
+    color: 0xf4f5f7,
+    roughness: 0.16,
+    metalness: 0.04,
+  });
+  const cabinetMat = new THREE.MeshStandardMaterial({
+    color: 0x222834,
+    roughness: 0.42,
+    metalness: 0.3,
+  });
+  const sofaMat = new THREE.MeshStandardMaterial({
+    color: 0xd8d1c5,
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const blanketMat = new THREE.MeshStandardMaterial({
+    color: 0x283548,
+    roughness: 0.9,
+    metalness: 0.04,
   });
   const cyanGlowMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
@@ -130,6 +247,18 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   const warmLedMat = new THREE.MeshBasicMaterial({
     color: 0xfcd34d,
     toneMapped: false,
+  });
+  const coolMirrorMat = new THREE.MeshStandardMaterial({
+    color: 0xdbeafe,
+    roughness: 0.06,
+    metalness: 0.92,
+  });
+  const frostedGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xcbd5e1,
+    roughness: 0.42,
+    metalness: 0.06,
+    transparent: true,
+    opacity: 0.62,
   });
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: 0x93c5fd,
@@ -151,12 +280,17 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   const disposables: THREE.Texture[] = [];
 
   // ------------------------------------------------------------------
-  // 1. High-Altitude Tower Shaft & Cascading Exterior Planter Wings
+  // 1. High-Altitude Tower Shaft (raised above Ground Lobby!) & Planters
   // ------------------------------------------------------------------
-  const shaftW = 42;
-  const shaftD = 40;
+  const groundY = 0.28;
+  const lobbyCeilingY = 5.8;
+  const shaftW = 54;
+  const shaftD = 48;
+  const shaftCenterX = cx + 10; // 86
+  const shaftCenterZ = cz - 1; // 83
+  const shaftHeight = roofY - 1.5 - lobbyCeilingY;
   const shaft = new THREE.Mesh(
-    new THREE.BoxGeometry(shaftW, roofY - 1.5, shaftD),
+    new THREE.BoxGeometry(shaftW, shaftHeight, shaftD),
     new THREE.MeshStandardMaterial({
       color: 0xcbd5e1,
       map: textures.towerSets[0].map,
@@ -167,20 +301,22 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
       metalness: 0.62,
     })
   );
-  shaft.position.set(cx + 4, (roofY - 1.5) * 0.5, cz - 2);
+  shaft.position.set(shaftCenterX, lobbyCeilingY + shaftHeight * 0.5, shaftCenterZ);
   shaft.receiveShadow = true;
   group.add(shaft);
 
-  // Glowing cyan vertical edge spines rising up the tower so SAFE-01 reads unmistakably from far away
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       const spine = new THREE.Mesh(new THREE.BoxGeometry(0.65, roofY - 2, 0.65), cyanGlowMat);
-      spine.position.set(cx + 4 + sx * (shaftW * 0.5 + 0.2), (roofY - 2) * 0.5, cz - 2 + sz * (shaftD * 0.5 + 0.2));
+      spine.position.set(
+        shaftCenterX + sx * (shaftW * 0.5 + 0.2),
+        (roofY - 2) * 0.5,
+        shaftCenterZ + sz * (shaftD * 0.5 + 0.2)
+      );
       group.add(spine);
     }
   }
 
-  // Helper: cascading hanging greenery / vines draped off exterior ledges
   const addHangingGreenery = (x: number, y: number, z: number, length: number, alongX: boolean) => {
     const planter = new THREE.Mesh(
       new THREE.BoxGeometry(alongX ? length : 1.5, 0.9, alongX ? 1.5 : length),
@@ -189,7 +325,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     planter.position.set(x, y, z);
     group.add(planter);
 
-    const count = Math.max(3, Math.floor(length / 2.6));
+    const count = Math.max(3, Math.floor(length / 2.8));
     for (let i = 0; i < count; i++) {
       const t = (i + 0.5) / count - 0.5;
       const ox = alongX ? t * length : 0;
@@ -202,7 +338,6 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
       bush.scale.set(1.2, 0.72, 1.15);
       group.add(bush);
 
-      // Trailing hanging vine clusters below the ledge
       const vineLen = 2.6 + (i % 3) * 1.65;
       const vine = new THREE.Mesh(
         new THREE.BoxGeometry(0.7, vineLen, 0.45),
@@ -213,35 +348,66 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     }
   };
 
-  // Cascading exterior terraces wrapped around the upper shaft below roofY
   for (const lvl of [1, 2]) {
     const ly = roofY - lvl * 13;
     const collar = new THREE.Mesh(new THREE.BoxGeometry(shaftW + 6.5, 1.6, shaftD + 6.5), obsidianMat);
-    collar.position.set(cx + 4, ly, cz - 2);
+    collar.position.set(shaftCenterX, ly, shaftCenterZ);
     const collarLed = new THREE.Mesh(new THREE.BoxGeometry(shaftW + 6.8, 0.22, shaftD + 6.8), warmLedMat);
-    collarLed.position.set(cx + 4, ly - 0.6, cz - 2);
+    collarLed.position.set(shaftCenterX, ly - 0.6, shaftCenterZ);
     group.add(collar, collarLed);
 
-    addHangingGreenery(cx - 19, ly + 0.6, cz - 2, 24, false);
-    addHangingGreenery(cx + 4, ly + 0.6, cz + 21, 30, true);
-    addHangingGreenery(cx + 27, ly + 0.6, cz - 2, 24, false);
+    addHangingGreenery(shaftCenterX - shaftW * 0.5 - 2.6, ly + 0.6, shaftCenterZ, 26, false);
+    addHangingGreenery(shaftCenterX, ly + 0.6, shaftCenterZ + shaftD * 0.5 + 2.6, 36, true);
+    addHangingGreenery(shaftCenterX + shaftW * 0.5 + 2.6, ly + 0.6, shaftCenterZ, 26, false);
   }
+
+  // Helper: glass safety railings
+  const addGlassRail = (x: number, z: number, length: number, alongX: boolean, baseY = roofY) => {
+    const pane = new THREE.Mesh(
+      new THREE.BoxGeometry(alongX ? length : 0.16, 1.35, alongX ? 0.16 : length),
+      glassMat
+    );
+    pane.position.set(x, baseY + 0.68, z);
+    const cap = new THREE.Mesh(
+      new THREE.BoxGeometry(alongX ? length : 0.24, 0.1, alongX ? 0.24 : length),
+      trussMat
+    );
+    cap.position.set(x, baseY + 1.38, z);
+    group.add(pane, cap);
+  };
+
+  // Helper: indoor potted tree/plant
+  const addIndoorTree = (x: number, y: number, z: number, scale = 1.0) => {
+    const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.75 * scale, 0.58 * scale, 0.95 * scale, 10), obsidianMat);
+    pot.position.set(x, y + 0.48 * scale, z);
+    const soil = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.68 * scale, 0.68 * scale, 0.08 * scale, 10),
+      new THREE.MeshStandardMaterial({ color: 0x2f2419, roughness: 0.95 })
+    );
+    soil.position.set(x, y + 0.93 * scale, z);
+    const trunk = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11 * scale, 0.18 * scale, 2.5 * scale, 8),
+      new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.9 })
+    );
+    trunk.position.set(x, y + 2.0 * scale, z);
+    const crown1 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.45 * scale, 1), foliageLightMat);
+    crown1.position.set(x, y + 3.45 * scale, z);
+    const crown2 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.0 * scale, 1), foliageDarkMat);
+    crown2.position.set(x + 0.5 * scale, y + 2.85 * scale, z - 0.35 * scale);
+    group.add(pot, soil, trunk, crown1, crown2);
+  };
 
   // ------------------------------------------------------------------
   // 2. Massive Cantilevered Landing Terrace + Support Trusses
-  //    Main Terrace spans x: [45..107], z: [55..112]
   // ------------------------------------------------------------------
   const padCenter = new THREE.Vector3(60, roofY + 0.16, 94);
 
-  // Cantilevered deck slab under the landing pad (juts boldly West & South over city canyons!)
   const padDeck = new THREE.Mesh(new THREE.BoxGeometry(36, 1.9, 34), obsidianMat);
   padDeck.position.set(62, roofY - 0.95, 95);
   padDeck.receiveShadow = true;
   group.add(padDeck);
 
-  // Diagonal structural under-trusses bracing the cantilever back to the tower shaft
-  const trussXs = [50, 62, 74];
-  trussXs.forEach((tx) => {
+  [50, 62, 74].forEach((tx) => {
     const brace = new THREE.Mesh(new THREE.BoxGeometry(1.4, 24, 1.6), trussMat);
     brace.position.set(tx, roofY - 10, 99);
     brace.rotation.x = 0.62;
@@ -252,13 +418,20 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   westBrace.rotation.z = 0.62;
   group.add(westBrace);
 
-  // Main upper deck connecting Hangar Bay & Penthouse wing
-  const upperBase = new THREE.Mesh(new THREE.BoxGeometry(62, 2.0, 52), obsidianMat);
-  upperBase.position.set(78, roofY - 1.0, 82);
+  // Expanded main deck supporting Hangar Bay & larger Penthouse Wing (x: [47..123], z: [53..113])
+  const upperBase = new THREE.Mesh(new THREE.BoxGeometry(76, 2.0, 60), obsidianMat);
+  upperBase.position.set(85, roofY - 1.0, 83);
   upperBase.receiveShadow = true;
   group.add(upperBase);
 
-  // Matte-carbon H / SAFE-01 Landing Pad surface
+  // Under-truss bracing the east cantilevered penthouse extension
+  [116, 116].forEach((tx, idx) => {
+    const eBrace = new THREE.Mesh(new THREE.BoxGeometry(16, 1.5, 1.7), trussMat);
+    eBrace.position.set(tx, roofY - 7.5, idx === 0 ? 68 : 98);
+    eBrace.rotation.z = -0.58;
+    group.add(eBrace);
+  });
+
   const padSurface = new THREE.Mesh(
     new THREE.PlaneGeometry(25, 25),
     new THREE.MeshStandardMaterial({
@@ -272,7 +445,6 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   padSurface.receiveShadow = true;
   group.add(padSurface);
 
-  // Subtle glowing cyan perimeter edge trim + flashing runway beacons
   const padRim = new THREE.Mesh(new THREE.BoxGeometry(36.3, 0.28, 0.28), cyanGlowMat);
   padRim.position.set(62, roofY - 0.12, 112);
   const padRimW = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.28, 34.3), cyanGlowMat);
@@ -293,29 +465,13 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     runwayBeacons.push(bm);
   });
 
-  // Glass safety railings with steel handrails along cantilevered west/south edges
-  const addGlassRail = (x: number, z: number, length: number, alongX: boolean, baseY = roofY) => {
-    const pane = new THREE.Mesh(
-      new THREE.BoxGeometry(alongX ? length : 0.16, 1.35, alongX ? 0.16 : length),
-      glassMat
-    );
-    pane.position.set(x, baseY + 0.68, z);
-    const cap = new THREE.Mesh(
-      new THREE.BoxGeometry(alongX ? length : 0.24, 0.1, alongX ? 0.24 : length),
-      trussMat
-    );
-    cap.position.set(x, baseY + 1.38, z);
-    group.add(pane, cap);
-  };
   addGlassRail(60, 111.6, 31, true);
   addGlassRail(44.4, 95, 33, false);
 
-  // Subtle stepped entry terrace platform leading from landing pad east to sliding penthouse doors
   const stepMesh = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.24, 14), slateFloorMat);
   stepMesh.position.set(76.2, roofY + 0.12, 94);
   group.add(stepMesh);
 
-  // Central Holographic Docking Ring & Approach Guidance Funnel (activates inside ~44m!)
   const holoRingMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
@@ -340,7 +496,6 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   holoFunnel.position.set(padCenter.x, roofY + 11.2, padCenter.z);
   group.add(holoFunnel);
 
-  // Tall subtle city-wide sky beacon rising above SAFE-01 so players spot home from anywhere
   const skyBeacon = new THREE.Mesh(
     new THREE.CylinderGeometry(3.2, 6.2, 165, 16, 1, true),
     new THREE.MeshBasicMaterial({
@@ -355,8 +510,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   group.add(skyBeacon);
 
   // ------------------------------------------------------------------
-  // 3. Covered Drive-In Hangar Bay (x: [48..77], z: [56..78])
-  //    Displays your other owned vehicles on glowing cyan platforms!
+  // 3. Covered Drive-In Hangar Bay (x: [47..78], z: [56..78])
   // ------------------------------------------------------------------
   const hangarFloor = new THREE.Mesh(new THREE.BoxGeometry(30, 0.2, 22), slateFloorMat);
   hangarFloor.position.set(62, roofY + 0.1, 67);
@@ -371,7 +525,6 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   hangarWest.position.set(47.4, roofY + 3.6, 67);
   group.add(hangarRoof, hangarBack, hangarWest);
 
-  // Cool cyan hangar bay ceiling lighting + soft point light
   const hangarLight = new THREE.PointLight(0x7dd3fc, 2.6, 26);
   hangarLight.position.set(62, roofY + 5.8, 67);
   group.add(hangarLight);
@@ -381,14 +534,12 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     group.add(strip);
   }
 
-  // Hangar arched framing beam facing the landing pad
   const bayHeader = new THREE.Mesh(new THREE.BoxGeometry(28, 1.0, 1.4), obsidianMat);
   bayHeader.position.set(62, roofY + 6.4, 78);
   const bayLed = new THREE.Mesh(new THREE.BoxGeometry(26, 0.18, 0.2), cyanGlowMat);
   bayLed.position.set(62, roofY + 5.88, 78.6);
   group.add(bayHeader, bayLed);
 
-  // Diagnostic wall monitors & illuminated service tool racks inside the hangar
   const diagTex1 = makeMonitorTexture('AEGIS BAY', 'SYSTEMS ONLINE', '#38bdf8');
   const diagTex2 = makeMonitorTexture('TELEMETRY', 'HOVER CELLS 100%', '#34d399');
   disposables.push(diagTex1, diagTex2);
@@ -398,7 +549,6 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   mon2.position.set(69, roofY + 3.8, 57.0);
   group.add(mon1, mon2);
 
-  // Service tool cabinets
   for (const rx of [51, 73]) {
     const rack = new THREE.Mesh(new THREE.BoxGeometry(1.8, 2.6, 4.2), obsidianMat);
     rack.position.set(rx, roofY + 1.4, 60.2);
@@ -407,7 +557,6 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     group.add(rack, rLed);
   }
 
-  // Two lit display platforms inside the hangar holding your other owned vehicles
   const displaySlots = [
     new THREE.Vector3(56.5, roofY + 0.35, 67.5),
     new THREE.Vector3(67.5, roofY + 0.35, 67.5),
@@ -442,8 +591,6 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
 
     const accentHex = ACCENT_PRESETS.find((a) => a.id === accent)?.hex ?? 0x38bdf8;
     const parkedInHangar = owned.filter((id) => id !== active);
-
-    // Only display the player's own reserve vehicles inside the Safe House hangar (never an AI taxi!)
     const showList: VehicleId[] = parkedInHangar.slice(0, 2);
 
     showList.forEach((vid, idx) => {
@@ -456,91 +603,83 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     });
   };
 
-  // Cascading vines flanking the hangar bay roof edge
   addHangingGreenery(62, roofY + 7.2, 78.6, 28, true);
 
   // ------------------------------------------------------------------
-  // 4. Split-Level Glass Penthouse Wing (x: [78..106], z: [60..105])
-  //    Warm amber interior, lounge, holotable, balcony & Upper Mezzanine!
+  // 4. Expanded Split-Level Penthouse Wing (x: [78..122], z: [54..112])
   // ------------------------------------------------------------------
-  const phX = 92;
-  const phW = 28; // x: 78 .. 106
-  const phD = 45; // z: 60 .. 105
-  const phH = 9.0; // Tall double-height loft accommodating the Upper Mezzanine!
+  const phX = 100;
+  const phZ = 83;
+  const phW = 44;
+  const phD = 58;
+  const phH = 9.2;
 
-  // Lower level warm wood floor
   const phFloor = new THREE.Mesh(new THREE.BoxGeometry(phW, 0.24, phD), woodFloorMat);
-  phFloor.position.set(phX, roofY + 0.12, 82.5);
+  phFloor.position.set(phX, roofY + 0.12, phZ);
   phFloor.receiveShadow = true;
   group.add(phFloor);
 
-  // Warm indoor ambient ceiling lights
-  const warmLight1 = new THREE.PointLight(0xffd28a, 3.2, 28);
-  warmLight1.position.set(92, roofY + 6.5, 92);
-  const warmLight2 = new THREE.PointLight(0xffcf7d, 2.4, 24);
-  warmLight2.position.set(95, roofY + 7.6, 70);
-  group.add(warmLight1, warmLight2);
+  // Warm ambient ceiling lights across the expanded penthouse
+  const warmLight1 = new THREE.PointLight(0xffd28a, 3.2, 34);
+  warmLight1.position.set(92, roofY + 6.8, 96);
+  const warmLight2 = new THREE.PointLight(0xffcf7d, 2.8, 30);
+  warmLight2.position.set(112, roofY + 6.4, 98);
+  const warmLight3 = new THREE.PointLight(0xffe0a8, 2.4, 24);
+  warmLight3.position.set(108, roofY + 7.6, 65);
+  const bathLight = new THREE.PointLight(0xe0f2fe, 2.0, 14);
+  bathLight.position.set(83.2, roofY + 3.2, 62);
+  group.add(warmLight1, warmLight2, warmLight3, bathLight);
 
-  // Exterior cantilevered penthouse roof with angled glass skylight over the mezzanine!
+  // Roof + Skylights over mezzanine & central atrium
   const phRoof = new THREE.Mesh(new THREE.BoxGeometry(phW + 4, 0.9, phD + 3), obsidianMat);
-  phRoof.position.set(phX + 0.5, roofY + phH, 82.5);
+  phRoof.position.set(phX + 0.5, roofY + phH, phZ);
   group.add(phRoof);
 
-  // Angled glowing skylight frame over upper mezzanine
-  const skylightFrame = new THREE.Mesh(new THREE.BoxGeometry(16, 0.45, 18), trussMat);
-  skylightFrame.position.set(95, roofY + phH + 0.5, 72);
-  const skylightGlass = new THREE.Mesh(new THREE.BoxGeometry(14.5, 0.12, 16.5), glassMat);
-  skylightGlass.position.set(95, roofY + phH + 0.72, 72);
+  const skylightFrame = new THREE.Mesh(new THREE.BoxGeometry(24, 0.45, 22), trussMat);
+  skylightFrame.position.set(102, roofY + phH + 0.5, 68);
+  const skylightGlass = new THREE.Mesh(new THREE.BoxGeometry(22.2, 0.12, 20.2), glassMat);
+  skylightGlass.position.set(102, roofY + phH + 0.72, 68);
   group.add(skylightFrame, skylightGlass);
 
-  // Exterior cascading greenery wrapping penthouse roofline & balconies
-  addHangingGreenery(106.5, roofY + phH, 82.5, 36, false);
-  addHangingGreenery(92, roofY + phH, 105.5, 24, true);
+  addHangingGreenery(122.6, roofY + phH, 83, 44, false);
+  addHangingGreenery(100, roofY + phH, 112.6, 36, true);
 
-  // Structural corner & mid columns
+  // Structural corner & perimeter columns
   const colGeom = new THREE.BoxGeometry(0.65, phH, 0.65);
   [
-    [78.4, 60.4], [105.6, 60.4], [78.4, 104.6], [105.6, 104.6],
-    [105.6, 82.5], [78.4, 78.0],
+    [78.4, 54.4], [121.6, 54.4], [78.4, 111.6], [121.6, 111.6],
+    [100.0, 54.4], [100.0, 111.6], [121.6, 81.8], [121.6, 106.2],
+    [78.4, 78.0],
   ].forEach(([x, z]) => {
     const col = new THREE.Mesh(colGeom, obsidianMat);
     col.position.set(x, roofY + phH * 0.5, z);
     group.add(col);
   });
 
-  // North back wall & floor-to-ceiling panoramic glass walls (East & South)
+  // Exterior walls: solid North wall, Panoramic East & South glass walls
   const northWall = new THREE.Mesh(new THREE.BoxGeometry(phW, phH, 0.55), warmWallMat);
-  northWall.position.set(phX, roofY + phH * 0.5, 60.2);
-  const eastGlass = new THREE.Mesh(new THREE.BoxGeometry(0.18, phH - 0.5, phD - 1), glassMat);
-  eastGlass.position.set(105.6, roofY + phH * 0.5, 82.5);
+  northWall.position.set(phX, roofY + phH * 0.5, 54.2);
   const southGlass = new THREE.Mesh(new THREE.BoxGeometry(phW - 1, phH - 0.5, 0.18), glassMat);
-  southGlass.position.set(phX, roofY + phH * 0.5, 104.6);
-  group.add(northWall, eastGlass, southGlass);
+  southGlass.position.set(phX, roofY + phH * 0.5, 111.6);
+  // East wall north section (study) & south section (kitchen corner), leaving Balcony open at z: 82..106!
+  const eastGlassNorth = new THREE.Mesh(new THREE.BoxGeometry(0.18, phH - 0.5, 27.6), glassMat);
+  eastGlassNorth.position.set(121.6, roofY + phH * 0.5, 68.0);
+  const eastGlassSouth = new THREE.Mesh(new THREE.BoxGeometry(0.18, phH - 0.5, 5.4), glassMat);
+  eastGlassSouth.position.set(121.6, roofY + phH * 0.5, 108.9);
+  group.add(northWall, southGlass, eastGlassNorth, eastGlassSouth);
 
-  // Outdoor Overlook Glass Balcony extending east beyond the south lounge
-  const balcFloor = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.3, 20), slateFloorMat);
-  balcFloor.position.set(109.2, roofY + 0.12, 92);
-  group.add(balcFloor);
-  addGlassRail(112.7, 92, 19.6, false);
-  addGlassRail(109.2, 101.8, 7.2, true);
-  addGlassRail(109.2, 82.2, 7.2, true);
-  // Two sleek overlook lounge chairs
-  for (const czOff of [88, 96]) {
-    const chair = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.72, 1.5), obsidianMat);
-    chair.position.set(110.2, roofY + 0.55, czOff);
-    group.add(chair);
-  }
-
-  // West glass wall between terrace & lounge with Automatic Sliding Airlock Doors!
+  // West wall dividing penthouse from hangar (solid along bathroom/hangar z: 54..78) & glass beside terrace
   const frontX = 78.2;
   const doorCenterZ = 94;
-  const westGlassSouth = new THREE.Mesh(new THREE.BoxGeometry(0.18, phH - 0.5, 6.2), glassMat);
-  westGlassSouth.position.set(frontX, roofY + phH * 0.5, 101.4);
-  const westGlassMid = new THREE.Mesh(new THREE.BoxGeometry(0.18, phH - 0.5, 10.6), glassMat);
-  westGlassMid.position.set(frontX, roofY + phH * 0.5, 84.5);
-  group.add(westGlassSouth, westGlassMid);
+  const westSolidHangar = new THREE.Mesh(new THREE.BoxGeometry(0.55, phH, 24.0), warmWallMat);
+  westSolidHangar.position.set(frontX, roofY + phH * 0.5, 66.0);
+  const westGlassMid = new THREE.Mesh(new THREE.BoxGeometry(0.18, phH - 0.5, 12.2), glassMat);
+  westGlassMid.position.set(frontX, roofY + phH * 0.5, 84.1);
+  const westGlassSouth = new THREE.Mesh(new THREE.BoxGeometry(0.18, phH - 0.5, 14.0), glassMat);
+  westGlassSouth.position.set(frontX, roofY + phH * 0.5, 104.8);
+  group.add(westSolidHangar, westGlassMid, westGlassSouth);
 
-  // Automatic Sliding Glass Airlock Doors (warm entry frame + glowing edges)
+  // Automatic Sliding Glass Airlock Doors
   const doorMat = new THREE.MeshPhysicalMaterial({
     color: 0x38bdf8,
     roughness: 0.08,
@@ -570,49 +709,134 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   const doorRight = buildDoorLeaf(1);
   group.add(doorLeft, doorRight);
 
-  // Lower-Level Lounge Furniture: Rug, Modular L-Sofa & Glowing Holographic Coffee Table
-  const sofaMat = new THREE.MeshStandardMaterial({ color: 0xd6cfc2, roughness: 0.88, metalness: 0.04 });
-  const rug = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.05, 11.5), new THREE.MeshStandardMaterial({ color: 0x262f3e, roughness: 0.95 }));
-  rug.position.set(96.5, roofY + 0.26, 94.5);
-  const sofaLong = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.72, 9.2), sofaMat);
-  sofaLong.position.set(100.8, roofY + 0.62, 94.5);
-  const sofaBack = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.35, 9.2), sofaMat);
-  sofaBack.position.set(101.9, roofY + 1.05, 94.5);
-  const sofaReturn = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.72, 2.4), sofaMat);
-  sofaReturn.position.set(97.2, roofY + 0.62, 98.2);
-  group.add(rug, sofaLong, sofaBack, sofaReturn);
+  // ------------------------------------------------------------------
+  // 5. Outdoor Overlook Balcony (x: [122..130.2], z: [80..108])
+  // ------------------------------------------------------------------
+  const balcFloor = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.3, 28), slateFloorMat);
+  balcFloor.position.set(125.9, roofY + 0.12, 94);
+  group.add(balcFloor);
+  addGlassRail(130.1, 94, 27.6, false);
+  addGlassRail(125.9, 107.9, 8.6, true);
+  addGlassRail(125.9, 80.1, 8.6, true);
 
-  // Glowing cyan central holographic coffee table display
-  const holoTableBase = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.56, 5.2), obsidianMat);
-  holoTableBase.position.set(94.6, roofY + 0.54, 93.4);
-  const holoTableTop = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.08, 4.8), cyanGlowMat);
-  holoTableTop.position.set(94.6, roofY + 0.86, 93.4);
+  for (const czOff of [88.5, 99.5]) {
+    const seatBase = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.55, 1.7), obsidianMat);
+    seatBase.position.set(126.8, roofY + 0.5, czOff);
+    const cushion = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.22, 1.5), sofaMat);
+    cushion.position.set(126.8, roofY + 0.85, czOff);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.85, 1.55), sofaMat);
+    back.position.set(127.45, roofY + 1.15, czOff);
+    group.add(seatBase, cushion, back);
+  }
+  // Glowing balcony holo fire-pit table
+  const brazierBase = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.95, 0.62, 16), obsidianMat);
+  brazierBase.position.set(126.8, roofY + 0.54, 94);
+  const brazierGlow = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.55, 0.55, 0.14, 16),
+    new THREE.MeshBasicMaterial({ color: 0xfb923c, toneMapped: false })
+  );
+  brazierGlow.position.set(126.8, roofY + 0.88, 94);
+  group.add(brazierBase, brazierGlow);
+  addIndoorTree(128.4, roofY + 0.26, 82.6, 0.72);
+  addIndoorTree(128.4, roofY + 0.26, 105.4, 0.72);
+
+  // ------------------------------------------------------------------
+  // 6. Ground Floor — Living / Sitting Room (x: [80..103], z: [82..111])
+  // ------------------------------------------------------------------
+  const rugMat = new THREE.MeshStandardMaterial({ color: 0x262f3e, roughness: 0.96 });
+  const livingRug = new THREE.Mesh(new THREE.BoxGeometry(13.2, 0.05, 12.6), rugMat);
+  livingRug.position.set(93.5, roofY + 0.26, 98.4);
+  group.add(livingRug);
+
+  // Spacious U-shaped modular sectional sofa
+  const sofaEast = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.62, 10.6), sofaMat);
+  sofaEast.position.set(99.0, roofY + 0.56, 98.5);
+  const sofaEastBack = new THREE.Mesh(new THREE.BoxGeometry(0.52, 1.32, 10.6), sofaMat);
+  sofaEastBack.position.set(100.05, roofY + 1.0, 98.5);
+
+  const sofaSouth = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.62, 2.4), sofaMat);
+  sofaSouth.position.set(93.5, roofY + 0.56, 102.6);
+  const sofaSouthBack = new THREE.Mesh(new THREE.BoxGeometry(9.6, 1.32, 0.52), sofaMat);
+  sofaSouthBack.position.set(93.5, roofY + 1.0, 103.62);
+
+  const sofaWest = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.62, 5.4), sofaMat);
+  sofaWest.position.set(88.4, roofY + 0.56, 99.8);
+  const sofaWestBack = new THREE.Mesh(new THREE.BoxGeometry(0.52, 1.32, 5.4), sofaMat);
+  sofaWestBack.position.set(87.38, roofY + 1.0, 99.8);
+  group.add(sofaEast, sofaEastBack, sofaSouth, sofaSouthBack, sofaWest, sofaWestBack);
+
+  // Throw pillows
+  const pillowColors = [0x38bdf8, 0xfbbf24, 0x334155];
+  [
+    [99.4, 95.2], [99.4, 101.6], [91.4, 103.0], [95.6, 103.0], [88.0, 101.0],
+  ].forEach(([px, pz], idx) => {
+    const p = new THREE.Mesh(
+      new THREE.BoxGeometry(0.62, 0.48, 0.24),
+      new THREE.MeshStandardMaterial({ color: pillowColors[idx % pillowColors.length], roughness: 0.9 })
+    );
+    p.position.set(px, roofY + 1.08, pz);
+    p.rotation.y = idx < 2 ? Math.PI * 0.5 : idx === 4 ? Math.PI * 0.5 : 0;
+    p.rotation.z = (idx % 2 === 0 ? 1 : -1) * 0.14;
+    group.add(p);
+  });
+
+  // Central holographic coffee table
+  const holoTableBase = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.52, 2.7), walnutMat);
+  holoTableBase.position.set(93.5, roofY + 0.52, 97.2);
+  const holoTableTop = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.08, 2.35), cyanGlowMat);
+  holoTableTop.position.set(93.5, roofY + 0.82, 97.2);
   const holoCityHolo = new THREE.Mesh(
-    new THREE.ConeGeometry(1.15, 1.1, 8, 1, true),
+    new THREE.ConeGeometry(0.95, 0.98, 8, 1, true),
     new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.34, wireframe: true, toneMapped: false })
   );
-  holoCityHolo.position.set(94.6, roofY + 1.45, 93.4);
+  holoCityHolo.position.set(93.5, roofY + 1.38, 97.2);
   group.add(holoTableBase, holoTableTop, holoCityHolo);
 
-  // Warm indoor ceiling chandelier bars over lounge
-  for (const lz of [88, 94, 100]) {
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.14, 0.24), warmLedMat);
-    bar.position.set(96, roofY + phH - 0.55, lz);
+  // Floating 75" Holo-TV / Media Wall Console along the south side facing the sofa
+  const tvCredenza = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.86, 1.35), walnutMat);
+  tvCredenza.position.set(93.5, roofY + 0.68, 110.2);
+  const tvWallBack = new THREE.Mesh(new THREE.BoxGeometry(8.8, 4.4, 0.32), obsidianMat);
+  tvWallBack.position.set(93.5, roofY + 2.8, 110.8);
+  const tvTex = makeSkylineTvTexture();
+  disposables.push(tvTex);
+  const tvScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(7.2, 3.6),
+    new THREE.MeshBasicMaterial({ map: tvTex, toneMapped: false })
+  );
+  tvScreen.position.set(93.5, roofY + 2.95, 110.6);
+  tvScreen.rotation.y = Math.PI;
+  const tvSoundbar = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.22, 0.36), trussMat);
+  tvSoundbar.position.set(93.5, roofY + 1.2, 110.1);
+  const tvGlow = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.08, 0.08), warmLedMat);
+  tvGlow.position.set(93.5, roofY + 1.13, 109.54);
+  group.add(tvCredenza, tvWallBack, tvScreen, tvSoundbar, tvGlow);
+
+  // Arc floor lamp beside sofa
+  const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.52, 0.14, 14), obsidianMat);
+  lampBase.position.set(100.6, roofY + 0.32, 104.6);
+  const lampPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 3.4, 10), chromeMat);
+  lampPole.position.set(100.6, roofY + 2.0, 104.6);
+  const lampShade = new THREE.Mesh(new THREE.SphereGeometry(0.42, 14, 12), warmLedMat);
+  lampShade.position.set(99.8, roofY + 3.45, 104.0);
+  const lampArm = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.05, 0.05), chromeMat);
+  lampArm.position.set(100.2, roofY + 3.68, 104.3);
+  lampArm.rotation.y = 0.6;
+  group.add(lampBase, lampPole, lampShade, lampArm);
+
+  // Ceiling warm chandelier bars over living room
+  for (const lz of [89, 95, 101]) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.14, 0.22), warmLedMat);
+    bar.position.set(93.5, roofY + phH - 0.55, lz);
     group.add(bar);
   }
 
-  // Indoor architectural corner planter tree
-  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.68, 1.0, 10), obsidianMat);
-  pot.position.set(84.2, roofY + 0.7, 101.6);
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 2.8, 8), new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.9 }));
-  trunk.position.set(84.2, roofY + 2.4, 101.6);
-  const leaves = new THREE.Mesh(new THREE.IcosahedronGeometry(1.85, 1), foliageLightMat);
-  leaves.position.set(84.2, roofY + 4.1, 101.6);
-  group.add(pot, trunk, leaves);
+  // Indoor architectural greenery
+  addIndoorTree(81.6, roofY + 0.24, 108.4, 1.05);
+  addIndoorTree(103.8, roofY + 0.24, 83.2, 0.85);
 
-  // Interactive Tactical Mission & Garage Terminal Desk (between lounge & stairs)
-  const terminalPos = new THREE.Vector3(86.2, roofY + 0.24, 83.2);
-  const desk = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.25, 4.4), obsidianMat);
+  // Interactive Tactical Mission & Garage Terminal Desk (relocated clear of elevator bay, stairs & sliding door!)
+  const terminalPos = new THREE.Vector3(97.8, roofY + 0.24, 84.2);
+  const desk = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.25, 1.8), obsidianMat);
   desk.position.set(terminalPos.x, roofY + 0.82, terminalPos.z);
   const termTex = makeMonitorTexture('SAFE - 01', 'GARAGE · MISSIONS · HOME', '#34d399');
   disposables.push(termTex);
@@ -620,71 +844,401 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     new THREE.PlaneGeometry(3.6, 1.65),
     new THREE.MeshBasicMaterial({ map: termTex, side: THREE.DoubleSide, toneMapped: false })
   );
-  termScreen.position.set(terminalPos.x - 0.1, roofY + 2.55, terminalPos.z);
-  termScreen.rotation.y = -Math.PI * 0.5;
-  const termRing = new THREE.Mesh(new THREE.TorusGeometry(2.35, 0.065, 6, 32), cyanGlowMat);
+  termScreen.position.set(terminalPos.x, roofY + 2.55, terminalPos.z + 0.12);
+  const termRing = new THREE.Mesh(new THREE.TorusGeometry(2.25, 0.06, 6, 32), cyanGlowMat);
   termRing.rotation.x = Math.PI * 0.5;
   termRing.position.set(terminalPos.x, roofY + 0.28, terminalPos.z);
   group.add(desk, termScreen, termRing);
 
   // ------------------------------------------------------------------
-  // 5. Internal Walkable Stairs + Upper Mezzanine Observation Deck
-  //    Stairs climb smoothly east from x=79 (roofY) to x=91 (roofY + 4.4)
-  //    along z: [68..73]
+  // 7. Ground Floor — Modern Cyber-Kitchen & Dining (x: [104..121], z: [82..111])
   // ------------------------------------------------------------------
-  const mezzY = roofY + 4.4;
+  const kitchenTile = new THREE.Mesh(new THREE.BoxGeometry(17.2, 0.04, 29.0), darkTileMat);
+  kitchenTile.position.set(112.8, roofY + 0.26, 97.0);
+  kitchenTile.receiveShadow = true;
+  group.add(kitchenTile);
+
+  // South Kitchen Counter Run (z: 109.5, x: [108.4..120.2]) — clear of fridge on left
+  const counterBase = new THREE.Mesh(new THREE.BoxGeometry(11.8, 1.38, 2.0), cabinetMat);
+  counterBase.position.set(114.3, roofY + 0.93, 109.6);
+  const counterTop = new THREE.Mesh(new THREE.BoxGeometry(12.1, 0.14, 2.2), marbleMat);
+  counterTop.position.set(114.3, roofY + 1.66, 109.6);
+  const backsplash = new THREE.Mesh(new THREE.BoxGeometry(12.1, 1.9, 0.18), marbleMat);
+  backsplash.position.set(114.3, roofY + 2.65, 110.62);
+  const underCabLed = new THREE.Mesh(new THREE.BoxGeometry(11.2, 0.06, 0.08), warmLedMat);
+  underCabLed.position.set(114.3, roofY + 3.45, 110.0);
+  const upperCabs = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.4, 1.15), cabinetMat);
+  upperCabs.position.set(110.3, roofY + 4.2, 110.15);
+  const upperCabsR = new THREE.Mesh(new THREE.BoxGeometry(4.0, 1.4, 1.15), cabinetMat);
+  upperCabsR.position.set(118.2, roofY + 4.2, 110.15);
+  group.add(counterBase, counterTop, backsplash, underCabLed, upperCabs, upperCabsR);
+
+  // Double-Door Stainless Smart Fridge (x: 106.4, z: 109.4) — prominent & detailed!
+  const fridgeBody = new THREE.Mesh(new THREE.BoxGeometry(2.65, 3.65, 2.2), obsidianMat);
+  fridgeBody.position.set(106.4, roofY + 2.08, 109.6);
+  const fridgeDoorL = new THREE.Mesh(new THREE.BoxGeometry(1.26, 2.42, 0.18), stainlessMat);
+  fridgeDoorL.position.set(105.73, roofY + 2.64, 108.45);
+  const fridgeDoorR = new THREE.Mesh(new THREE.BoxGeometry(1.26, 2.42, 0.18), stainlessMat);
+  fridgeDoorR.position.set(107.07, roofY + 2.64, 108.45);
+  const freezerDrawer = new THREE.Mesh(new THREE.BoxGeometry(2.58, 1.05, 0.18), stainlessMat);
+  freezerDrawer.position.set(106.4, roofY + 0.85, 108.45);
+  const handleL = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.28, 8), chromeMat);
+  handleL.position.set(106.2, roofY + 2.6, 108.28);
+  const handleR = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.28, 8), chromeMat);
+  handleR.position.set(106.6, roofY + 2.6, 108.28);
+  const handleF = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.5, 8), chromeMat);
+  handleF.rotation.z = Math.PI * 0.5;
+  handleF.position.set(106.4, roofY + 1.18, 108.28);
+  const fridgeScreenTex = makeMonitorTexture('FRESH 3°C', 'ICE · WATER · LIST', '#38bdf8', '#0a1628');
+  disposables.push(fridgeScreenTex);
+  const fridgeScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.72, 0.92),
+    new THREE.MeshBasicMaterial({ map: fridgeScreenTex, toneMapped: false })
+  );
+  fridgeScreen.position.set(107.12, roofY + 2.75, 108.35);
+  fridgeScreen.rotation.y = Math.PI;
+  const iceAlcove = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.62, 0.1), obsidianMat);
+  iceAlcove.position.set(105.68, roofY + 2.55, 108.37);
+  group.add(fridgeBody, fridgeDoorL, fridgeDoorR, freezerDrawer, handleL, handleR, handleF, fridgeScreen, iceAlcove);
+
+  // Induction Cooktop, Built-In Oven & Brushed-Steel Range Hood (x: 114.2)
+  const cooktop = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.05, 1.4), obsidianMat);
+  cooktop.position.set(114.2, roofY + 1.75, 109.55);
+  group.add(cooktop);
+  const burnerMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false });
+  [
+    [113.65, 109.25], [114.75, 109.25], [113.65, 109.85], [114.75, 109.85],
+  ].forEach(([bx, bz]) => {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.025, 6, 20), burnerMat);
+    ring.rotation.x = Math.PI * 0.5;
+    ring.position.set(bx, roofY + 1.78, bz);
+    group.add(ring);
+  });
+  const ovenDoor = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.0, 0.1), obsidianMat);
+  ovenDoor.position.set(114.2, roofY + 0.92, 108.58);
+  const ovenHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.5, 8), chromeMat);
+  ovenHandle.rotation.z = Math.PI * 0.5;
+  ovenHandle.position.set(114.2, roofY + 1.32, 108.45);
+  const hoodCanopy = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.35, 1.85), stainlessMat);
+  hoodCanopy.position.set(114.2, roofY + 4.1, 109.65);
+  const hoodChimney = new THREE.Mesh(new THREE.BoxGeometry(0.95, 4.9, 0.85), stainlessMat);
+  hoodChimney.position.set(114.2, roofY + 6.6, 109.95);
+  group.add(ovenDoor, ovenHandle, hoodCanopy, hoodChimney);
+
+  // Espresso Machine (x: 110.2)
+  const espBody = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.72, 0.72), obsidianMat);
+  espBody.position.set(110.2, roofY + 2.09, 109.8);
+  const espAccent = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.12, 0.06), chromeMat);
+  espAccent.position.set(110.2, roofY + 2.28, 109.42);
+  group.add(espBody, espAccent);
+
+  // Undermount Kitchen Sink & Curved Chrome Gooseneck Faucet (x: 118.2)
+  const sinkBasin = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.06, 1.25), obsidianMat);
+  sinkBasin.position.set(118.2, roofY + 1.73, 109.5);
+  const faucetCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(118.2, roofY + 1.75, 110.2),
+    new THREE.Vector3(118.2, roofY + 2.38, 110.2),
+    new THREE.Vector3(118.2, roofY + 2.52, 109.85),
+    new THREE.Vector3(118.2, roofY + 2.22, 109.58),
+  ]);
+  const faucet = new THREE.Mesh(new THREE.TubeGeometry(faucetCurve, 14, 0.04, 8, false), chromeMat);
+  const soapBottle = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.28, 8), porcelainMat);
+  soapBottle.position.set(119.2, roofY + 1.88, 110.0);
+  group.add(sinkBasin, faucet, soapBottle);
+
+  // Waterfall Marble Kitchen Island + 3 Bar Stools + Linear Pendant Lights
+  const islandBody = new THREE.Mesh(new THREE.BoxGeometry(9.6, 1.42, 2.2), walnutMat);
+  islandBody.position.set(113.0, roofY + 0.95, 103.5);
+  const islandTop = new THREE.Mesh(new THREE.BoxGeometry(10.2, 0.16, 2.85), marbleMat);
+  islandTop.position.set(113.0, roofY + 1.72, 103.5);
+  const islandSideL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.5, 2.85), marbleMat);
+  islandSideL.position.set(107.98, roofY + 0.98, 103.5);
+  const islandSideR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.5, 2.85), marbleMat);
+  islandSideR.position.set(118.02, roofY + 0.98, 103.5);
+  const islandLed = new THREE.Mesh(new THREE.BoxGeometry(9.5, 0.08, 0.08), cyanGlowMat);
+  islandLed.position.set(113.0, roofY + 0.3, 102.35);
+  group.add(islandBody, islandTop, islandSideL, islandSideR, islandLed);
+
+  [110.2, 113.0, 115.8].forEach((sx) => {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.24, 1.05, 10), obsidianMat);
+    leg.position.set(sx, roofY + 0.78, 101.4);
+    const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.42, 0.16, 14), sofaMat);
+    seat.position.set(sx, roofY + 1.32, 101.4);
+    const wire = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 4.4, 6), obsidianMat);
+    wire.position.set(sx, roofY + 6.8, 103.5);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 10), warmLedMat);
+    bulb.position.set(sx, roofY + 4.55, 103.5);
+    group.add(leg, seat, wire, bulb);
+  });
+
+  // Dining Table & 4 Chairs facing panoramic East Balcony opening
+  const diningTop = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.14, 7.2), walnutMat);
+  diningTop.position.set(112.5, roofY + 1.42, 92.5);
+  for (const [lx, lz] of [
+    [111.2, 89.6], [113.8, 89.6], [111.2, 95.4], [113.8, 95.4],
+  ]) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.06, 1.15, 8), obsidianMat);
+    leg.position.set(lx, roofY + 0.82, lz);
+    group.add(leg);
+  }
+  const fruitBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.28, 0.22, 12), porcelainMat);
+  fruitBowl.position.set(112.5, roofY + 1.6, 92.5);
+  const diningPendant = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 4.8), warmLedMat);
+  diningPendant.position.set(112.5, roofY + 4.9, 92.5);
+  group.add(diningTop, fruitBowl, diningPendant);
+
+  for (const side of [-1, 1]) {
+    for (const czOff of [90.8, 94.2]) {
+      const cxPos = 112.5 + side * 2.15;
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.14, 0.85), sofaMat);
+      seat.position.set(cxPos, roofY + 0.92, czOff);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.9, 0.85), sofaMat);
+      back.position.set(cxPos + side * 0.36, roofY + 1.38, czOff);
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.26, 0.65, 8), obsidianMat);
+      base.position.set(cxPos, roofY + 0.56, czOff);
+      group.add(seat, back, base);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 8. Ground Floor — Luxury Spa Bathroom (x: [78.6..87.8], z: [54.4..69.0])
+  //    Frosted-glass partition walls + wide open doorway facing south at x: 81.6..85.2
+  // ------------------------------------------------------------------
+  const bathFloor = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.05, 14.6), bathTileMat);
+  bathFloor.position.set(83.2, roofY + 0.26, 61.7);
+  bathFloor.receiveShadow = true;
+  group.add(bathFloor);
+
+  // Bathroom acoustic ceiling slab (clean separation below mezzanine roof line)
+  const bathCeiling = new THREE.Mesh(new THREE.BoxGeometry(9.5, 0.28, 14.8), warmWallMat);
+  bathCeiling.position.set(83.2, roofY + 4.15, 61.7);
+  const bathLedStrip = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.08, 0.18), cyanGlowMat);
+  bathLedStrip.position.set(83.2, roofY + 3.98, 61.7);
+  group.add(bathCeiling, bathLedStrip);
+
+  // Frosted glass partition east wall (separating bathroom from stairs) & south wall with open doorway
+  const bathEastWall = new THREE.Mesh(new THREE.BoxGeometry(0.28, 4.0, 14.6), frostedGlassMat);
+  bathEastWall.position.set(87.8, roofY + 2.24, 61.7);
+  const bathSouthL = new THREE.Mesh(new THREE.BoxGeometry(3.0, 4.0, 0.28), frostedGlassMat);
+  bathSouthL.position.set(80.1, roofY + 2.24, 69.0);
+  const bathSouthR = new THREE.Mesh(new THREE.BoxGeometry(2.6, 4.0, 0.28), frostedGlassMat);
+  bathSouthR.position.set(86.5, roofY + 2.24, 69.0);
+  const bathDoorHeader = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.55, 0.34), obsidianMat);
+  bathDoorHeader.position.set(83.4, roofY + 3.95, 69.0);
+  group.add(bathEastWall, bathSouthL, bathSouthR, bathDoorHeader);
+
+  // Sculpted Porcelain Toilet (x: 80.5, z: 57.4, facing east)
+  const toiletGroup = new THREE.Group();
+  toiletGroup.position.set(80.2, roofY + 0.28, 57.4);
+  const toiletPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.42, 0.68, 16), porcelainMat);
+  toiletPedestal.scale.set(1.35, 1, 0.92);
+  toiletPedestal.position.set(0.55, 0.34, 0);
+  const toiletBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.36, 0.48, 20), porcelainMat);
+  toiletBowl.scale.set(1.28, 1, 0.92);
+  toiletBowl.position.set(0.68, 0.66, 0);
+  const toiletSeat = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.08, 10, 22), porcelainMat);
+  toiletSeat.rotation.x = Math.PI * 0.5;
+  toiletSeat.scale.set(1.24, 0.9, 1);
+  toiletSeat.position.set(0.68, 0.92, 0);
+  const toiletLid = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 0.07, 18), porcelainMat);
+  toiletLid.scale.set(1.18, 1, 0.92);
+  toiletLid.rotation.z = 1.42;
+  toiletLid.position.set(0.18, 1.38, 0);
+  const toiletTank = new THREE.Mesh(new THREE.BoxGeometry(0.58, 1.25, 0.98), porcelainMat);
+  toiletTank.position.set(-0.2, 1.18, 0);
+  const toiletTankCap = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.1, 1.04), porcelainMat);
+  toiletTankCap.position.set(-0.2, 1.82, 0);
+  const flushBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.06, 12), chromeMat);
+  flushBtn.position.set(-0.2, 1.88, 0);
+  const tpBar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.32, 8), chromeMat);
+  tpBar.rotation.x = Math.PI * 0.5;
+  tpBar.position.set(0.42, 1.08, 0.85);
+  const tpRoll = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.24, 12), porcelainMat);
+  tpRoll.rotation.x = Math.PI * 0.5;
+  tpRoll.position.set(0.42, 1.08, 0.85);
+  toiletGroup.add(toiletPedestal, toiletBowl, toiletSeat, toiletLid, toiletTank, toiletTankCap, flushBtn, tpBar, tpRoll);
+  group.add(toiletGroup);
+
+  // Floating Vanity Sink & Backlit LED Mirror (x: 79.8, z: 63.4, facing east)
+  const vanityCab = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.05, 3.8), walnutMat);
+  vanityCab.position.set(79.6, roofY + 1.18, 63.4);
+  const vanityTop = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.14, 3.92), marbleMat);
+  vanityTop.position.set(79.6, roofY + 1.74, 63.4);
+  const sinkVessel = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.42, 0.34, 20), porcelainMat);
+  sinkVessel.position.set(79.72, roofY + 1.94, 63.4);
+  const sinkFaucet = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.46, 10), chromeMat);
+  sinkFaucet.position.set(79.16, roofY + 2.02, 63.4);
+  const sinkSpout = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.05, 0.06), chromeMat);
+  sinkSpout.position.set(79.32, roofY + 2.22, 63.4);
+  const mirrorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.05, 3.1), new THREE.MeshBasicMaterial({ color: 0xe0f2fe, toneMapped: false }));
+  mirrorFrame.position.set(78.66, roofY + 3.0, 63.4);
+  const mirrorPane = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.88, 2.92), coolMirrorMat);
+  mirrorPane.position.set(78.68, roofY + 3.0, 63.4);
+  const towelStack = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.28, 0.72), sofaMat);
+  towelStack.position.set(79.65, roofY + 1.94, 64.65);
+  group.add(vanityCab, vanityTop, sinkVessel, sinkFaucet, sinkSpout, mirrorFrame, mirrorPane, towelStack);
+
+  // Walk-in Glass Rain Shower (x: [84.4..87.5], z: [54.8..59.8])
+  const showerPan = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.14, 5.0), darkTileMat);
+  showerPan.position.set(85.9, roofY + 0.34, 57.3);
+  const showerDrain = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.04, 12), chromeMat);
+  showerDrain.position.set(85.9, roofY + 0.42, 57.3);
+  const showerGlass = new THREE.Mesh(new THREE.BoxGeometry(0.12, 3.45, 3.4), glassMat);
+  showerGlass.position.set(84.35, roofY + 2.05, 56.5);
+  const showerPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.85, 8), chromeMat);
+  showerPipe.rotation.x = Math.PI * 0.5;
+  showerPipe.position.set(86.0, roofY + 3.25, 55.1);
+  const showerHead = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.08, 18), chromeMat);
+  showerHead.position.set(86.0, roofY + 3.18, 55.5);
+  const mixerValve = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.12, 12), chromeMat);
+  mixerValve.rotation.x = Math.PI * 0.5;
+  mixerValve.position.set(86.0, roofY + 2.05, 54.68);
+  const bathMat = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.06, 1.15), blanketMat);
+  bathMat.position.set(85.6, roofY + 0.3, 60.9);
+  group.add(showerPan, showerDrain, showerGlass, showerPipe, showerHead, mixerValve, bathMat);
+
+  // ------------------------------------------------------------------
+  // 9. Ground Floor — East Office / Study Nook (under mezzanine)
+  //    x: [104..121], z: [55..76]
+  // ------------------------------------------------------------------
+  const officeRug = new THREE.Mesh(new THREE.BoxGeometry(11.0, 0.04, 10.0), rugMat);
+  officeRug.position.set(112.5, roofY + 0.26, 62.5);
+  const offDesk = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.16, 2.0), walnutMat);
+  offDesk.position.set(112.5, roofY + 1.48, 58.6);
+  const offLegL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.18, 1.8), obsidianMat);
+  offLegL.position.set(110.5, roofY + 0.85, 58.6);
+  const offLegR = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.18, 1.8), obsidianMat);
+  offLegR.position.set(114.5, roofY + 0.85, 58.6);
+  const offMonTex = makeMonitorTexture('MARKETS', 'CYBER CORP +4.2%', '#38bdf8');
+  disposables.push(offMonTex);
+  for (const mx of [111.55, 113.45]) {
+    const mon = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.92, 0.08), obsidianMat);
+    mon.position.set(mx, roofY + 2.24, 58.2);
+    const scr = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.52, 0.8),
+      new THREE.MeshBasicMaterial({ map: offMonTex, toneMapped: false })
+    );
+    scr.position.set(mx, roofY + 2.24, 58.26);
+    group.add(mon, scr);
+  }
+  // Office swivel chair
+  const oChairSeat = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.18, 1.05), obsidianMat);
+  oChairSeat.position.set(112.5, roofY + 0.95, 60.8);
+  const oChairBack = new THREE.Mesh(new THREE.BoxGeometry(1.02, 1.25, 0.18), obsidianMat);
+  oChairBack.position.set(112.5, roofY + 1.62, 61.32);
+  const oChairStem = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.36, 0.65, 10), chromeMat);
+  oChairStem.position.set(112.5, roofY + 0.58, 60.8);
+  // Bookshelf along east study wall
+  const shelfFrame = new THREE.Mesh(new THREE.BoxGeometry(1.1, 3.6, 8.6), obsidianMat);
+  shelfFrame.position.set(120.5, roofY + 2.04, 65.5);
+  group.add(officeRug, offDesk, offLegL, offLegR, oChairSeat, oChairBack, oChairStem, shelfFrame);
+  for (let sy = 0; sy < 4; sy++) {
+    const bookRow = new THREE.Mesh(
+      new THREE.BoxGeometry(0.75, 0.42, 7.6),
+      new THREE.MeshStandardMaterial({ color: sy % 2 === 0 ? 0x38bdf8 : 0xd97706, roughness: 0.72 })
+    );
+    bookRow.position.set(120.1, roofY + 0.95 + sy * 0.85, 65.5);
+    group.add(bookRow);
+  }
+
+  // ------------------------------------------------------------------
+  // 10. Grand Unobstructed Internal Staircase (Climbing NORTH from Sitting Room!)
+  //     x: [88..94] (6m wide!), z: 80 (ground) -> 68 (mezzY = roofY + 4.4)
+  // ------------------------------------------------------------------
   const stepCount = 12;
   for (let i = 0; i < stepCount; i++) {
     const t = (i + 0.5) / stepCount;
-    const step = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.28, 4.2), obsidianMat);
-    step.position.set(79 + t * 12, roofY + 0.24 + t * 4.16, 70.5);
-    const treadLed = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 3.8), warmLedMat);
-    treadLed.position.set(79 + t * 12 - 0.46, roofY + 0.38 + t * 4.16, 70.5);
-    group.add(step, treadLed);
+    const zPos = 80 - t * 12; // Climbing NORTH!
+    const yPos = roofY + 0.24 + t * 4.16;
+    const tread = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.26, 1.08), obsidianMat);
+    tread.position.set(91, yPos, zPos);
+    const treadLed = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.06, 0.1), warmLedMat);
+    treadLed.position.set(91, yPos + 0.14, zPos + 0.48);
+    group.add(tread, treadLed);
+  }
+  // Angled side stringer glass handrails ONLY on x=88.1 and x=93.9 (both ends 100% open!)
+  for (const sx of [88.1, 93.9]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 12.8), trussMat);
+    rail.position.set(sx, roofY + 3.45, 74);
+    rail.rotation.x = Math.atan2(4.16, 12);
+    const glassBal = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.25, 12.4), glassMat);
+    glassBal.position.set(sx, roofY + 2.85, 74);
+    glassBal.rotation.x = Math.atan2(4.16, 12);
+    group.add(rail, glassBal);
   }
 
-  // Upper Mezzanine Slab (x: [91..105.6], z: [60.6..79.5])
-  const mezzSlab = new THREE.Mesh(new THREE.BoxGeometry(14.8, 0.42, 19.0), woodFloorMat);
-  mezzSlab.position.set(98.3, mezzY - 0.21, 70.0);
-  mezzSlab.receiveShadow = true;
-  group.add(mezzSlab);
+  // ------------------------------------------------------------------
+  // 11. Upper Mezzanine Master Suite & Tech Armory (mezzY = roofY + 4.4)
+  //     North main deck: x: [88..121.6], z: [54.4..68.2]
+  //     East overlook wing: x: [94.2..121.6], z: [68.2..77.2]
+  // ------------------------------------------------------------------
+  const mezzNorth = new THREE.Mesh(new THREE.BoxGeometry(33.8, 0.42, 13.8), woodFloorMat);
+  mezzNorth.position.set(104.8, mezzY - 0.21, 61.3);
+  mezzNorth.receiveShadow = true;
+  const mezzEast = new THREE.Mesh(new THREE.BoxGeometry(27.4, 0.42, 9.0), woodFloorMat);
+  mezzEast.position.set(107.9, mezzY - 0.21, 72.7);
+  mezzEast.receiveShadow = true;
+  group.add(mezzNorth, mezzEast);
 
-  // Mezzanine glass railing overlooking the lower lounge & holotable
-  addGlassRail(98.3, 79.3, 14.4, true, mezzY);
-  addGlassRail(91.1, 64.2, 6.8, false, mezzY);
-  addGlassRail(91.1, 76.2, 6.4, false, mezzY);
+  // Glass overlook railings protecting every open mezzanine edge (leaving top of stairs x: 88..94, z=68 WIDE OPEN!)
+  addGlassRail(107.9, 77.1, 27.2, true, mezzY);
+  addGlassRail(94.2, 72.7, 9.0, false, mezzY);
+  addGlassRail(88.2, 61.3, 13.6, false, mezzY);
 
-  // Futuristic Bed / Recharging Pod on the Upper Mezzanine
-  const bedPos = new THREE.Vector3(101.2, mezzY, 66.2);
-  const bedBase = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.55, 6.8), obsidianMat);
+  // Master Rest Pod Bed on Upper Mezzanine East Wing
+  const bedPos = new THREE.Vector3(114.6, mezzY, 63.0);
+  const bedRug = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.04, 9.6), rugMat);
+  bedRug.position.set(113.8, mezzY + 0.02, 63.0);
+  const bedBase = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.56, 7.2), obsidianMat);
   bedBase.position.set(bedPos.x, mezzY + 0.28, bedPos.z);
-  const mattress = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.42, 6.1), sofaMat);
+  const mattress = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.44, 6.5), sofaMat);
   mattress.position.set(bedPos.x, mezzY + 0.72, bedPos.z);
-  const podHead = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.5, 6.8), trussMat);
-  podHead.position.set(103.8, mezzY + 0.9, bedPos.z);
-  const podLed = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 6.2), cyanGlowMat);
-  podLed.position.set(103.3, mezzY + 1.45, bedPos.z);
-  const bedPillow = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.22, 3.8), new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.9 }));
-  bedPillow.position.set(102.7, mezzY + 0.98, bedPos.z);
+  const blanket = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.16, 6.62), blanketMat);
+  blanket.position.set(bedPos.x - 0.9, mezzY + 0.94, bedPos.z);
+  const podHead = new THREE.Mesh(new THREE.BoxGeometry(0.85, 1.85, 7.4), trussMat);
+  podHead.position.set(117.7, mezzY + 1.05, bedPos.z);
+  const podLed = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 6.8), cyanGlowMat);
+  podLed.position.set(117.22, mezzY + 1.78, bedPos.z);
+  const bedPillow = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.24, 2.3), porcelainMat);
+  bedPillow.position.set(116.5, mezzY + 1.0, bedPos.z - 1.45);
+  const bedPillow2 = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.24, 2.3), porcelainMat);
+  bedPillow2.position.set(116.5, mezzY + 1.0, bedPos.z + 1.45);
+  // Nightstands + glowing bedside lamps
+  for (const nz of [58.4, 67.6]) {
+    const ns = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.85, 1.2), walnutMat);
+    ns.position.set(116.8, mezzY + 0.42, nz);
+    const lShade = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.42, 12), warmLedMat);
+    lShade.position.set(116.8, mezzY + 1.12, nz);
+    group.add(ns, lShade);
+  }
   const bedSignTex = makeMonitorTexture('REST POD', 'SLEEP · ADVANCE +6H', '#fbbf24');
   disposables.push(bedSignTex);
   const bedSign = new THREE.Mesh(
     new THREE.PlaneGeometry(2.2, 0.85),
     new THREE.MeshBasicMaterial({ map: bedSignTex, toneMapped: false })
   );
-  bedSign.position.set(103.36, mezzY + 2.35, bedPos.z);
+  bedSign.position.set(117.2, mezzY + 2.55, bedPos.z);
   bedSign.rotation.y = -Math.PI * 0.5;
   const bedBeaconRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.85, 0.04, 6, 24),
+    new THREE.TorusGeometry(0.88, 0.04, 6, 24),
     new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.65, toneMapped: false })
   );
   bedBeaconRing.rotation.x = Math.PI * 0.5;
-  bedBeaconRing.position.set(97.3, mezzY + 0.05, bedPos.z);
-  group.add(bedBase, mattress, podHead, podLed, bedPillow, bedSign, bedBeaconRing);
+  bedBeaconRing.position.set(110.2, mezzY + 0.05, bedPos.z);
+  group.add(bedRug, bedBase, mattress, blanket, podHead, podLed, bedPillow, bedPillow2, bedSign, bedBeaconRing);
+
+  // Upper Mezzanine Overlook Reading Chairs
+  for (const lx of [106.5, 112.5]) {
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.62, 1.5), sofaMat);
+    seat.position.set(lx, mezzY + 0.32, 73.2);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.1, 0.3), sofaMat);
+    back.position.set(lx, mezzY + 0.72, 73.85);
+    group.add(seat, back);
+  }
 
   // Illuminated 3D Tech-Stack Wardrobe / Gear Locker on Upper Mezzanine North Wall
-  const wardrobeCenter = new THREE.Vector3(94.6, mezzY, 61.3);
-  const wardrobePos = new THREE.Vector3(94.6, mezzY, 62.6);
+  const wardrobeCenter = new THREE.Vector3(96.5, mezzY, 55.6);
+  const wardrobePos = new THREE.Vector3(96.5, mezzY, 57.0);
   const wardW = 5.6;
   const wardD = 1.3;
   const wardH = 3.6;
@@ -706,7 +1260,6 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   wardHeader.position.set(wardrobeCenter.x, mezzY + wardH + 0.52, wardrobeCenter.z + 0.55);
   group.add(wardHeader);
 
-  // 3 lit recessed glass display bays: Weapons (left), Suits/Gloves (center), Tech Modules (right)
   const bayOffsetsX = [-1.68, 0, 1.68];
   const bayColors = [0x34d399, 0x38bdf8, 0xfbbf24];
   const bayGlassMat = new THREE.MeshPhysicalMaterial({
@@ -767,7 +1320,6 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     }
     wardrobeSpinItems.length = 0;
 
-    // Bay 0 (Left): Owned Weapons mounted inside left glass bay
     const wList = ownedWeapons.length > 0 ? ownedWeapons : (['pistol'] as WeaponId[]);
     wList.slice(0, 3).forEach((wid, idx) => {
       const built = buildWeaponMesh(wid);
@@ -783,7 +1335,6 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
       if (isEquipped) wardrobeSpinItems.push(built.group);
     });
 
-    // Bay 1 (Center): Equipped Suit / Cybernetic Hands pair on pedestal
     const suitSpec = SUIT_TIERS.find((s) => s.id === equippedSuit) ?? SUIT_TIERS[0];
     const handPedestal = new THREE.Group();
     handPedestal.position.set(bayOffsetsX[1], 1.52, 0.16);
@@ -805,7 +1356,6 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     wardrobeDisplayGroup.add(handPedestal);
     wardrobeSpinItems.push(handPedestal);
 
-    // Subtle tier pips along center bay shelf reflecting owned suit count
     ownedSuits.forEach((sid, idx) => {
       const sSpec = SUIT_TIERS.find((t) => t.id === sid);
       const pip = new THREE.Mesh(
@@ -816,7 +1366,6 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
       wardrobeDisplayGroup.add(pip);
     });
 
-    // Bay 2 (Right): Owned Tech Modules arranged on illuminated shelves
     TECH_MODULES.forEach((mod, idx) => {
       const owned = ownedTechModules.includes(mod.id);
       if (owned) {
@@ -826,23 +1375,563 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
         wardrobeDisplayGroup.add(mesh);
         wardrobeSpinItems.push(mesh);
       } else {
-        const slotPad = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.22, 0.24, 0.05, 12),
-          trussMat
-        );
+        const slotPad = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 0.05, 12), trussMat);
         slotPad.position.set(bayOffsetsX[2], 1.12 + idx * 0.56, 0.16);
         wardrobeDisplayGroup.add(slotPad);
       }
     });
   };
 
+  // ------------------------------------------------------------------
+  // 11B. Physical Two-Stop Sky Elevator (Penthouse PH <-> Ground Lobby G)
+  // ------------------------------------------------------------------
+  const elevX = 82.0;
+  const elevZ = 80.2;
+  const elevW = 4.6;
+  const elevD = 4.6;
+  const elevH = 3.9;
+  const elevFloorPH = roofY + 0.24;
+  const elevFloorG = groundY;
+  const elevDoorZ = elevZ + elevD * 0.5; // 82.5 (flush with enclosed ground lobby north wall!)
+  const elevatorCenter = new THREE.Vector3(elevX, elevFloorPH, elevZ);
+
+  const elevMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.34,
+    metalness: 0.82,
+  });
+  const elevDoorGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x7dd3fc,
+    roughness: 0.1,
+    metalness: 0.22,
+    transparent: true,
+    opacity: 0.56,
+    depthWrite: false,
+  });
+  const elevIndicatorPhTex = makeMonitorTexture('ELEVATOR · PH', 'RIDE TO GROUND LOBBY', '#38bdf8', '#06131f');
+  const elevIndicatorGTex = makeMonitorTexture('ELEVATOR · G', 'EXIT SOUTH TO PLAZA', '#34d399', '#061b18');
+  const elevPlazaTex = makeMonitorTexture('AEGIS RESIDENCES', 'LOBBY · 01', '#fbbf24', '#0b1220');
+  const lobbyDirTex = makeMonitorTexture('AEGIS TOWER', 'PH: SAFE-01 · G: LOBBY', '#38bdf8', '#08121f');
+  const lobbyConciergeTex = makeMonitorTexture('CONCIERGE', '24H CHECK-IN · ACCESS', '#fbbf24', '#16110a');
+  const secPodiumTex = makeMonitorTexture('SECURITY', 'SCANNER ACTIVE', '#34d399', '#061914');
+  const dummyElevTex1 = makeMonitorTexture('LIFT · B-02', 'RESIDENTS ONLY', '#94a3b8', '#0f172a');
+  const dummyElevTex2 = makeMonitorTexture('LIFT · B-03', 'SERVICE BAY', '#f59e0b', '#171108');
+  disposables.push(
+    elevIndicatorPhTex,
+    elevIndicatorGTex,
+    elevPlazaTex,
+    lobbyDirTex,
+    lobbyConciergeTex,
+    secPodiumTex,
+    dummyElevTex1,
+    dummyElevTex2
+  );
+
+  // Enclosed Luxury Ground-Floor Lobby Hall (x: [66.0..106.0], z: [82.5..105.6])
+  const lobbyMinX = 66.0;
+  const lobbyMaxX = 106.0;
+  const lobbyMinZ = 82.5;
+  const lobbyMaxZ = 105.6;
+  const lobbyW = lobbyMaxX - lobbyMinX; // 40.0
+  const lobbyD = lobbyMaxZ - lobbyMinZ; // 23.1
+  const lobbyCenterX = (lobbyMinX + lobbyMaxX) * 0.5; // 86.0
+  const lobbyCenterZ = (lobbyMinZ + lobbyMaxZ) * 0.5; // 94.05
+  const lobbyDoorCenterX = elevX; // 82.0 aligned straight with elevator!
+  const lobbyDoorOpenW = 7.6; // opening x: [78.2..85.8]
+
+  const lobbyFloorSlab = new THREE.Mesh(new THREE.BoxGeometry(shaftW + 2, 0.28, shaftD + 2), darkTileMat);
+  lobbyFloorSlab.position.set(shaftCenterX, groundY - 0.14, shaftCenterZ);
+  lobbyFloorSlab.receiveShadow = true;
+  const lobbyCeiling = new THREE.Mesh(new THREE.BoxGeometry(shaftW, 0.35, shaftD), obsidianMat);
+  lobbyCeiling.position.set(shaftCenterX, lobbyCeilingY, shaftCenterZ);
+  group.add(lobbyFloorSlab, lobbyCeiling);
+
+  // Polished warm marble hall floor & center slate runner straight from elevator to sliding doors
+  const lobbyMarbleMat = new THREE.MeshStandardMaterial({
+    color: 0xd9d5cc,
+    roughness: 0.22,
+    metalness: 0.08,
+  });
+  const lobbyGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x93c5fd,
+    roughness: 0.08,
+    metalness: 0.16,
+    transparent: true,
+    opacity: 0.34,
+    depthWrite: false,
+  });
+  const lobbyLeatherMat = new THREE.MeshStandardMaterial({
+    color: 0x5c3c28,
+    roughness: 0.56,
+    metalness: 0.08,
+  });
+  const lobbySofaMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.82,
+    metalness: 0.06,
+  });
+  const brassTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xd4a455,
+    roughness: 0.28,
+    metalness: 0.85,
+  });
+
+  const hallFloor = new THREE.Mesh(new THREE.BoxGeometry(lobbyW, 0.04, lobbyD), lobbyMarbleMat);
+  hallFloor.position.set(lobbyCenterX, groundY + 0.02, lobbyCenterZ);
+  hallFloor.receiveShadow = true;
+  const hallRunner = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.05, lobbyD - 0.4), darkTileMat);
+  hallRunner.position.set(elevX, groundY + 0.026, lobbyCenterZ);
+  group.add(hallFloor, hallRunner);
+
+  for (const side of [-2.22, 2.22]) {
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.04, lobbyD - 0.6), warmLedMat);
+    strip.position.set(elevX + side, groundY + 0.04, lobbyCenterZ);
+    group.add(strip);
+  }
+
+  // Coffered warm architectural ceiling baffles & recessed LED light strips
+  for (let bz = 85.4; bz <= 103.4; bz += 3.6) {
+    const baffle = new THREE.Mesh(new THREE.BoxGeometry(lobbyW - 1.2, 0.28, 0.42), walnutMat);
+    baffle.position.set(lobbyCenterX, lobbyCeilingY - 0.3, bz);
+    group.add(baffle);
+    if (bz > 86 && bz < 103) {
+      const ledBar = new THREE.Mesh(new THREE.BoxGeometry(lobbyW - 8.0, 0.08, 0.16), warmLedMat);
+      ledBar.position.set(lobbyCenterX, lobbyCeilingY - 0.22, bz + 1.8);
+      group.add(ledBar);
+    }
+  }
+
+  // Balanced indoor lobby lighting (3 lights total for smooth mobile FPS)
+  const lobbyLight1 = new THREE.PointLight(0xffe8c2, 3.4, 34);
+  lobbyLight1.position.set(elevX, 4.9, 89.5);
+  const lobbyLight2 = new THREE.PointLight(0xffe0b2, 3.2, 32);
+  lobbyLight2.position.set(96.0, 4.9, 93.0);
+  const lobbyLight3 = new THREE.PointLight(0xe0f2fe, 2.6, 28);
+  lobbyLight3.position.set(elevX, 4.9, 102.5);
+  group.add(lobbyLight1, lobbyLight2, lobbyLight3);
+
+  // Outer tower structural piers outside the enclosed lobby walls
+  [
+    [61.2, 61.2], [110.8, 61.2], [61.2, 104.8], [110.8, 104.8],
+  ].forEach(([px, pz]) => {
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(2.2, lobbyCeilingY, 2.2), obsidianMat);
+    pier.position.set(px, lobbyCeilingY * 0.5, pz);
+    const pierStrip = new THREE.Mesh(new THREE.BoxGeometry(0.18, lobbyCeilingY - 0.4, 0.18), cyanGlowMat);
+    pierStrip.position.set(px + (px < 86 ? 1.12 : -1.12), lobbyCeilingY * 0.5, pz + 1.0);
+    group.add(pier, pierStrip);
+  });
+
+  // North Architectural Elevator Bank Wall (flush at z = 82.5, flanking working elevator x: 79.7..84.3)
+  const northBankL = new THREE.Mesh(new THREE.BoxGeometry(13.6, lobbyCeilingY, 0.48), warmWallMat);
+  northBankL.position.set(72.8, lobbyCeilingY * 0.5, lobbyMinZ - 0.16);
+  const northBankR = new THREE.Mesh(new THREE.BoxGeometry(21.6, lobbyCeilingY, 0.48), warmWallMat);
+  northBankR.position.set(95.2, lobbyCeilingY * 0.5, lobbyMinZ - 0.16);
+  group.add(northBankL, northBankR);
+
+  // Decorative vertical walnut slats on North wall
+  for (let sx = 66.8; sx <= 105.2; sx += 1.2) {
+    if (sx > 71.8 && sx < 76.6) continue;
+    if (sx > 79.2 && sx < 84.8) continue;
+    if (sx > 87.4 && sx < 92.2) continue;
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.24, lobbyCeilingY - 0.4, 0.14), walnutMat);
+    slat.position.set(sx, lobbyCeilingY * 0.5, lobbyMinZ + 0.12);
+    group.add(slat);
+  }
+
+  // Two decorative flanking brushed-steel elevator bays (B-02 & B-03)
+  const addStaticElevatorBay = (bx: number, tex: THREE.CanvasTexture) => {
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(4.0, 4.3, 0.24), obsidianMat);
+    frame.position.set(bx, groundY + 2.15, lobbyMinZ + 0.1);
+    const doorL = new THREE.Mesh(new THREE.BoxGeometry(1.52, 3.65, 0.12), stainlessMat);
+    doorL.position.set(bx - 0.78, groundY + 1.84, lobbyMinZ + 0.18);
+    const doorR = new THREE.Mesh(new THREE.BoxGeometry(1.52, 3.65, 0.12), stainlessMat);
+    doorR.position.set(bx + 0.78, groundY + 1.84, lobbyMinZ + 0.18);
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.08, 0.16), brassTrimMat);
+    trim.position.set(bx, groundY + 3.72, lobbyMinZ + 0.2);
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.54), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+    sign.position.set(bx, groundY + 4.32, lobbyMinZ + 0.26);
+    group.add(frame, doorL, doorR, trim, sign);
+  };
+  addStaticElevatorBay(74.2, dummyElevTex1);
+  addStaticElevatorBay(89.8, dummyElevTex2);
+
+  // Directory screen (west) & Concierge backlit wall sign (east)
+  const dirScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.4, 1.5),
+    new THREE.MeshBasicMaterial({ map: lobbyDirTex, toneMapped: false })
+  );
+  dirScreen.position.set(69.2, groundY + 2.55, lobbyMinZ + 0.22);
+  const concSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(4.8, 1.35),
+    new THREE.MeshBasicMaterial({ map: lobbyConciergeTex, toneMapped: false })
+  );
+  concSign.position.set(97.0, groundY + 3.45, lobbyMinZ + 0.22);
+  group.add(dirScreen, concSign);
+
+  // Helper: Mullioned floor-to-ceiling curtain wall segment
+  const addCurtainWallZ = (wx: number, zStart: number, zEnd: number) => {
+    const len = zEnd - zStart;
+    const midZ = (zStart + zEnd) * 0.5;
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(0.18, lobbyCeilingY - 0.9, len), lobbyGlassMat);
+    glass.position.set(wx, groundY + 0.85 + (lobbyCeilingY - 0.9) * 0.5, midZ);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.88, len), obsidianMat);
+    base.position.set(wx, groundY + 0.44, midZ);
+    const topBar = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.35, len), obsidianMat);
+    topBar.position.set(wx, lobbyCeilingY - 0.2, midZ);
+    group.add(glass, base, topBar);
+    const segs = Math.max(2, Math.round(len / 4.6));
+    for (let i = 0; i <= segs; i++) {
+      const mz = zStart + (i / segs) * len;
+      const mull = new THREE.Mesh(new THREE.BoxGeometry(0.32, lobbyCeilingY, 0.24), obsidianMat);
+      mull.position.set(wx, lobbyCeilingY * 0.5, mz);
+      group.add(mull);
+    }
+  };
+  const addCurtainWallX = (wz: number, xStart: number, xEnd: number) => {
+    const len = xEnd - xStart;
+    const midX = (xStart + xEnd) * 0.5;
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(len, lobbyCeilingY - 0.9, 0.18), lobbyGlassMat);
+    glass.position.set(midX, groundY + 0.85 + (lobbyCeilingY - 0.9) * 0.5, wz);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(len, 0.88, 0.42), obsidianMat);
+    base.position.set(midX, groundY + 0.44, wz);
+    const topBar = new THREE.Mesh(new THREE.BoxGeometry(len, 0.35, 0.42), obsidianMat);
+    topBar.position.set(midX, lobbyCeilingY - 0.2, wz);
+    group.add(glass, base, topBar);
+    const segs = Math.max(2, Math.round(len / 4.2));
+    for (let i = 0; i <= segs; i++) {
+      const mx = xStart + (i / segs) * len;
+      const mull = new THREE.Mesh(new THREE.BoxGeometry(0.24, lobbyCeilingY, 0.32), obsidianMat);
+      mull.position.set(mx, lobbyCeilingY * 0.5, wz);
+      group.add(mull);
+    }
+  };
+
+  // Enclose West, East & South walls (leaving 7.6m central South portal open for automatic sliding glass doors!)
+  addCurtainWallZ(lobbyMinX, lobbyMinZ, lobbyMaxZ);
+  addCurtainWallZ(lobbyMaxX, lobbyMinZ, lobbyMaxZ);
+  addCurtainWallX(lobbyMaxZ, lobbyMinX, lobbyDoorCenterX - lobbyDoorOpenW * 0.5); // 66.0 .. 78.2
+  addCurtainWallX(lobbyMaxZ, lobbyDoorCenterX + lobbyDoorOpenW * 0.5, lobbyMaxX); // 85.8 .. 106.0
+
+  // Entrance Portal Frame, Exterior Canopy & Automatic Sliding Glass Doors
+  const portalHeader = new THREE.Mesh(new THREE.BoxGeometry(lobbyDoorOpenW + 1.8, 1.55, 0.72), obsidianMat);
+  portalHeader.position.set(lobbyDoorCenterX, lobbyCeilingY - 0.78, lobbyMaxZ);
+  const portalCanopy = new THREE.Mesh(new THREE.BoxGeometry(lobbyDoorOpenW + 5.2, 0.36, 3.8), obsidianMat);
+  portalCanopy.position.set(lobbyDoorCenterX, 4.45, lobbyMaxZ + 1.9);
+  const canopyLed = new THREE.Mesh(new THREE.BoxGeometry(lobbyDoorOpenW + 4.8, 0.08, 0.14), warmLedMat);
+  canopyLed.position.set(lobbyDoorCenterX, 4.24, lobbyMaxZ + 3.65);
+  const portalJambL = new THREE.Mesh(new THREE.BoxGeometry(0.68, lobbyCeilingY, 0.68), obsidianMat);
+  portalJambL.position.set(lobbyDoorCenterX - lobbyDoorOpenW * 0.5 - 0.15, lobbyCeilingY * 0.5, lobbyMaxZ);
+  const portalJambR = portalJambL.clone();
+  portalJambR.position.x = lobbyDoorCenterX + lobbyDoorOpenW * 0.5 + 0.15;
+  const plazaArchSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(6.0, 1.1),
+    new THREE.MeshBasicMaterial({ map: elevPlazaTex, toneMapped: false })
+  );
+  plazaArchSign.position.set(lobbyDoorCenterX, 5.05, lobbyMaxZ + 0.42);
+  const lobbyExitSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(5.2, 0.96),
+    new THREE.MeshBasicMaterial({ map: elevPlazaTex, toneMapped: false })
+  );
+  lobbyExitSign.position.set(lobbyDoorCenterX, 4.85, lobbyMaxZ - 0.42);
+  lobbyExitSign.rotation.y = Math.PI;
+  group.add(portalHeader, portalCanopy, canopyLed, portalJambL, portalJambR, plazaArchSign, lobbyExitSign);
+
+  const buildLobbySlideLeaf = (side: -1 | 1) => {
+    const leaf = new THREE.Group();
+    const pane = new THREE.Mesh(new THREE.BoxGeometry(3.8, 3.9, 0.14), elevDoorGlassMat);
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(3.84, 0.18, 0.2), obsidianMat);
+    topRail.position.y = 1.92;
+    const botRail = new THREE.Mesh(new THREE.BoxGeometry(3.84, 0.22, 0.2), obsidianMat);
+    botRail.position.y = -1.86;
+    const leadEdge = new THREE.Mesh(new THREE.BoxGeometry(0.08, 3.82, 0.18), cyanGlowMat);
+    leadEdge.position.x = side * -1.86;
+    leaf.add(pane, topRail, botRail, leadEdge);
+    leaf.position.set(lobbyDoorCenterX + side * 1.9, groundY + 1.98, lobbyMaxZ);
+    return leaf;
+  };
+  const lobbyDoorLeft = buildLobbySlideLeaf(-1);
+  const lobbyDoorRight = buildLobbySlideLeaf(1);
+  group.add(lobbyDoorLeft, lobbyDoorRight);
+
+  // Security Scanner Stanchions & Security Guard Podium inside front door
+  for (const sx of [78.8, 85.2]) {
+    const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.55, 0.85), stainlessMat);
+    pylon.position.set(sx, groundY + 0.78, 102.6);
+    const pGlow = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.1, 0.7), cyanGlowMat);
+    pGlow.position.set(sx, groundY + 1.48, 102.6);
+    group.add(pylon, pGlow);
+  }
+  const secPodium = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.18, 0.85), obsidianMat);
+  secPodium.position.set(87.8, groundY + 0.59, 101.8);
+  const secScr = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.86, 0.44),
+    new THREE.MeshBasicMaterial({ map: secPodiumTex, toneMapped: false })
+  );
+  secScr.position.set(87.8, groundY + 1.32, 101.55);
+  secScr.rotation.set(0.38, Math.PI, 0);
+  group.add(secPodium, secScr);
+
+  // Curved-feel Luxury Concierge Reception Desk (East-North side, clear of center corridor)
+  const recBase = new THREE.Mesh(new THREE.BoxGeometry(8.2, 1.05, 1.95), walnutMat);
+  recBase.position.set(96.8, groundY + 0.53, 88.8);
+  const recTop = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.14, 2.25), marbleMat);
+  recTop.position.set(96.8, groundY + 1.12, 88.8);
+  const recLed = new THREE.Mesh(new THREE.BoxGeometry(8.0, 0.08, 0.08), warmLedMat);
+  recLed.position.set(96.8, groundY + 0.96, 89.8);
+  group.add(recBase, recTop, recLed);
+  for (const mx of [94.6, 99.0]) {
+    const mon = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, 0.08), obsidianMat);
+    mon.position.set(mx, groundY + 1.5, 89.05);
+    const monScr = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.98, 0.44),
+      new THREE.MeshBasicMaterial({ map: lobbyDirTex, toneMapped: false })
+    );
+    monScr.position.set(mx, groundY + 1.5, 89.0);
+    monScr.rotation.y = Math.PI;
+    group.add(mon, monScr);
+  }
+  const recLampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.25, 10), brassTrimMat);
+  recLampBase.position.set(96.8, groundY + 1.32, 89.2);
+  const recLampShade = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 10), warmLedMat);
+  recLampShade.position.set(96.8, groundY + 1.56, 89.2);
+  group.add(recLampBase, recLampShade);
+
+  // Helper: Lobby plush sofa
+  const addLobbySofa = (sx: number, sz: number, length: number, alongX: boolean, backDir: 1 | -1, mat: THREE.Material) => {
+    const w = alongX ? length : 1.35;
+    const d = alongX ? 1.35 : length;
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(w, 0.48, d), mat);
+    seat.position.set(sx, groundY + 0.26, sz);
+    const back = new THREE.Mesh(
+      new THREE.BoxGeometry(alongX ? length : 0.28, 0.94, alongX ? 0.28 : length),
+      mat
+    );
+    back.position.set(
+      sx + (alongX ? 0 : backDir * 0.54),
+      groundY + 0.52,
+      sz + (alongX ? backDir * 0.54 : 0)
+    );
+    const armOffset = length * 0.5 - 0.15;
+    const armA = new THREE.Mesh(
+      new THREE.BoxGeometry(alongX ? 0.3 : 1.35, 0.72, alongX ? 1.35 : 0.3),
+      mat
+    );
+    armA.position.set(sx + (alongX ? -armOffset : 0), groundY + 0.4, sz + (alongX ? 0 : -armOffset));
+    const armB = armA.clone();
+    if (alongX) armB.position.x = sx + armOffset;
+    else armB.position.z = sz + armOffset;
+    group.add(seat, back, armA, armB);
+  };
+
+  // West Waiting Lounge (Rugs, 2 sofas, 1 armchair, coffee table, lamp, plants)
+  const wRug = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.04, 11.2), rugMat);
+  wRug.position.set(72.6, groundY + 0.04, 94.0);
+  group.add(wRug);
+  addLobbySofa(72.6, 90.0, 5.2, true, -1, lobbyLeatherMat); // north sofa faces South (+Z)
+  addLobbySofa(72.6, 98.0, 5.2, true, 1, lobbyLeatherMat);  // south sofa faces North (-Z)
+  addLobbySofa(68.8, 94.0, 1.9, false, -1, lobbySofaMat);   // west armchair faces East (+X)
+  const wTable = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.46, 1.7), walnutMat);
+  wTable.position.set(72.6, groundY + 0.25, 94.0);
+  const wTableTop = new THREE.Mesh(new THREE.BoxGeometry(3.7, 0.08, 1.8), marbleMat);
+  wTableTop.position.set(72.6, groundY + 0.5, 94.0);
+  const wVase = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.14, 0.36, 10), porcelainMat);
+  wVase.position.set(72.6, groundY + 0.72, 94.0);
+  const wFoliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), foliageLightMat);
+  wFoliage.position.set(72.6, groundY + 1.0, 94.0);
+  group.add(wTable, wTableTop, wVase, wFoliage);
+
+  // East Waiting Lounge (Rug, sofa, armchair, coffee table, plants)
+  const eRug = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.04, 7.6), rugMat);
+  eRug.position.set(97.2, groundY + 0.04, 97.8);
+  group.add(eRug);
+  addLobbySofa(97.2, 100.6, 5.6, true, 1, lobbySofaMat); // faces North (-Z) toward reception
+  addLobbySofa(101.6, 97.4, 1.9, false, 1, lobbyLeatherMat); // faces West (-X)
+  const eTable = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.46, 1.5), walnutMat);
+  eTable.position.set(97.2, groundY + 0.25, 97.0);
+  const eTableTop = new THREE.Mesh(new THREE.BoxGeometry(3.7, 0.08, 1.6), marbleMat);
+  eTableTop.position.set(97.2, groundY + 0.5, 97.0);
+  group.add(eTable, eTableTop);
+
+  // Tall lobby indoor trees framing corners
+  addIndoorTree(68.2, groundY + 0.04, 85.4, 0.92);
+  addIndoorTree(68.2, groundY + 0.04, 103.2, 0.92);
+  addIndoorTree(103.8, groundY + 0.04, 84.8, 0.92);
+  addIndoorTree(103.8, groundY + 0.04, 103.2, 0.92);
+
+  // Build & mount animated Lobby NPCs (security, receptionists, seated guests, walkers)
+  const lobbyNpcs = buildLobbyNpcs(groundY + 0.04);
+  group.add(lobbyNpcs.group);
+
+  // Open-Sky South Plaza outside the automatic sliding doors (z: 106.5..123)
+  const plazaPad = new THREE.Mesh(new THREE.BoxGeometry(28, 0.08, 17), slateFloorMat);
+  plazaPad.position.set(elevX, groundY - 0.02, 114.8);
+  plazaPad.receiveShadow = true;
+  const plazaRing = new THREE.Mesh(
+    new THREE.RingGeometry(4.0, 4.35, 36),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.58, side: THREE.DoubleSide, toneMapped: false })
+  );
+  plazaRing.rotation.x = -Math.PI * 0.5;
+  plazaRing.position.set(elevX, groundY + 0.04, 115.6);
+  // Decorative plaza planters flanking the entrance canopy
+  for (const px of [72.4, 91.6]) {
+    const pBox = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.72, 1.4), obsidianMat);
+    pBox.position.set(px, groundY + 0.36, 108.4);
+    const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.85, 0), foliageDarkMat);
+    bush.scale.set(1.5, 0.65, 0.8);
+    bush.position.set(px, groundY + 1.0, 108.4);
+    group.add(pBox, bush);
+  }
+  group.add(plazaPad, plazaRing);
+
+  // Vertical glowing elevator guide rails running full tower height
+  const railHeight = elevFloorPH + elevH - groundY;
+  for (const rx of [-elevW * 0.5 + 0.14, elevW * 0.5 - 0.14]) {
+    for (const rz of [-elevD * 0.5 + 0.14, elevD * 0.5 - 0.14]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.18, railHeight, 0.18), elevMetalMat);
+      rail.position.set(elevX + rx, groundY + railHeight * 0.5, elevZ + rz);
+      group.add(rail);
+    }
+  }
+  // Vertical cyan shaft beacon strip visible inside the ground lobby
+  const shaftGlowStrip = new THREE.Mesh(
+    new THREE.BoxGeometry(0.1, lobbyCeilingY - 0.4, 0.1),
+    cyanGlowMat
+  );
+  shaftGlowStrip.position.set(elevX - elevW * 0.5 - 0.1, lobbyCeilingY * 0.5, elevDoorZ + 0.1);
+  const shaftGlowStripR = shaftGlowStrip.clone();
+  shaftGlowStripR.position.x = elevX + elevW * 0.5 + 0.1;
+  group.add(shaftGlowStrip, shaftGlowStripR);
+
+  // Helper to build landing enclosure + sliding doors + indicator sign at PH or G
+  const buildElevatorLanding = (baseY: number, signTex: THREE.CanvasTexture, accentHex: number) => {
+    const landing = new THREE.Group();
+    // Recessed side/back housing walls
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(elevW + 0.36, elevH + 0.5, 0.32), obsidianMat);
+    backWall.position.set(elevX, baseY + (elevH + 0.5) * 0.5, elevZ - elevD * 0.5 - 0.08);
+    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.32, elevH + 0.5, elevD + 0.2), obsidianMat);
+    leftWall.position.set(elevX - elevW * 0.5 - 0.08, baseY + (elevH + 0.5) * 0.5, elevZ);
+    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.32, elevH + 0.5, elevD + 0.2), obsidianMat);
+    rightWall.position.set(elevX + elevW * 0.5 + 0.08, baseY + (elevH + 0.5) * 0.5, elevZ);
+    // Front doorway jambs & header
+    const jambL = new THREE.Mesh(new THREE.BoxGeometry(0.68, elevH + 0.5, 0.36), elevMetalMat);
+    jambL.position.set(elevX - elevW * 0.5 + 0.24, baseY + (elevH + 0.5) * 0.5, elevDoorZ);
+    const jambR = new THREE.Mesh(new THREE.BoxGeometry(0.68, elevH + 0.5, 0.36), elevMetalMat);
+    jambR.position.set(elevX + elevW * 0.5 - 0.24, baseY + (elevH + 0.5) * 0.5, elevDoorZ);
+    const header = new THREE.Mesh(new THREE.BoxGeometry(elevW + 0.44, 0.72, 0.42), obsidianMat);
+    header.position.set(elevX, baseY + elevH + 0.22, elevDoorZ);
+    // Floor indicator strip above door
+    const stripMat = new THREE.MeshBasicMaterial({ color: accentHex, toneMapped: false });
+    const statusStrip = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.1, 0.1), stripMat);
+    statusStrip.position.set(elevX, baseY + elevH - 0.12, elevDoorZ + 0.22);
+    // Overhead illuminated sign
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.55, 0.62),
+      new THREE.MeshBasicMaterial({ map: signTex, toneMapped: false })
+    );
+    sign.position.set(elevX, baseY + elevH + 0.48, elevDoorZ + 0.24);
+    // Subtle threshold beacon ring on the floor outside the doors
+    const floorRing = new THREE.Mesh(
+      new THREE.TorusGeometry(1.15, 0.04, 6, 28),
+      new THREE.MeshBasicMaterial({ color: accentHex, transparent: true, opacity: 0.6, toneMapped: false })
+    );
+    floorRing.rotation.x = Math.PI * 0.5;
+    floorRing.position.set(elevX, baseY + 0.04, elevDoorZ + 1.4);
+
+    // Sliding door leaves (split at elevX, slide apart ±1.48m)
+    const leafGeo = new THREE.BoxGeometry(1.66, elevH - 0.22, 0.12);
+    const doorL = new THREE.Group();
+    const paneL = new THREE.Mesh(leafGeo, elevDoorGlassMat);
+    const trimL = new THREE.Mesh(new THREE.BoxGeometry(0.08, elevH - 0.22, 0.15), stripMat);
+    trimL.position.x = 0.8;
+    doorL.add(paneL, trimL);
+    doorL.position.set(elevX - 0.83, baseY + (elevH - 0.22) * 0.5, elevDoorZ);
+
+    const doorR = new THREE.Group();
+    const paneR = new THREE.Mesh(leafGeo, elevDoorGlassMat);
+    const trimR = new THREE.Mesh(new THREE.BoxGeometry(0.08, elevH - 0.22, 0.15), stripMat);
+    trimR.position.x = -0.8;
+    doorR.add(paneR, trimR);
+    doorR.position.set(elevX + 0.83, baseY + (elevH - 0.22) * 0.5, elevDoorZ);
+
+    landing.add(backWall, leftWall, rightWall, jambL, jambR, header, statusStrip, sign, floorRing, doorL, doorR);
+    group.add(landing);
+    return { doorL, doorR, stripMat, floorRing };
+  };
+
+  const landPH = buildElevatorLanding(elevFloorPH, elevIndicatorPhTex, 0x38bdf8);
+  const landG = buildElevatorLanding(elevFloorG, elevIndicatorGTex, 0x34d399);
+
+  // Moving Elevator Cab (floor, ceiling, warm light, back/side walls with viewing windows)
+  const elevCab = new THREE.Group();
+  elevCab.position.set(elevX, elevFloorPH, elevZ);
+  const cabFloor = new THREE.Mesh(new THREE.BoxGeometry(elevW - 0.36, 0.16, elevD - 0.36), darkTileMat);
+  cabFloor.position.y = -0.06;
+  const cabCeil = new THREE.Mesh(new THREE.BoxGeometry(elevW - 0.36, 0.18, elevD - 0.36), obsidianMat);
+  cabCeil.position.y = elevH - 0.18;
+  const cabLight = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.06, 2.2), warmLedMat);
+  cabLight.position.y = elevH - 0.29;
+  const cabBack = new THREE.Mesh(new THREE.BoxGeometry(elevW - 0.42, elevH - 0.2, 0.12), elevMetalMat);
+  cabBack.position.set(0, (elevH - 0.2) * 0.5, -elevD * 0.5 + 0.24);
+  const cabLeft = new THREE.Mesh(new THREE.BoxGeometry(0.12, elevH - 0.2, elevD - 0.42), elevMetalMat);
+  cabLeft.position.set(-elevW * 0.5 + 0.24, (elevH - 0.2) * 0.5, 0);
+  const cabRight = new THREE.Mesh(new THREE.BoxGeometry(0.12, elevH - 0.2, elevD - 0.42), elevMetalMat);
+  cabRight.position.set(elevW * 0.5 - 0.24, (elevH - 0.2) * 0.5, 0);
+  const cabRail = new THREE.Mesh(new THREE.BoxGeometry(elevW - 0.9, 0.06, 0.06), chromeMat);
+  cabRail.position.set(0, 1.15, -elevD * 0.5 + 0.42);
+  const cabBaseTrim = new THREE.Mesh(new THREE.BoxGeometry(elevW - 0.56, 0.06, 0.08), cyanGlowMat);
+  cabBaseTrim.position.set(0, 0.05, -elevD * 0.5 + 0.34);
+  elevCab.add(cabFloor, cabCeil, cabLight, cabBack, cabLeft, cabRight, cabRail, cabBaseTrim);
+  group.add(elevCab);
+
+  // Elevator two-stop state machine
+  let elevFloor: 'penthouse' | 'ground' = 'penthouse';
+  let elevState: ElevatorState = 'idle_ph';
+  let elevCabY = elevFloorPH;
+  let elevTransitTimer = 0;
+  let elevDoorPHOpen = 0;
+  let elevDoorGOpen = 0;
+  let elevTargetFloor: 'penthouse' | 'ground' = 'ground';
+  const ELEV_CLOSE_DUR = 0.28;
+  const ELEV_TRANSIT_DUR = 2.5;
+  const ELEV_OPEN_DUR = 0.35;
+
+  const isInsideElevatorShaft: SafeHouseRig['isInsideElevatorShaft'] = (x, z) =>
+    x >= elevX - elevW * 0.5 + 0.1 &&
+    x <= elevX + elevW * 0.5 - 0.1 &&
+    z >= elevZ - elevD * 0.5 + 0.1 &&
+    z <= elevZ + elevD * 0.5 + 0.15;
+
+  const isUnderGroundLobby: SafeHouseRig['isUnderGroundLobby'] = (x, y, z) =>
+    y < 14 && x >= 58 && x <= 114 && z >= 58 && z <= 107.6;
+
+  const rideElevator: SafeHouseRig['rideElevator'] = (target) => {
+    if (elevState !== 'idle_ph' && elevState !== 'idle_ground') return false;
+    const desired = target ?? (elevFloor === 'penthouse' ? 'ground' : 'penthouse');
+    if (desired === elevFloor) return false;
+    elevTargetFloor = desired;
+    elevState = 'closing';
+    elevTransitTimer = 0;
+    return true;
+  };
+
+  const getElevatorSnapshot: SafeHouseRig['getElevatorSnapshot'] = () => ({
+    floor: elevFloor,
+    state: elevState,
+    cabY: elevCabY,
+    doorOpen: elevFloor === 'penthouse' ? elevDoorPHOpen : elevDoorGOpen,
+  });
+
   scene.add(group);
 
   let doorOpenAmount = 0;
   let wasOpen = false;
 
-  // Solid AABB colliders for on-foot walking/running inside & around AEGIS SAFE-01
-  // Each entry stores world [minX, maxX, minZ, maxZ, minY, maxY]
+  let lobbyDoorOpenAmount = 0;
+  let lobbyDoorWasOpen = false;
+
+  // ------------------------------------------------------------------
+  // 12. Solid On-Foot AABB Colliders
+  // ------------------------------------------------------------------
   interface OnFootBox {
     minX: number;
     maxX: number;
@@ -850,7 +1939,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     maxZ: number;
     minY: number;
     maxY: number;
-    isDoor?: boolean;
+    doorKind?: 'terrace' | 'elevPH' | 'elevG' | 'lobbyDoor';
   }
   const footBoxes: OnFootBox[] = [];
   const addBox = (
@@ -860,7 +1949,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     d: number,
     minY: number,
     maxY: number,
-    isDoor = false
+    doorKind?: 'terrace' | 'elevPH' | 'elevG' | 'lobbyDoor'
   ) => {
     footBoxes.push({
       minX: cxBox - w * 0.5,
@@ -869,64 +1958,122 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
       maxZ: czBox + d * 0.5,
       minY,
       maxY,
-      isDoor,
+      doorKind,
     });
   };
 
-  // Cantilevered terrace glass safety railings (south & west perimeter)
+  // Landing terrace safety railings
   addBox(60, 111.6, 32, 0.55, roofY, roofY + 2.5);
   addBox(44.4, 95, 0.55, 34, roofY, roofY + 2.5);
 
-  // Hangar back wall, west wall, and illuminated tool racks
+  // Hangar walls & tool racks
   addBox(62, 56.4, 30.5, 1.1, roofY, roofY + 7.5);
   addBox(47.4, 67, 1.1, 22.5, roofY, roofY + 7.5);
   addBox(51, 60.2, 2.0, 4.4, roofY, roofY + 3.0);
   addBox(73, 60.2, 2.0, 4.4, roofY, roofY + 3.0);
 
-  // Penthouse exterior walls: north, south, east (leaving overlook balcony doorway open around z: 83..101!)
-  addBox(phX, 60.2, phW + 0.4, 0.9, roofY, roofY + phH);
-  addBox(phX, 104.6, phW + 0.4, 0.7, roofY, roofY + phH);
-  // East wall north section (north of balcony) & south section
-  addBox(105.6, 71.2, 0.65, 22.0, roofY, roofY + phH);
-  addBox(105.6, 103.3, 0.65, 3.0, roofY, roofY + phH);
+  // Penthouse exterior walls
+  addBox(phX, 54.2, phW + 0.4, 0.85, roofY, roofY + phH);
+  addBox(phX, 111.6, phW + 0.4, 0.7, roofY, roofY + phH);
+  addBox(121.6, 68.0, 0.65, 27.6, roofY, roofY + phH);
+  addBox(121.6, 108.9, 0.65, 5.4, roofY, roofY + phH);
+
   // Outdoor overlook balcony glass safety railings
-  addBox(112.7, 92, 0.55, 20.0, roofY, roofY + 2.5);
-  addBox(109.2, 101.8, 7.6, 0.55, roofY, roofY + 2.5);
-  addBox(109.2, 82.2, 7.6, 0.55, roofY, roofY + 2.5);
+  addBox(130.1, 94, 0.55, 28.0, roofY, roofY + 2.5);
+  addBox(125.9, 107.9, 8.8, 0.55, roofY, roofY + 2.5);
+  addBox(125.9, 80.1, 8.8, 0.55, roofY, roofY + 2.5);
 
-  // Penthouse west front glass wall (north & south of sliding airlock doors z: 90.4..97.6)
-  addBox(frontX, 101.4, 0.6, 6.6, roofY, roofY + phH);
-  addBox(frontX, 84.5, 0.6, 11.2, roofY, roofY + phH);
-  // Sliding airlock glass doors collider (active only while closed!)
-  addBox(frontX, doorCenterZ, 0.5, 7.6, roofY, roofY + 5.6, true);
-  // Divider between hangar east edge & stairs north side
-  addBox(frontX, 64.0, 0.6, 7.5, roofY, roofY + phH);
-  addBox(frontX, 75.8, 0.6, 4.2, roofY, roofY + phH);
+  // West wall dividing penthouse from landing pad & hangar (leaving sliding door z: 90.2..97.8 OPEN!)
+  addBox(frontX, 66.0, 0.7, 24.0, roofY, roofY + phH);
+  addBox(frontX, 84.1, 0.6, 12.2, roofY, roofY + phH);
+  addBox(frontX, 104.8, 0.6, 14.0, roofY, roofY + phH);
+  addBox(frontX, doorCenterZ, 0.5, 7.6, roofY, roofY + 5.6, 'terrace');
 
-  // Internal stairs side guard rails (keeps player cleanly on ramp z: 68.1..72.9)
-  addBox(85, 68.0, 12.2, 0.38, roofY, mezzY + 1.5);
-  addBox(85, 73.0, 12.2, 0.38, roofY, mezzY + 1.5);
+  // Grand staircase side guard rails ONLY at x=88.1 and x=93.9 (south entry & north landing 100% OPEN!)
+  addBox(88.0, 74.0, 0.36, 12.0, roofY, mezzY + 1.5);
+  addBox(94.0, 74.0, 0.36, 12.0, roofY, mezzY + 1.5);
 
-  // Lower lounge modular L-sofa, holographic coffee table, corner planter pot & terminal desk
-  addBox(100.8, 94.5, 2.9, 9.4, roofY, roofY + 1.8);
-  addBox(97.2, 98.2, 5.8, 2.6, roofY, roofY + 1.8);
-  addBox(94.6, 93.4, 3.6, 5.4, roofY, roofY + 2.0);
-  addBox(84.2, 101.6, 1.9, 1.9, roofY, roofY + 3.0);
-  addBox(terminalPos.x, terminalPos.z, 2.0, 4.6, roofY, roofY + 2.6);
+  // Bathroom frosted-glass partition walls (open doorway x: 81.6..85.2, z=69.0!)
+  addBox(87.8, 61.7, 0.42, 14.6, roofY, roofY + 4.1);
+  addBox(80.1, 69.0, 3.0, 0.42, roofY, roofY + 4.1);
+  addBox(86.5, 69.0, 2.6, 0.42, roofY, roofY + 4.1);
+  addBox(80.6, 57.4, 1.8, 1.4, roofY, roofY + 2.0); // toilet
+  addBox(79.6, 63.4, 1.6, 3.9, roofY, roofY + 2.2); // vanity
+  addBox(84.35, 56.5, 0.25, 3.4, roofY, roofY + 3.4); // shower glass screen
 
-  // Upper Mezzanine glass railings & recharging pod bed (active only when elevated on mezzanine!)
-  addBox(98.3, 79.3, 14.8, 0.55, mezzY - 0.2, mezzY + 2.4);
-  addBox(91.1, 64.2, 0.55, 7.0, mezzY - 0.2, mezzY + 2.4);
-  addBox(91.1, 76.2, 0.55, 6.6, mezzY - 0.2, mezzY + 2.4);
-  addBox(101.2, 66.2, 5.8, 7.0, mezzY - 0.2, mezzY + 2.0);
-  // 3D Tech-Stack Wardrobe cabinet along north wall of mezzanine
+  // Ground floor living room furniture
+  addBox(99.0, 98.5, 2.8, 10.8, roofY, roofY + 1.8);
+  addBox(93.5, 102.6, 9.8, 2.6, roofY, roofY + 1.8);
+  addBox(88.4, 99.8, 2.6, 5.6, roofY, roofY + 1.8);
+  addBox(93.5, 97.2, 4.4, 2.9, roofY, roofY + 1.8);
+  addBox(93.5, 110.2, 8.6, 1.6, roofY, roofY + 3.5);
+  addBox(terminalPos.x, terminalPos.z, 4.6, 2.0, roofY, roofY + 2.6);
+  addBox(81.6, 108.4, 1.8, 1.8, roofY, roofY + 3.0);
+
+  // Kitchen & dining colliders
+  addBox(114.3, 109.6, 12.1, 2.2, roofY, roofY + 2.2);
+  addBox(106.4, 109.6, 2.7, 2.4, roofY, roofY + 3.7); // fridge
+  addBox(113.0, 103.5, 10.2, 2.85, roofY, roofY + 2.0); // island
+  addBox(112.5, 92.5, 3.4, 7.4, roofY, roofY + 1.8); // dining table
+
+  // Office nook colliders
+  addBox(112.5, 58.6, 4.8, 2.2, roofY, roofY + 2.0);
+  addBox(120.5, 65.5, 1.3, 8.8, roofY, roofY + 3.6);
+
+  // Upper Mezzanine railings, bed & wardrobe (active only when upstairs!)
+  addBox(107.9, 77.1, 27.6, 0.55, mezzY - 0.2, mezzY + 2.4);
+  addBox(94.2, 72.7, 0.55, 9.2, mezzY - 0.2, mezzY + 2.4);
+  addBox(88.2, 61.3, 0.55, 13.8, mezzY - 0.2, mezzY + 2.4);
+  addBox(bedPos.x, bedPos.z, 6.4, 7.4, mezzY - 0.2, mezzY + 2.2);
   addBox(wardrobeCenter.x, wardrobeCenter.z, wardW + 0.2, wardD + 0.15, mezzY - 0.2, mezzY + wardH);
+
+  // Elevator shaft interior/exterior AABB walls (Penthouse & Ground — no phasing into empty shaft!)
+  const addElevatorWalls = (baseY: number, topY: number, doorKind: 'elevPH' | 'elevG') => {
+    addBox(elevX, elevZ - elevD * 0.5 - 0.08, elevW + 0.4, 0.36, baseY, topY); // back (north)
+    addBox(elevX - elevW * 0.5 - 0.08, elevZ, 0.36, elevD + 0.3, baseY, topY); // left (west)
+    addBox(elevX + elevW * 0.5 + 0.08, elevZ, 0.36, elevD + 0.3, baseY, topY); // right (east)
+    addBox(elevX - elevW * 0.5 + 0.24, elevDoorZ, 0.68, 0.38, baseY, topY); // front left jamb
+    addBox(elevX + elevW * 0.5 - 0.24, elevDoorZ, 0.68, 0.38, baseY, topY); // front right jamb
+    addBox(elevX, elevDoorZ, 3.4, 0.36, baseY, topY, doorKind); // sliding door barrier
+  };
+  addElevatorWalls(roofY, roofY + elevH + 0.5, 'elevPH');
+  addElevatorWalls(0, lobbyCeilingY, 'elevG');
+
+  // Ground-floor outer tower structural piers
+  [
+    [61.2, 61.2], [110.8, 61.2], [61.2, 104.8], [110.8, 104.8],
+  ].forEach(([px, pz]) => {
+    addBox(px, pz, 2.3, 2.3, 0, lobbyCeilingY);
+  });
+
+  // Enclosed Ground-Floor Lobby Hall walls & automatic sliding door gate
+  addBox(lobbyMinX, lobbyCenterZ, 0.5, lobbyD, 0, lobbyCeilingY); // west glass curtain wall
+  addBox(lobbyMaxX, lobbyCenterZ, 0.5, lobbyD, 0, lobbyCeilingY); // east glass curtain wall
+  addBox(72.8, lobbyMinZ - 0.16, 13.6, 0.55, 0, lobbyCeilingY); // north wall left of elevator
+  addBox(95.2, lobbyMinZ - 0.16, 21.6, 0.55, 0, lobbyCeilingY); // north wall right of elevator
+  addBox(72.1, lobbyMaxZ, 12.2, 0.55, 0, lobbyCeilingY); // south facade west
+  addBox(95.9, lobbyMaxZ, 20.2, 0.55, 0, lobbyCeilingY); // south facade east
+  addBox(lobbyDoorCenterX, lobbyMaxZ, lobbyDoorOpenW, 0.5, 0, lobbyCeilingY, 'lobbyDoor');
+
+  // Lobby interior furniture colliders (reception, security podium, sofas, coffee tables)
+  addBox(96.8, 88.8, 8.6, 2.25, 0, 1.8); // reception desk
+  addBox(87.8, 101.8, 1.3, 1.0, 0, 1.6); // security podium
+  addBox(72.6, 90.0, 5.3, 1.45, 0, 1.4); // west lounge north sofa
+  addBox(72.6, 98.0, 5.3, 1.45, 0, 1.4); // west lounge south sofa
+  addBox(68.8, 94.0, 1.45, 2.0, 0, 1.4); // west lounge armchair
+  addBox(72.6, 94.0, 3.7, 1.8, 0, 1.0); // west coffee table
+  addBox(97.2, 100.6, 5.7, 1.45, 0, 1.4); // east lounge sofa
+  addBox(101.6, 97.4, 1.45, 2.0, 0, 1.4); // east lounge armchair
+  addBox(97.2, 97.0, 3.7, 1.6, 0, 1.0); // east coffee table
 
   const resolveOnFootCollision: SafeHouseRig['resolveOnFootCollision'] = (pos, radius = 0.72) => {
     const feetY = pos.y - 2.25;
     for (let i = 0; i < footBoxes.length; i++) {
       const b = footBoxes[i];
-      if (b.isDoor && doorOpenAmount > 0.55) continue;
+      if (b.doorKind === 'terrace' && doorOpenAmount > 0.55) continue;
+      if (b.doorKind === 'lobbyDoor' && lobbyDoorOpenAmount > 0.45) continue;
+      if (b.doorKind === 'elevPH' && elevFloor === 'penthouse' && elevState === 'idle_ph' && elevDoorPHOpen > 0.55) continue;
+      if (b.doorKind === 'elevG' && elevFloor === 'ground' && elevState === 'idle_ground' && elevDoorGOpen > 0.55) continue;
       if (feetY + 1.8 < b.minY || feetY > b.maxY - 0.15) continue;
 
       const minX = b.minX - radius;
@@ -947,18 +2094,19 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     }
   };
 
-  // Walkable floor elevation helper covering terrace, lounge, balcony, stairs & mezzanine!
+  // Walkable floor elevation covering terrace, lounge, kitchen, bathroom, balcony, north-climbing stairs & mezzanine!
   const getFloorHeight: SafeHouseRig['getFloorHeight'] = (x, z, currentY) => {
-    // On the internal staircase ramp (x: 79..91, z: 67.6..73.4)
-    if (x >= 78.6 && x <= 91.4 && z >= 67.6 && z <= 73.4) {
-      const t = THREE.MathUtils.clamp((x - 79) / 12, 0, 1);
+    if (currentY < 14) return groundY;
+    // Grand staircase ramp: x: [87.6..94.4], z: 80 (ground) -> 68 (mezzY)
+    if (x >= 87.6 && x <= 94.4 && z >= 67.4 && z <= 80.6) {
+      const t = THREE.MathUtils.clamp((80 - z) / 12, 0, 1);
       return roofY + 0.24 + t * 4.16;
     }
-    // On the Upper Mezzanine observation deck if already elevated past mid-stair
-    if (x >= 90.6 && x <= 105.4 && z >= 60.8 && z <= 79.6 && currentY > roofY + 3.4) {
-      return mezzY;
+    // Upper Mezzanine L-deck when already elevated near top of stairs
+    if (currentY > roofY + 3.2) {
+      if (x >= 88.0 && x <= 121.6 && z >= 54.4 && z <= 68.4) return mezzY;
+      if (x >= 94.0 && x <= 121.6 && z >= 68.0 && z <= 77.2) return mezzY;
     }
-    // Slight step-up inside lounge vs outer landing pad
     if (x >= 78.2) return roofY + 0.24;
     if (x >= 74.1 && z >= 87 && z <= 101) return roofY + 0.24;
     return roofY + 0.1;
@@ -967,7 +2115,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   const update: SafeHouseRig['update'] = (dt, elapsed, playerPos, onFoot, approaching, autoLanded) => {
     const distToDoor = Math.hypot(playerPos.x - frontX, playerPos.z - doorCenterZ);
     const shouldOpen = onFoot && distToDoor < 9.5 && Math.abs(playerPos.y - roofY) < 6;
-    const doorOpenedJustNow = shouldOpen && !wasOpen;
+    const phDoorOpenedJustNow = shouldOpen && !wasOpen;
     wasOpen = shouldOpen;
 
     doorOpenAmount = THREE.MathUtils.damp(doorOpenAmount, shouldOpen ? 1 : 0, 7, dt);
@@ -975,19 +2123,98 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     doorLeft.position.z = doorCenterZ - 1.8 - slideOffset;
     doorRight.position.z = doorCenterZ + 1.8 + slideOffset;
 
-    // Gentle holo animations
+    // Ground lobby automatic sliding entrance doors (open for player OR walking NPCs!)
+    const distToLobbyDoor = Math.hypot(playerPos.x - lobbyDoorCenterX, playerPos.z - lobbyMaxZ);
+    const playerNearLobbyDoor = onFoot && playerPos.y < 14 && distToLobbyDoor < 8.5;
+    const npcNearLobbyDoor = lobbyNpcs.hasWalkerNear(lobbyDoorCenterX, lobbyMaxZ, 4.6);
+    const lobbyDoorOpenedJustNow = playerNearLobbyDoor && !lobbyDoorWasOpen;
+    lobbyDoorWasOpen = playerNearLobbyDoor;
+    const wantLobbyOpen = playerNearLobbyDoor || npcNearLobbyDoor;
+    lobbyDoorOpenAmount = THREE.MathUtils.damp(lobbyDoorOpenAmount, wantLobbyOpen ? 1 : 0, 7.5, dt);
+    const lobbySlide = lobbyDoorOpenAmount * 3.45;
+    lobbyDoorLeft.position.x = lobbyDoorCenterX - 1.9 - lobbySlide;
+    lobbyDoorRight.position.x = lobbyDoorCenterX + 1.9 + lobbySlide;
+
+    lobbyNpcs.update(dt, elapsed);
+
+    const doorOpenedJustNow = phDoorOpenedJustNow || lobbyDoorOpenedJustNow;
+
+    // Two-stop elevator state machine (~2.5s smooth ease-in/out transit)
+    let elevatorArrivedJustNow = false;
+    if (elevState === 'closing') {
+      elevTransitTimer += dt;
+      elevDoorPHOpen = Math.max(0, 1 - elevTransitTimer / ELEV_CLOSE_DUR);
+      elevDoorGOpen = Math.max(0, 1 - elevTransitTimer / ELEV_CLOSE_DUR);
+      if (elevTransitTimer >= ELEV_CLOSE_DUR) {
+        elevDoorPHOpen = 0;
+        elevDoorGOpen = 0;
+        elevTransitTimer = 0;
+        elevState = elevTargetFloor === 'ground' ? 'transit_down' : 'transit_up';
+      }
+    } else if (elevState === 'transit_down' || elevState === 'transit_up') {
+      elevTransitTimer += dt;
+      const raw = THREE.MathUtils.clamp(elevTransitTimer / ELEV_TRANSIT_DUR, 0, 1);
+      const eased = raw * raw * (3 - 2 * raw);
+      const startY = elevState === 'transit_down' ? elevFloorPH : elevFloorG;
+      const endY = elevState === 'transit_down' ? elevFloorG : elevFloorPH;
+      elevCabY = THREE.MathUtils.lerp(startY, endY, eased);
+      if (raw >= 1) {
+        elevCabY = endY;
+        elevFloor = elevTargetFloor;
+        elevTransitTimer = 0;
+        elevState = 'opening';
+        elevatorArrivedJustNow = true;
+      }
+    } else if (elevState === 'opening') {
+      elevTransitTimer += dt;
+      const openFrac = THREE.MathUtils.clamp(elevTransitTimer / ELEV_OPEN_DUR, 0, 1);
+      if (elevFloor === 'penthouse') {
+        elevDoorPHOpen = openFrac;
+        elevDoorGOpen = 0;
+      } else {
+        elevDoorGOpen = openFrac;
+        elevDoorPHOpen = 0;
+      }
+      if (openFrac >= 1) {
+        elevState = elevFloor === 'penthouse' ? 'idle_ph' : 'idle_ground';
+      }
+    } else {
+      const distPH = Math.hypot(playerPos.x - elevX, playerPos.z - elevDoorZ);
+      const nearPH = onFoot && distPH < 7.2 && Math.abs(playerPos.y - (elevFloorPH + 2.25)) < 4.5;
+      const nearG = onFoot && distPH < 7.2 && Math.abs(playerPos.y - (elevFloorG + 2.25)) < 4.5;
+      const wantPHOpen = elevState === 'idle_ph' && nearPH ? 1 : 0;
+      const wantGOpen = elevState === 'idle_ground' && nearG ? 1 : 0;
+      elevDoorPHOpen = THREE.MathUtils.damp(elevDoorPHOpen, wantPHOpen, 7.5, dt);
+      elevDoorGOpen = THREE.MathUtils.damp(elevDoorGOpen, wantGOpen, 7.5, dt);
+    }
+
+    elevCab.position.y = elevCabY;
+    const phSlide = elevDoorPHOpen * 1.48;
+    landPH.doorL.position.x = elevX - 0.83 - phSlide;
+    landPH.doorR.position.x = elevX + 0.83 + phSlide;
+    const gSlide = elevDoorGOpen * 1.48;
+    landG.doorL.position.x = elevX - 0.83 - gSlide;
+    landG.doorR.position.x = elevX + 0.83 + gSlide;
+
+    const moving = elevState === 'transit_down' || elevState === 'transit_up' || elevState === 'closing';
+    const pulseColor = moving ? 0xfbbf24 : elevFloor === 'penthouse' ? 0x38bdf8 : 0x34d399;
+    landPH.stripMat.color.setHex(moving ? 0xfbbf24 : elevFloor === 'penthouse' ? 0x38bdf8 : 0x475569);
+    landG.stripMat.color.setHex(moving ? 0xfbbf24 : elevFloor === 'ground' ? 0x34d399 : 0x475569);
+    landPH.floorRing.rotation.z = elapsed * 0.45;
+    landG.floorRing.rotation.z = -elapsed * 0.45;
+    (landPH.floorRing.material as THREE.MeshBasicMaterial).color.setHex(pulseColor);
+    plazaRing.rotation.z = elapsed * 0.28;
+
     termScreen.position.y = roofY + 2.55 + Math.sin(elapsed * 2.0) * 0.08;
     termRing.rotation.z = elapsed * 0.65;
     holoCityHolo.rotation.y = elapsed * 0.55;
     holoDockRing.rotation.z = -elapsed * 0.45;
     holoRingMat.opacity = autoLanded ? 0.92 : 0.58 + Math.sin(elapsed * 3.2) * 0.18;
 
-    // Approach guidance funnel lights up when flying within ~44m!
     const targetFunnelOpacity = approaching && !autoLanded ? 0.16 + Math.sin(elapsed * 4.0) * 0.05 : 0;
     funnelMat.opacity = THREE.MathUtils.damp(funnelMat.opacity, targetFunnelOpacity, 5, dt);
     holoFunnel.rotation.y = elapsed * 0.7;
 
-    // Sequential runway light chase animation
     for (let i = 0; i < runwayBeacons.length; i++) {
       const pulse = Math.sin(elapsed * 5.0 - i * 0.65);
       if (autoLanded) runwayBeacons[i].color.setHex(0x34d399);
@@ -995,12 +2222,10 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
       else runwayBeacons[i].color.setHex(pulse > 0.45 ? 0x38bdf8 : 0x0c4a6e);
     }
 
-    // Idle spin on courtesy Aero-Taxi rotor inside the Hangar Bay
     for (const m of displayRotors) {
       spinVehicleRotors(m, elapsed * 0.35);
     }
 
-    // Subtle rotation on active Tech Wardrobe glass bay showcases
     for (let i = 0; i < wardrobeSpinItems.length; i++) {
       wardrobeSpinItems[i].rotation.y = elapsed * (i === 1 ? 0.65 : 0.45) + i * 0.7;
     }
@@ -1010,16 +2235,30 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     const distToTerm = Math.hypot(playerPos.x - terminalPos.x, playerPos.z - terminalPos.z);
     const distToWardrobe = Math.hypot(playerPos.x - wardrobePos.x, playerPos.z - wardrobePos.z);
     const distToBed = Math.hypot(playerPos.x - bedPos.x, playerPos.z - bedPos.z);
+    const distToElev = Math.hypot(playerPos.x - elevX, playerPos.z - elevZ);
     const onMezz = Math.abs(playerPos.y - (mezzY + 2.25)) < 2.6;
+    const onPHFloor = Math.abs(playerPos.y - (elevFloorPH + 2.25)) < 3.6;
+    const onGFloor = Math.abs(playerPos.y - (elevFloorG + 2.25)) < 3.6;
+    const nearElevator =
+      onFoot &&
+      ((elevState === 'idle_ph' && onPHFloor && distToElev < 5.6) ||
+        (elevState === 'idle_ground' && onGFloor && distToElev < 5.6));
+
     return {
       doorOpenedJustNow,
       nearTerminal: onFoot && distToTerm < 5.6 && Math.abs(playerPos.y - roofY) < 4.5,
       nearWardrobe: onFoot && onMezz && distToWardrobe < 3.8,
-      nearBed: onFoot && onMezz && distToBed < 5.2,
+      nearBed: onFoot && onMezz && distToBed < 5.6,
+      nearElevator,
+      elevatorFloor: elevFloor,
+      elevatorState: elevState,
+      elevatorCabY: elevCabY,
+      elevatorArrivedJustNow,
     };
   };
 
   const dispose = () => {
+    lobbyNpcs.dispose();
     group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;
@@ -1035,10 +2274,10 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   return {
     group,
     collider: {
-      minX: cx + 4 - shaftW * 0.5,
-      maxX: cx + 4 + shaftW * 0.5,
-      minZ: cz - 2 - shaftD * 0.5,
-      maxZ: cz - 2 + shaftD * 0.5,
+      minX: shaftCenterX - shaftW * 0.5,
+      maxX: shaftCenterX + shaftW * 0.5,
+      minZ: shaftCenterZ - shaftD * 0.5,
+      maxZ: shaftCenterZ + shaftD * 0.5,
       maxY: roofY - 1.2,
     },
     padInfo: {
@@ -1050,18 +2289,24 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     },
     roofY,
     mezzY,
+    groundY,
     padCenter,
     terminalPos,
     bedPos,
     wardrobePos,
+    elevatorCenter,
     walkBounds: {
       minX: 46.2,
-      maxX: 111.4,
-      minZ: 58.2,
-      maxZ: 110.2,
+      maxX: 128.8,
+      minZ: 55.4,
+      maxZ: 110.6,
     },
     getFloorHeight,
     resolveOnFootCollision,
+    isInsideElevatorShaft,
+    isUnderGroundLobby,
+    rideElevator,
+    getElevatorSnapshot,
     syncOwnedVehicles,
     syncWardrobe,
     update,

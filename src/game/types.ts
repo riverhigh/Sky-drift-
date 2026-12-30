@@ -148,6 +148,31 @@ export type GameMode = 'title' | 'playing' | 'onfoot' | 'taxiRide';
 
 export type CameraMode = 'cockpit' | 'chase';
 
+export type AutopilotPhase = 'idle' | 'climb' | 'cruise' | 'avoid' | 'final' | 'hover' | 'landed';
+
+export type SummonStatus = 'idle' | 'inbound' | 'landing' | 'ready';
+
+export interface AutopilotDestination {
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  isPad?: boolean;
+  district?: string;
+  source: 'preset' | 'custom' | 'map' | 'mission';
+}
+
+export interface LandmarkEntry {
+  id: string;
+  name: string;
+  district: string;
+  x: number;
+  y: number;
+  z: number;
+  isPad?: boolean;
+  tags?: string[];
+}
+
 export type VehicleId = 'spectre' | 'viperx' | 'phantomgt';
 
 export interface VehicleSpec {
@@ -235,6 +260,7 @@ export const ACCENT_PRESETS: AccentPreset[] = [
 ];
 
 export interface SwitchStates {
+  ignition: boolean;
   lights: boolean;
   hoverLock: boolean;
   stealth: boolean;
@@ -302,6 +328,8 @@ export interface MinimapData {
   roadCoords?: number[];
   buildings: MinimapBuilding[];
   blips: MinimapBlip[];
+  autopilotTarget?: { x: number; z: number; name: string } | null;
+  summonCarPos?: { x: number; z: number } | null;
 }
 
 export interface TaxiDestination {
@@ -356,7 +384,7 @@ export interface HudSnapshot {
   ownedVehicles: VehicleId[];
   equippedSuit: SuitTierId;
   ownedSuits: SuitTierId[];
-  equippedWeapon: WeaponId;
+  equippedWeapon: WeaponId | null;
   ownedWeapons: WeaponId[];
   ownedTechModules: TechModuleId[];
   muted: boolean;
@@ -365,8 +393,15 @@ export interface HudSnapshot {
   switches: SwitchStates;
   seat: SeatPosition;
   cameraMode: CameraMode;
+  roofFocused: boolean;
   throttleSetting: number;
   autopilotLabel: string;
+  autopilotPhase: AutopilotPhase;
+  autopilotDestName: string;
+  autopilotDestDist: number;
+  autopilotEtaSec: number;
+  autopilotDestPos: { x: number; y: number; z: number } | null;
+  landmarks: LandmarkEntry[];
   taxiDuty: boolean;
   canLandPad: string | null;
   approachingSafeHouse: boolean;
@@ -375,6 +410,9 @@ export interface HudSnapshot {
   nearTerminal: boolean;
   nearWardrobe: boolean;
   nearBed: boolean;
+  nearElevator: boolean;
+  elevatorFloor: 'penthouse' | 'ground';
+  elevatorState: 'idle_ph' | 'closing' | 'transit_down' | 'idle_ground' | 'transit_up' | 'opening';
   nearParkedVehicle: boolean;
   landedOnSafeHouse: boolean;
   sleepFade: number; // 0..1 overlay fade during rest/wake
@@ -384,6 +422,12 @@ export interface HudSnapshot {
   nearSummonedTaxi: boolean;
   taxiRideProgress: number;
   taxiDestinationLabel: string;
+  watchOpen: boolean;
+  summonStatus: SummonStatus;
+  summonDist: number;
+  summonVehicle: VehicleId;
+  summonCooldown: number;
+  summonBearingDeg: number;
   weaponEquipped: boolean;
   ammo: number;
   maxAmmo: number;
@@ -394,6 +438,20 @@ export interface HudSnapshot {
   mission: MissionStateHUD;
   banner: MissionBanner | null;
   webglError: string | null;
+  activeSlot: 1 | 2 | 3;
+  saveSlots: SaveSlotMeta[];
+}
+
+export interface SaveSlotMeta {
+  slot: 1 | 2 | 3;
+  empty: boolean;
+  updatedAt: number | null;
+  credits: number;
+  missionsCompleted: number;
+  shardsCollected: number;
+  activeVehicle: VehicleId;
+  clockLabel: string;
+  phaseLabel: string;
 }
 
 export type SeatPosition = 'driver' | 'passenger' | 'rear';
@@ -402,6 +460,8 @@ export interface SaveData {
   credits: number;
   streak: number;
   missionsCompleted: number;
+  shardsCollected?: number;
+  updatedAt?: number;
   speedUpgradeLevel: number;
   boostUpgradeLevel: number;
   timeOfDay: TimeOfDay;
@@ -411,7 +471,7 @@ export interface SaveData {
   ownedVehicles: VehicleId[];
   equippedSuit: SuitTierId;
   ownedSuits: SuitTierId[];
-  equippedWeapon: WeaponId;
+  equippedWeapon: WeaponId | null;
   ownedWeapons: WeaponId[];
   ownedTechModules: TechModuleId[];
 }

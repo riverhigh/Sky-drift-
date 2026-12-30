@@ -6,18 +6,23 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 import type {
+  AutopilotDestination,
+  AutopilotPhase,
   BuildingCollider,
   CameraMode,
   CockpitAccent,
   GameMode,
   HudSnapshot,
+  LandmarkEntry,
   MinimapBlip,
   MinimapData,
   MissionBanner,
   MissionKind,
   SaveData,
+  SaveSlotMeta,
   SeatPosition,
   SuitTierId,
+  SummonStatus,
   SwitchId,
   SwitchStates,
   TaxiDestination,
@@ -50,8 +55,20 @@ import { buildAeroTaxiMesh, buildExteriorVehicleMesh, spinVehicleRotors } from '
 import { FlightAudio } from './audio';
 import { createCombatSystem } from './combat';
 import { createFirstPersonViewModel } from './viewmodel';
+import {
+  createHoloPhoneDeck,
+  type HoloPhoneDeck,
+  type HoloWatchState,
+  type WatchAction,
+} from './holoWatch';
 
-const STORAGE_KEY = 'skyline-drift-save-v2';
+const LEGACY_STORAGE_KEY = 'skyline-drift-save-v2';
+const SLOT_KEYS: Record<1 | 2 | 3, string> = {
+  1: 'skyline-drift-slot-1',
+  2: 'skyline-drift-slot-2',
+  3: 'skyline-drift-slot-3',
+};
+const SAVE_SLOT_IDS: (1 | 2 | 3)[] = [1, 2, 3];
 const MAX_ALTITUDE = 480;
 
 export const TAXI_DESTINATIONS: TaxiDestination[] = [
@@ -74,15 +91,26 @@ const DEFAULT_SAVE: SaveData = {
   ownedVehicles: ['spectre'],
   equippedSuit: 'standard',
   ownedSuits: ['standard'],
-  equippedWeapon: 'pistol',
-  ownedWeapons: ['pistol'],
+  equippedWeapon: null,
+  ownedWeapons: [],
   ownedTechModules: [],
 };
 
-function loadSave(): SaveData {
+function cloneDefaultSave(): SaveData {
+  return {
+    ...DEFAULT_SAVE,
+    ownedVehicles: [...DEFAULT_SAVE.ownedVehicles],
+    ownedSuits: [...DEFAULT_SAVE.ownedSuits],
+    ownedWeapons: [...DEFAULT_SAVE.ownedWeapons],
+    ownedTechModules: [...DEFAULT_SAVE.ownedTechModules],
+    shardsCollected: 0,
+    updatedAt: Date.now(),
+  };
+}
+
+function parseSaveData(raw: string | null): SaveData | null {
+  if (!raw) return null;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SAVE };
     const p = JSON.parse(raw) as Partial<SaveData>;
     const owned: VehicleId[] = Array.isArray(p.ownedVehicles)
       ? (p.ownedVehicles.filter((v) => v === 'spectre' || v === 'viperx' || v === 'phantomgt') as VehicleId[])
@@ -104,10 +132,9 @@ function loadSave(): SaveData {
 
     const ownedWeapons: WeaponId[] = Array.isArray(p.ownedWeapons)
       ? (p.ownedWeapons.filter((w) => w === 'pistol' || w === 'pulseRifle' || w === 'dualBlaster') as WeaponId[])
-      : ['pistol'];
-    if (!ownedWeapons.includes('pistol')) ownedWeapons.unshift('pistol');
-    const equippedWeapon: WeaponId =
-      p.equippedWeapon && ownedWeapons.includes(p.equippedWeapon) ? p.equippedWeapon : 'pistol';
+      : [];
+    const equippedWeapon: WeaponId | null =
+      p.equippedWeapon && ownedWeapons.includes(p.equippedWeapon) ? p.equippedWeapon : null;
 
     const ownedTechModules: TechModuleId[] = Array.isArray(p.ownedTechModules)
       ? (p.ownedTechModules.filter(
@@ -115,14 +142,16 @@ function loadSave(): SaveData {
         ) as TechModuleId[])
       : [];
 
+    const dayTime = typeof p.dayTime === 'number' && Number.isFinite(p.dayTime) ? ((p.dayTime % 1) + 1) % 1 : 0.78;
     return {
       credits: typeof p.credits === 'number' ? p.credits : 0,
       streak: typeof p.streak === 'number' ? p.streak : 0,
       missionsCompleted: typeof p.missionsCompleted === 'number' ? p.missionsCompleted : 0,
+      shardsCollected: typeof p.shardsCollected === 'number' ? Math.max(0, Math.floor(p.shardsCollected)) : 0,
       speedUpgradeLevel: typeof p.speedUpgradeLevel === 'number' ? Math.min(3, Math.max(0, p.speedUpgradeLevel)) : 0,
       boostUpgradeLevel: typeof p.boostUpgradeLevel === 'number' ? Math.min(3, Math.max(0, p.boostUpgradeLevel)) : 0,
-      timeOfDay: p.timeOfDay === 'sunset' || p.timeOfDay === 'day' ? p.timeOfDay : 'dusk',
-      dayTime: typeof p.dayTime === 'number' && Number.isFinite(p.dayTime) ? ((p.dayTime % 1) + 1) % 1 : 0.78,
+      timeOfDay: p.timeOfDay === 'sunset' || p.timeOfDay === 'day' ? p.timeOfDay : dayTimeToLegacyTimeOfDay(dayTime),
+      dayTime,
       accent: p.accent === 'amber' || p.accent === 'emerald' || p.accent === 'rose' ? p.accent : 'cyan',
       activeVehicle: active,
       ownedVehicles: owned,
@@ -131,18 +160,80 @@ function loadSave(): SaveData {
       equippedWeapon,
       ownedWeapons,
       ownedTechModules,
+      updatedAt: typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt) ? p.updatedAt : Date.now(),
     };
   } catch {
-    return { ...DEFAULT_SAVE };
+    return null;
   }
 }
 
-function persistSave(data: SaveData): void {
+function migrateLegacySaveIfNeeded(): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    const anySlot = SAVE_SLOT_IDS.some((id) => Boolean(window.localStorage.getItem(SLOT_KEYS[id])));
+    if (anySlot) return;
+    const legacyRaw = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (!legacyRaw) return;
+    const parsed = parseSaveData(legacyRaw);
+    if (parsed) {
+      window.localStorage.setItem(SLOT_KEYS[1], JSON.stringify(parsed));
+    }
   } catch {
     // ignore storage errors
   }
+}
+
+function readSlotSave(slot: 1 | 2 | 3): SaveData | null {
+  try {
+    return parseSaveData(window.localStorage.getItem(SLOT_KEYS[slot]));
+  } catch {
+    return null;
+  }
+}
+
+function writeSlotSave(slot: 1 | 2 | 3, data: SaveData): void {
+  try {
+    window.localStorage.setItem(SLOT_KEYS[slot], JSON.stringify(data));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function removeSlotSave(slot: 1 | 2 | 3): void {
+  try {
+    window.localStorage.removeItem(SLOT_KEYS[slot]);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function buildSaveSlotsMeta(): SaveSlotMeta[] {
+  return SAVE_SLOT_IDS.map((slot) => {
+    const data = readSlotSave(slot);
+    if (!data) {
+      return {
+        slot,
+        empty: true,
+        updatedAt: 0,
+        credits: 0,
+        missionsCompleted: 0,
+        shardsCollected: 0,
+        activeVehicle: 'spectre',
+        clockLabel: '18:40',
+        phaseLabel: 'Sunset',
+      };
+    }
+    return {
+      slot,
+      empty: false,
+      updatedAt: data.updatedAt ?? 0,
+      credits: data.credits,
+      missionsCompleted: data.missionsCompleted,
+      shardsCollected: data.shardsCollected ?? 0,
+      activeVehicle: data.activeVehicle,
+      clockLabel: formatGameClock(data.dayTime),
+      phaseLabel: getDayPhaseLabel(data.dayTime),
+    };
+  });
 }
 
 function detectSoftwareGl(): boolean {
@@ -203,6 +294,7 @@ export class SkylineEngine {
   private headlight: THREE.SpotLight;
   private fog: THREE.FogExp2;
 
+  private activeSlot: 1 | 2 | 3 = 1;
   private save: SaveData;
   private mode: GameMode = 'title';
   private muted = false;
@@ -212,6 +304,7 @@ export class SkylineEngine {
 
   // Cockpit overhead switch states
   private switches: SwitchStates = {
+    ignition: true,
     lights: true,
     hoverLock: true,
     stealth: false,
@@ -219,8 +312,9 @@ export class SkylineEngine {
     boostArmed: true,
     autopilot: false,
     windowsDown: false,
-    weaponsArmed: true,
+    weaponsArmed: false,
   };
+  private ignitionWarnCooldown = 0;
   private taxiDuty = false;
 
   // Parked vehicle exterior mesh when on foot & chase-cam exterior mesh attached to shipRig
@@ -234,6 +328,10 @@ export class SkylineEngine {
   private nearTerminal = false;
   private nearWardrobe = false;
   private nearBed = false;
+  private nearElevator = false;
+  private elevatorFloor: 'penthouse' | 'ground' = 'penthouse';
+  private elevatorState: 'idle_ph' | 'closing' | 'transit_down' | 'idle_ground' | 'transit_up' | 'opening' = 'idle_ph';
+  private ridingElevator = false;
   private nearParkedVehicle = false;
 
   // Dynamic automatic day/night & weather cycle state
@@ -281,12 +379,21 @@ export class SkylineEngine {
   private downOrigin = new THREE.Vector3();
   private downDir = new THREE.Vector3(0, -1, 0);
 
-  // Cockpit seat, camera mode, accelerator lever & Autopilot state
+  // Cockpit seat, camera mode, accelerator lever & Corridor-Aware Autopilot state
   private seat: SeatPosition = 'driver';
   private cameraMode: CameraMode = 'cockpit';
+  private roofFocused = false;
   private throttleSetting = 0; // -1 (reverse/slow) .. 0 (hover) .. +1 (fast cruise)
   private autopilotLabel = '';
   private autopilotCruiseAngle = 0;
+  private autopilotDest: AutopilotDestination | null = null;
+  private autopilotPhase: AutopilotPhase = 'idle';
+  private autopilotDestDist = 0;
+  private autopilotEtaSec = 0;
+  private stuckTimer = 0;
+  private stuckRefPos = new THREE.Vector3();
+  private stuckLiftTimer = 0;
+  private landmarks: LandmarkEntry[] = [];
   private seatCamPos = new THREE.Vector3(-0.46, 0.30, -0.04);
   private seatShiftTimer = 1;
   private seatFromPos = new THREE.Vector3(-0.46, 0.30, -0.04);
@@ -294,9 +401,61 @@ export class SkylineEngine {
   private boardSettle = 0;
   private boardDirection: 'board' | 'exit' = 'board';
 
+  // 3D Holographic Smartwatch-Phone & Sky-Summon state
+  private holoDeck: HoloPhoneDeck | null = null;
+  private watchOpen = false;
+  private draggingHolo = false;
+  private holoDownX = 0;
+  private holoDownY = 0;
+  private watchWorldPos = new THREE.Vector3();
+  private uiCallbacks: {
+    onOpenNav?: () => void;
+    onOpenGarage?: () => void;
+    onOpenWardrobe?: () => void;
+  } = {};
+  private watchStateCache: HoloWatchState = {
+    open: false,
+    onFoot: false,
+    clockLabel: '18:40',
+    phaseLabel: 'Sunset',
+    weather: 'clear',
+    credits: 0,
+    muted: false,
+    accent: 'cyan',
+    ownedTechModules: [],
+    autopilotActive: false,
+    autopilotDestName: '',
+    autopilotPhase: 'idle',
+    autopilotDist: 0,
+    summonStatus: 'idle',
+    summonDist: 0,
+    summonVehicle: 'spectre',
+    summonCooldown: 0,
+    summonBearingDeg: 0,
+    ownedVehicles: ['spectre'],
+    activeVehicle: 'spectre',
+  };
+  private summonStatus: SummonStatus = 'idle';
+  private summonMesh: THREE.Group | null = null;
+  private summonPos = new THREE.Vector3();
+  private summonDest = new THREE.Vector3();
+  private summonVehicle: VehicleId = 'spectre';
+  private summonCooldown = 0;
+  private summonBearingDeg = 0;
+  private summonDist = 0;
+  private summonRingMesh: THREE.Mesh | null = null;
+
+  // Remote autonomous FLY HOME state (never auto-boards player on foot!)
+  private remoteReturnStatus: 'idle' | 'returning' | 'docked' = 'idle';
+  private remoteReturnMesh: THREE.Group | null = null;
+  private remoteReturnPos = new THREE.Vector3();
+  private remoteReturnDest = new THREE.Vector3();
+  private remoteReturnDist = 0;
+  private remoteReturnPhase: 'climb' | 'cruise' | 'descend' = 'climb';
+
   // Combat, Blaster & On-Foot Sprint state
-  private weaponEquipped = true;
-  private ammo = 24;
+  private weaponEquipped = false;
+  private ammo = 0;
   private maxAmmo = 24;
   private ammoRechargeTimer = 0;
   private fireCooldown = 0;
@@ -336,7 +495,10 @@ export class SkylineEngine {
   constructor(container: HTMLElement, onHud: (snapshot: HudSnapshot) => void) {
     this.container = container;
     this.onHud = onHud;
-    this.save = loadSave();
+    migrateLegacySaveIfNeeded();
+    const initialSlot = SAVE_SLOT_IDS.find((id) => readSlotSave(id) !== null) ?? 1;
+    this.activeSlot = initialSlot;
+    this.save = readSlotSave(initialSlot) ?? cloneDefaultSave();
 
     this.scene = new THREE.Scene();
     const initCfg = LIGHTING_CONFIGS[this.save.timeOfDay];
@@ -388,6 +550,7 @@ export class SkylineEngine {
       renderer.setSize(width, height);
       renderer.shadowMap.enabled = !this.isSoftwareGl;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.localClippingEnabled = true;
 
       if (!this.isSoftwareGl) {
         this.keyLight.castShadow = true;
@@ -425,7 +588,7 @@ export class SkylineEngine {
       );
       this.city.colliders.push(this.safeHouse.collider);
       this.city.landingPads.push(this.safeHouse.padInfo);
-      this.city.minimapBuildings.push({ x: 78, z: 84, w: 72, d: 60 });
+      this.city.minimapBuildings.push({ x: 88, z: 83, w: 94, d: 72 });
 
       this.cockpit = createCockpitRig(this.save.accent, this.save.equippedSuit);
       this.cockpit.setVehicleView(this.save.activeVehicle);
@@ -436,6 +599,119 @@ export class SkylineEngine {
       this.viewModel.group.visible = false;
       this.camera.add(this.viewModel.group);
       this.recomputeMaxAmmo(true);
+
+      // 3D floating hologram phone deck attached to camera (raycastable UV tiles)
+      this.holoDeck = createHoloPhoneDeck();
+      this.holoDeck.group.position.set(0, 0.03, -0.50);
+      this.camera.add(this.holoDeck.group);
+      this.summonVehicle = this.save.activeVehicle;
+
+      // Build searchable city landmark directory for NavModal & Autopilot
+      this.landmarks = [
+        {
+          id: 'safehouse',
+          name: 'AEGIS SAFE-01',
+          district: 'Penthouse',
+          x: Math.round(this.safeHouse.padCenter.x),
+          y: Math.round(this.safeHouse.roofY + 2),
+          z: Math.round(this.safeHouse.padCenter.z),
+          isPad: true,
+          tags: ['home', 'base', 'safe', 'house', 'pad', 'garage', 'wardrobe'],
+        },
+        {
+          id: 'downtown-spire',
+          name: 'Downtown Spire',
+          district: 'Central',
+          x: 0,
+          y: 132,
+          z: -296,
+          tags: ['globe', 'holo', 'downtown', 'tower', 'spire'],
+        },
+        {
+          id: 'above-clouds',
+          name: 'Above the Clouds',
+          district: 'Upper Sky',
+          x: 0,
+          y: 320,
+          z: -148,
+          tags: ['clouds', 'sky', 'starlight', 'high'],
+        },
+        {
+          id: 'ground-park',
+          name: 'Ground Park',
+          district: 'Central Ave',
+          x: 0,
+          y: 28,
+          z: 148,
+          tags: ['park', 'street', 'avenue', 'ground'],
+        },
+        {
+          id: 'solara-east',
+          name: 'Solara East Deck',
+          district: 'East Sector',
+          x: 340,
+          y: 158,
+          z: -120,
+          tags: ['solara', 'east', 'deck'],
+        },
+        {
+          id: 'north-helix',
+          name: 'North Helix Plaza',
+          district: 'North Sector',
+          x: -220,
+          y: 146,
+          z: -420,
+          tags: ['helix', 'north', 'plaza'],
+        },
+        {
+          id: 'west-harbor',
+          name: 'West Harbor Spire',
+          district: 'West Sector',
+          x: -440,
+          y: 138,
+          z: 160,
+          tags: ['harbor', 'west', 'dock'],
+        },
+        {
+          id: 'south-gate',
+          name: 'South Gate Overpass',
+          district: 'South Sector',
+          x: 210,
+          y: 128,
+          z: 420,
+          tags: ['south', 'gate', 'highway'],
+        },
+      ];
+      for (let i = 0; i < this.city.landingPads.length; i++) {
+        const p = this.city.landingPads[i];
+        if (Math.hypot(p.position.x - this.safeHouse.padCenter.x, p.position.z - this.safeHouse.padCenter.z) < 8) {
+          continue;
+        }
+        this.landmarks.push({
+          id: `pad-${i + 1}`,
+          name: p.name || `Landing Pad ${i + 1}`,
+          district: 'Sky Pad',
+          x: Math.round(p.position.x),
+          y: Math.round(p.position.y),
+          z: Math.round(p.position.z),
+          isPad: true,
+          tags: ['pad', 'landing', 'helipad'],
+        });
+      }
+
+      // Pulsing holographic boarding ring shown under parked/summoned car
+      const ringGeo = new THREE.RingGeometry(4.4, 5.15, 48);
+      ringGeo.rotateX(-Math.PI * 0.5);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      this.summonRingMesh = new THREE.Mesh(ringGeo, ringMat);
+      this.summonRingMesh.visible = false;
+      this.scene.add(this.summonRingMesh);
 
       this.combat = createCombatSystem(this.scene, this.safeHouse.roofY);
 
@@ -579,14 +855,23 @@ export class SkylineEngine {
     }
     this.keys.add(code);
 
+    if (code === 'Escape' && this.watchOpen) {
+      this.closeWatch();
+      return;
+    }
+
     if (this.mode === 'playing') {
+      if (code === 'KeyP') this.toggleWatch();
+      if (code === 'KeyI') this.toggleSwitch('ignition');
       if (code === 'KeyR') this.respawn();
       if (code === 'KeyM') this.toggleMute();
       if (code === 'KeyV') this.toggleSwitch('windowsDown');
       if (code === 'KeyC' || code === 'ControlLeft') this.fireWeapon();
       if (code === 'KeyE' && this.canLandPad) this.exitToOnFoot();
     } else if (this.mode === 'onfoot' && !this.wakeUpActive && !this.pendingRest) {
+      if (code === 'KeyP') this.toggleWatch();
       if (code === 'KeyE' && this.nearParkedVehicle) this.boardVehicle();
+      else if (code === 'KeyE' && this.nearElevator) this.rideElevator();
       else if (code === 'KeyE' && this.nearBed) this.restOnBed();
       if (code === 'KeyH') this.toggleHolster();
       if (code === 'KeyR') this.reloadWeapon();
@@ -606,17 +891,56 @@ export class SkylineEngine {
       return;
     }
 
-    // First test whether player grabbed the physical 3D center-console throttle lever!
-    if (this.mode === 'playing' && this.cameraMode === 'cockpit' && this.cockpit) {
-      const rect = this.renderer?.domElement.getBoundingClientRect();
-      if (rect) {
-        _pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-        _pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-        _raycaster.setFromCamera(_pointerNdc, this.camera);
+    const rect = this.renderer?.domElement.getBoundingClientRect();
+    if (rect && (this.mode === 'playing' || this.mode === 'onfoot')) {
+      _pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      _pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      _raycaster.setFromCamera(_pointerNdc, this.camera);
+
+      // 1. Intercept taps & horizontal swipes on the open 3D Holographic Smartwatch-Phone deck FIRST
+      if (this.watchOpen && this.holoDeck) {
+        if (this.holoDeck.hitTestPanel(_raycaster)) {
+          this.draggingHolo = true;
+          this.holoDownX = e.clientX;
+          this.holoDownY = e.clientY;
+          return;
+        }
+        // Tapping outside the floating hologram deck cleanly dismisses it!
+        this.closeWatch();
+        return;
+      }
+
+      // 2. Allow tapping directly on the 3D wristwatch strapped to the left wrist
+      const watchTarget =
+        this.mode === 'onfoot'
+          ? this.viewModel?.getWatchHitMesh()
+          : this.cameraMode === 'cockpit'
+            ? this.cockpit?.getWatchHitMesh()
+            : null;
+      if (watchTarget) {
+        const hits = _raycaster.intersectObject(watchTarget, false);
+        if (hits.length > 0) {
+          this.toggleWatch();
+          return;
+        }
+      }
+
+      // 3. Test whether player grabbed the physical 3D center-console throttle lever
+      if (this.mode === 'playing' && this.cameraMode === 'cockpit' && this.cockpit) {
         if (this.cockpit.raycastThrottle(_raycaster)) {
+          if (this.seat !== 'driver') {
+            this.showBanner('info', 'Driver Seat Required', 'Move to the driver seat to adjust throttle');
+            this.emitHud();
+            return;
+          }
           this.draggingThrottle = true;
           this.draggingLook = false;
+          this.roofFocused = false;
           this.cockpit.setThrottleGrabbed(true);
+          if (this.switches.autopilot) {
+            this.clearAutopilot();
+            this.showBanner('info', 'Manual Control', 'Autopilot disengaged');
+          }
           this.pointerDownX = e.clientX;
           this.pointerDownY = e.clientY;
           this.lastPointerX = e.clientX;
@@ -635,6 +959,9 @@ export class SkylineEngine {
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
+    if (this.draggingHolo) {
+      return;
+    }
     if (this.draggingThrottle) {
       const dy = e.clientY - this.lastPointerY;
       this.lastPointerY = e.clientY;
@@ -652,6 +979,9 @@ export class SkylineEngine {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    if (this.roofFocused && Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY) > 12) {
+      this.roofFocused = false;
+    }
     // Full unbounded 360° horizontal look & vertical floor-to-roof range (zero snap-back)
     this.lookYaw -= dx * 0.0052;
     this.lookPitch = THREE.MathUtils.clamp(this.lookPitch - dy * 0.0046, -1.42, 1.38);
@@ -660,6 +990,29 @@ export class SkylineEngine {
   private handlePointerUp = (e: PointerEvent): void => {
     if (e.button === 2) {
       this.keys.delete('MouseRightBoost');
+    }
+    if (this.draggingHolo) {
+      this.draggingHolo = false;
+      const dx = e.clientX - this.holoDownX;
+      const dy = e.clientY - this.holoDownY;
+      if (Math.abs(dx) > 28 && Math.abs(dx) > Math.abs(dy)) {
+        this.holoDeck?.swipe(dx < 0 ? 1 : -1);
+        this.audio.playSwitchClick(true);
+        return;
+      }
+      if (Math.hypot(dx, dy) < 12 && this.watchOpen && this.holoDeck) {
+        const rect = this.renderer?.domElement.getBoundingClientRect();
+        if (rect) {
+          _pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          _pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          _raycaster.setFromCamera(_pointerNdc, this.camera);
+          const action = this.holoDeck.raycast(_raycaster);
+          if (action) {
+            this.executeWatchAction(action);
+          }
+        }
+      }
+      return;
     }
     if (this.draggingThrottle) {
       const moved = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
@@ -680,7 +1033,7 @@ export class SkylineEngine {
     }
     if (this.draggingLook) {
       const moved = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
-      if (moved < 12) {
+      if (moved < 10) {
         let hitSwitch = false;
         if (this.mode === 'playing' && this.cockpit) {
           // Raycast clickable overhead roof switches / handlebar buttons first
@@ -691,15 +1044,20 @@ export class SkylineEngine {
             _raycaster.setFromCamera(_pointerNdc, this.camera);
             const hitId = this.cockpit.raycastSwitch(_raycaster);
             if (hitId) {
-              this.toggleSwitch(hitId);
+              if (this.seat !== 'driver') {
+                this.showBanner('info', 'Driver Seat Required', 'Move to the driver seat to operate cockpit switches');
+                this.emitHud();
+              } else {
+                this.toggleSwitch(hitId);
+              }
               hitSwitch = true;
             }
           }
         }
         if (!hitSwitch) {
           const canFire =
-            (this.mode === 'playing' && this.switches.weaponsArmed) ||
-            (this.mode === 'onfoot' && this.weaponEquipped);
+            (this.mode === 'playing' && this.seat === 'driver' && this.switches.weaponsArmed) ||
+            (this.mode === 'onfoot' && this.weaponEquipped && this.save.equippedWeapon !== null);
           if (canFire && moved < 10) {
             this.fireWeapon();
           } else {
@@ -733,10 +1091,110 @@ export class SkylineEngine {
   // ------------------------------------------------------------------
   // Public Control API
   // ------------------------------------------------------------------
-  public launchFlight(): void {
+  private persistCurrentSave(): void {
+    this.save.shardsCollected = this.missions?.getShardCounts().collected ?? this.save.shardsCollected ?? 0;
+    this.save.updatedAt = Date.now();
+    writeSlotSave(this.activeSlot, this.save);
+  }
+
+  private applyLoadedSaveState(): void {
+    this.missions?.cancelMission();
+    this.taxiDuty = false;
+    this.taxiSummoned = false;
+    this.taxiArrived = false;
+    if (this.summonedTaxiMesh) this.summonedTaxiMesh.visible = false;
+    this.pendingRest = false;
+    this.sleepFade = 0;
+    this.cameraMode = 'cockpit';
+    this.roofFocused = false;
+    this.switches.ignition = true;
+    this.switches.autopilot = false;
+    this.switches.windowsDown = false;
+    this.switches.weaponsArmed = false;
+    this.autopilotLabel = '';
+    this.autopilotDest = null;
+    this.autopilotPhase = 'idle';
+    this.autopilotDestDist = 0;
+    this.autopilotEtaSec = 0;
+    this.watchOpen = false;
+    this.cancelSummon();
+    this.summonVehicle = this.save.activeVehicle;
+    this.weaponEquipped = this.save.equippedWeapon !== null;
+    this.cockpit?.setAccent(this.save.accent);
+    this.cockpit?.setSuitTier(this.save.equippedSuit);
+    this.cockpit?.setVehicleView(this.save.activeVehicle);
+    this.viewModel?.setSuitTier(this.save.equippedSuit);
+    this.viewModel?.setWeapon(this.save.equippedWeapon);
+    this.recomputeMaxAmmo(true);
+    this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent);
+    this.safeHouse?.syncWardrobe(
+      this.save.ownedWeapons,
+      this.save.equippedWeapon,
+      this.save.ownedSuits,
+      this.save.equippedSuit,
+      this.save.ownedTechModules
+    );
+    this.applyDynamicAtmosphere(0);
+  }
+
+  public getSaveSlots(): SaveSlotMeta[] {
+    return buildSaveSlotsMeta();
+  }
+
+  public startNewGame(slot: 1 | 2 | 3): void {
     this.audio.unlock();
-    // Always spawn lying on the AEGIS SAFE-01 upper mezzanine bed with a smooth stand-up wake-up animation
+    this.activeSlot = slot;
+    this.save = cloneDefaultSave();
+    this.persistCurrentSave();
+    this.applyLoadedSaveState();
     this.startWakeUp(true);
+  }
+
+  public loadGame(slot: 1 | 2 | 3): void {
+    this.audio.unlock();
+    const loaded = readSlotSave(slot);
+    this.activeSlot = slot;
+    this.save = loaded ?? cloneDefaultSave();
+    if (!loaded) this.persistCurrentSave();
+    this.applyLoadedSaveState();
+    this.startWakeUp(true);
+  }
+
+  public deleteSlot(slot: 1 | 2 | 3): void {
+    removeSlotSave(slot);
+    this.emitHud();
+  }
+
+  public returnToTitle(): void {
+    this.audio.unlock();
+    this.persistCurrentSave();
+    this.missions?.cancelMission();
+    this.taxiDuty = false;
+    this.taxiSummoned = false;
+    this.taxiArrived = false;
+    if (this.summonedTaxiMesh) this.summonedTaxiMesh.visible = false;
+    this.wakeUpActive = false;
+    this.pendingRest = false;
+    this.sleepFade = 0;
+    this.mode = 'title';
+    this.cameraMode = 'cockpit';
+    this.seat = 'driver';
+    this.lookYaw = 0;
+    this.lookPitch = -0.11;
+    this.cockpit?.setVehicleView(this.save.activeVehicle);
+    this.syncVehicleVisibility();
+    this.activeBanner = null;
+    this.bannerTimer = 0;
+    this.emitHud();
+  }
+
+  public launchFlight(): void {
+    const existing = SAVE_SLOT_IDS.find((id) => readSlotSave(id) !== null);
+    if (existing) {
+      this.loadGame(existing);
+    } else {
+      this.startNewGame(1);
+    }
   }
 
   public startWakeUp(resetCarToPad = true): void {
@@ -746,11 +1204,16 @@ export class SkylineEngine {
     this.seatShiftTimer = 1;
     this.isSprinting = false;
     this.touchSprint = false;
-    this.weaponEquipped = true;
+    this.watchOpen = false;
+    this.roofFocused = false;
+    this.weaponEquipped = false;
     this.boardSettle = 0;
     this.throttleSetting = 0;
     this.switches.autopilot = false;
+    this.switches.weaponsArmed = false;
     this.autopilotLabel = '';
+    this.autopilotDest = null;
+    this.autopilotPhase = 'idle';
     this.autoLanded = false;
     this.velocity.set(0, 0, 0);
     this.landedOnSafeHouse = true;
@@ -765,7 +1228,8 @@ export class SkylineEngine {
     }
 
     const mezzY = this.safeHouse.mezzY;
-    this.position.set(101.0, mezzY + 1.55, 66.2);
+    const bp = this.safeHouse.bedPos;
+    this.position.set(bp.x - 0.2, mezzY + 1.55, bp.z);
     this.yaw = 1.24;
     this.pitch = -0.14;
     this.roll = -0.42;
@@ -778,6 +1242,78 @@ export class SkylineEngine {
     this.syncVehicleVisibility();
     this.showBanner('info', 'AEGIS SAFE-01', 'Check Tech Armory or head downstairs to the landing pad');
     this.emitHud();
+  }
+
+  public rideElevator(target?: 'penthouse' | 'ground'): void {
+    if (!this.safeHouse || this.mode !== 'onfoot' || this.wakeUpActive || this.pendingRest) return;
+    if (this.ridingElevator) return;
+    this.audio.unlock();
+    const snap = this.safeHouse.getElevatorSnapshot();
+    const desired = target ?? (snap.floor === 'penthouse' ? 'ground' : 'penthouse');
+    if (desired === snap.floor) return;
+
+    // Position player smoothly inside the elevator cab facing the sliding doors (+Z)
+    const ec = this.safeHouse.elevatorCenter;
+    const baseY = snap.floor === 'penthouse' ? this.safeHouse.roofY + 0.24 : this.safeHouse.groundY;
+    this.position.set(ec.x, baseY + 2.25, ec.z);
+    this.yaw = Math.PI; // face SOUTH out toward the lobby / open plaza!
+    this.lookYaw = 0;
+    this.lookPitch = -0.04;
+    this.velocity.set(0, 0, 0);
+    this.isSprinting = false;
+    this.watchOpen = false;
+    this.draggingHolo = false;
+
+    if (this.safeHouse.rideElevator(desired)) {
+      this.ridingElevator = true;
+      this.audio.playDoorSlide();
+      this.showBanner(
+        'info',
+        desired === 'ground' ? 'Descending to Plaza' : 'Ascending to Penthouse',
+        'AEGIS SAFE-01 Express Lift'
+      );
+      this.emitHud();
+    }
+  }
+
+  public goToSafeHouseFloor(target: 'penthouse' | 'ground'): void {
+    if (!this.safeHouse) return;
+    if (this.mode !== 'onfoot') {
+      this.showBanner('info', 'Exit Vehicle First', 'Step out on foot to use the Safe House elevator');
+      this.emitHud();
+      return;
+    }
+    const snap = this.safeHouse.getElevatorSnapshot();
+    if (this.ridingElevator) return;
+    // Quick 1-tap shortcut from Safe House sheet: board elevator & ride cleanly to target floor!
+    const ec = this.safeHouse.elevatorCenter;
+    if (target === 'ground' && this.landedOnSafeHouse) {
+      if (snap.floor === 'ground') {
+        this.landedOnSafeHouse = false;
+        this.landedSurfaceY = this.safeHouse.groundY;
+        this.position.set(ec.x, this.safeHouse.groundY + 2.25, ec.z + 4.4);
+        this.yaw = Math.PI;
+        this.lookYaw = 0;
+        this.audio.playChime(2);
+        this.emitHud();
+      } else {
+        this.rideElevator('ground');
+      }
+    } else if (target === 'penthouse' && !this.landedOnSafeHouse && this.position.y < 14) {
+      if (snap.floor === 'penthouse') {
+        this.landedOnSafeHouse = true;
+        this.landedSurfaceY = this.safeHouse.roofY + 0.24;
+        this.position.set(ec.x, this.safeHouse.roofY + 2.49, ec.z + 4.4);
+        this.yaw = Math.PI;
+        this.lookYaw = 0;
+        this.audio.playChime(2);
+        this.emitHud();
+      } else {
+        this.rideElevator('penthouse');
+      }
+    } else if (snap.floor !== target) {
+      this.rideElevator(target);
+    }
   }
 
   public restOnBed(): void {
@@ -797,13 +1333,28 @@ export class SkylineEngine {
       this.seatShiftTimer = 0;
     }
     this.cameraMode = 'cockpit';
-    // Automatically hand control to Autopilot when moving to passenger or rear seats
-    if ((seat === 'passenger' || seat === 'rear') && !this.switches.autopilot && this.mode === 'playing') {
-      this.switches.autopilot = true;
-      const hasMission = this.missions?.getTargetWorldPos(_targetWorld) ?? false;
-      this.autopilotCruiseAngle = Math.atan2(this.position.z, this.position.x);
-      this.autopilotLabel = hasMission ? 'Mission Target' : 'Scenic Cruise';
-      this.showBanner('info', 'Autopilot Engaged', 'Cruising smoothly while you relax in the cabin');
+    this.roofFocused = false;
+    // Automatically hand control to Autopilot & keep turbines online when riding in passenger/rear seats
+    if ((seat === 'passenger' || seat === 'rear') && this.mode === 'playing') {
+      this.switches.ignition = true;
+      this.touch.throttle = 0;
+      this.touch.steer = 0;
+      this.touch.vertical = 0;
+      this.touch.boost = false;
+      this.throttleSetting = 0;
+      if (!this.switches.autopilot) {
+        this.switches.autopilot = true;
+        if (this.autopilotDest) {
+          this.autopilotPhase = 'climb';
+          this.autopilotLabel = this.autopilotDest.name;
+        } else {
+          const hasMission = this.missions?.getTargetWorldPos(_targetWorld) ?? false;
+          this.autopilotCruiseAngle = Math.atan2(this.position.z, this.position.x);
+          this.autopilotPhase = 'cruise';
+          this.autopilotLabel = hasMission ? 'Mission Target' : 'Scenic Cruise';
+        }
+      }
+      this.showBanner('info', 'Passenger View · Auto On', 'Tap TAKE DRIVER SEAT anytime to resume manual control');
     }
     this.syncVehicleVisibility();
     this.audio.playSwitchClick(true);
@@ -859,8 +1410,30 @@ export class SkylineEngine {
     this.startWakeUp(true);
   }
 
+  public toggleRoofFocus(): void {
+    if (this.mode !== 'playing' || this.seat !== 'driver' || this.save.activeVehicle === 'viperx') return;
+    this.audio.unlock();
+    this.cameraMode = 'cockpit';
+    this.roofFocused = !this.roofFocused;
+    this.recenterActive = !this.roofFocused;
+    this.audio.playSwitchClick(this.roofFocused);
+    this.emitHud();
+  }
+
+  public clearRoofFocus(): void {
+    if (!this.roofFocused) return;
+    this.roofFocused = false;
+    this.recenterActive = true;
+    this.emitHud();
+  }
+
   public toggleSwitch(id: SwitchId): void {
     this.audio.unlock();
+    if (this.mode === 'playing' && this.seat !== 'driver') {
+      this.showBanner('info', 'Driver Seat Required', 'Move to the driver seat to operate cockpit switches');
+      this.emitHud();
+      return;
+    }
     const next = !this.switches[id];
     this.switches[id] = next;
     if (id === 'windowsDown') {
@@ -869,10 +1442,38 @@ export class SkylineEngine {
       this.emitHud();
       return;
     }
+    if (id === 'ignition') {
+      if (next) {
+        this.audio.playIgnitionOn();
+        this.headlight.intensity = this.switches.lights ? 4.5 : 0;
+        if (!this.autoLanded && this.velocity.y < -8) {
+          this.velocity.y *= 0.25;
+          this.hoverAltitude = this.position.y;
+          this.bumpShake = Math.max(this.bumpShake, 0.35);
+          this.showBanner('info', 'Turbines Restarted', 'Thrusters catching altitude');
+        } else {
+          this.showBanner('info', 'Ignition Online', 'Turbines spooled — ready for takeoff');
+        }
+      } else {
+        this.audio.playIgnitionOff();
+        this.headlight.intensity = 0;
+        this.throttleSetting = 0;
+        this.switches.autopilot = false;
+        this.autopilotLabel = '';
+        this.isBoosting = false;
+        if (this.autoLanded) {
+          this.showBanner('info', 'Ignition Off', 'Tap the 3D START/STOP button or press [I] to start');
+        } else {
+          this.showBanner('fail', 'Engine Cut — Falling!', 'Press the 3D START/STOP button or [I] to restart');
+        }
+      }
+      this.emitHud();
+      return;
+    }
     this.audio.playSwitchClick(next);
 
     if (id === 'lights') {
-      this.headlight.intensity = next ? 4.5 : 0;
+      this.headlight.intensity = next && this.switches.ignition ? 4.5 : 0;
       this.showBanner('info', next ? 'Headlights On' : 'Headlights Off', 'Exterior floodlight beam toggled');
     } else if (id === 'hoverLock') {
       if (next) {
@@ -902,25 +1503,376 @@ export class SkylineEngine {
       this.showBanner('info', next ? 'Thruster Boost Armed' : 'Boost Disarmed', next ? 'Red guard opened' : 'Safety guard engaged');
     } else if (id === 'autopilot') {
       if (next) {
-        const hasMission = this.missions?.getTargetWorldPos(_targetWorld) ?? false;
-        this.autopilotCruiseAngle = Math.atan2(this.position.z, this.position.x);
-        this.autopilotLabel = hasMission ? 'Mission Target' : 'Scenic Cruise';
-        this.showBanner(
-          'info',
-          'Autopilot Engaged',
-          hasMission ? 'Routing to active mission beacon' : 'Scenic high-altitude city cruise · steer to take over'
-        );
+        if (this.autopilotDest) {
+          this.autopilotPhase = 'climb';
+          this.autopilotLabel = this.autopilotDest.name;
+          this.stuckTimer = 0;
+          this.stuckRefPos.copy(this.position);
+          this.showBanner('info', 'Autopilot Engaged', `Routing to ${this.autopilotDest.name}`);
+        } else {
+          const hasMission = this.missions?.getTargetWorldPos(_targetWorld) ?? false;
+          this.autopilotCruiseAngle = Math.atan2(this.position.z, this.position.x);
+          this.autopilotPhase = 'cruise';
+          this.autopilotLabel = hasMission ? 'Mission Target' : 'Scenic Cruise';
+          this.showBanner(
+            'info',
+            'Autopilot Engaged',
+            hasMission ? 'Routing to active mission beacon' : 'Scenic high-altitude city cruise · steer to take over'
+          );
+        }
       } else {
         this.autopilotLabel = '';
+        this.autopilotPhase = 'idle';
+        this.stuckTimer = 0;
+        this.stuckLiftTimer = 0;
         this.showBanner('info', 'Manual Flight', 'Pilot controls restored');
       }
     }
     this.emitHud();
   }
 
+  // ------------------------------------------------------------------
+  // 3D Holographic Smartwatch-Phone, Sky-Summon & Corridor Autopilot API
+  // ------------------------------------------------------------------
+  public setUiCallbacks(cbs: {
+    onOpenNav?: () => void;
+    onOpenGarage?: () => void;
+    onOpenWardrobe?: () => void;
+  }): void {
+    this.uiCallbacks = cbs;
+  }
+
+  public toggleWatch(): void {
+    if (this.mode !== 'playing' && this.mode !== 'onfoot') return;
+    this.audio.unlock();
+    this.watchOpen = !this.watchOpen;
+    if (!this.watchOpen) this.draggingHolo = false;
+    this.audio.playSwitchClick(this.watchOpen);
+    this.emitHud();
+  }
+
+  public closeWatch(): void {
+    if (!this.watchOpen) return;
+    this.watchOpen = false;
+    this.draggingHolo = false;
+    this.audio.playSwitchClick(false);
+    this.emitHud();
+  }
+
+  private executeWatchAction(action: WatchAction): void {
+    this.audio.unlock();
+    switch (action.type) {
+      case 'openWatch':
+        this.watchOpen = true;
+        break;
+      case 'close':
+        this.watchOpen = false;
+        this.draggingHolo = false;
+        break;
+      case 'openNav':
+        this.watchOpen = false;
+        this.draggingHolo = false;
+        this.uiCallbacks.onOpenNav?.();
+        break;
+      case 'openGarage':
+        this.watchOpen = false;
+        this.draggingHolo = false;
+        this.uiCallbacks.onOpenGarage?.();
+        break;
+      case 'openWardrobe':
+        this.watchOpen = false;
+        this.draggingHolo = false;
+        this.uiCallbacks.onOpenWardrobe?.();
+        break;
+      case 'toggleSummon':
+        this.summonCar(this.summonVehicle);
+        break;
+      case 'cancelSummon':
+        this.cancelSummon();
+        break;
+      case 'selectSummonVehicle':
+        this.setSummonVehicle(action.vehicle);
+        break;
+      case 'selectVehicle':
+        this.buyOrSelectVehicle(action.vehicle);
+        break;
+      case 'startMission':
+        this.watchOpen = false;
+        this.draggingHolo = false;
+        this.startMission(action.kind);
+        break;
+      case 'callTaxi':
+        this.watchOpen = false;
+        this.draggingHolo = false;
+        this.callTaxi();
+        break;
+      case 'toggleMute':
+        this.toggleMute();
+        break;
+      case 'flyHome':
+        if (this.mode === 'playing') {
+          this.watchOpen = false;
+          this.draggingHolo = false;
+        }
+        this.flyToSafeHouse();
+        break;
+      case 'toggleSwitch':
+        this.toggleSwitch(action.id);
+        break;
+      case 'clearAutopilot':
+        this.clearAutopilot();
+        break;
+      case 'rechargeAmmo':
+        this.reloadWeapon();
+        break;
+      case 'swipePage':
+      case 'gotoPage':
+        this.audio.playSwitchClick(true);
+        break;
+    }
+    this.emitHud();
+  }
+
+  public getLandmarks(): LandmarkEntry[] {
+    return this.landmarks;
+  }
+
+  public setAutopilotDestination(dest: AutopilotDestination): void {
+    this.audio.unlock();
+    const clampedX = THREE.MathUtils.clamp(dest.x, -800, 800);
+    const clampedZ = THREE.MathUtils.clamp(dest.z, -800, 800);
+    const clampedY = dest.y !== undefined ? THREE.MathUtils.clamp(dest.y, 18, 440) : 155;
+    this.autopilotDest = { ...dest, x: clampedX, y: clampedY, z: clampedZ };
+    this.autopilotLabel = dest.name;
+    this.autopilotPhase = 'climb';
+    this.stuckTimer = 0;
+    this.stuckLiftTimer = 0;
+    this.stuckRefPos.copy(this.position);
+    if (this.mode === 'playing') {
+      if (!this.switches.ignition) this.switches.ignition = true;
+      this.autoLanded = false;
+      this.switches.autopilot = true;
+    }
+    this.audio.playChime(2);
+    this.showBanner('info', `Route Set · ${dest.name}`, '3-stage corridor autopilot engaged');
+    this.emitHud();
+  }
+
+  public setAutopilotSafeHouse(): void {
+    if (!this.safeHouse) return;
+    this.setAutopilotDestination({
+      name: 'AEGIS SAFE-01',
+      x: this.safeHouse.padCenter.x,
+      y: this.safeHouse.roofY + 2,
+      z: this.safeHouse.padCenter.z,
+      isPad: true,
+      source: 'preset',
+    });
+  }
+
+  public setAutopilotNearestPad(): void {
+    if (!this.city || this.city.landingPads.length === 0) return;
+    let best = this.city.landingPads[0];
+    let bestD = Infinity;
+    for (const p of this.city.landingPads) {
+      const d = Math.hypot(p.position.x - this.position.x, p.position.z - this.position.z);
+      if (d < bestD && d > 18) {
+        bestD = d;
+        best = p;
+      }
+    }
+    this.setAutopilotDestination({
+      name: best.name || 'Nearest Sky Pad',
+      x: best.position.x,
+      y: best.position.y,
+      z: best.position.z,
+      isPad: true,
+      source: 'preset',
+    });
+  }
+
+  public setAutopilotMission(): void {
+    if (this.missions && this.missions.getTargetWorldPos(_targetWorld)) {
+      this.setAutopilotDestination({
+        name: 'Active Mission',
+        x: _targetWorld.x,
+        y: _targetWorld.y,
+        z: _targetWorld.z,
+        source: 'mission',
+      });
+    } else {
+      this.showBanner('info', 'No Active Mission', 'Start a courier, dash, or taxi mission first');
+      this.emitHud();
+    }
+  }
+
+  public clearAutopilot(): void {
+    this.switches.autopilot = false;
+    this.autopilotDest = null;
+    this.autopilotLabel = '';
+    this.autopilotPhase = 'idle';
+    this.autopilotDestDist = 0;
+    this.autopilotEtaSec = 0;
+    this.stuckTimer = 0;
+    this.stuckLiftTimer = 0;
+    this.emitHud();
+  }
+
+  public setSummonVehicle(id: VehicleId): void {
+    if (!this.save.ownedVehicles.includes(id)) return;
+    this.summonVehicle = id;
+    this.save.activeVehicle = id;
+    this.persistCurrentSave();
+    this.rebuildParkedVehicle();
+    this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent);
+    this.emitHud();
+  }
+
+  public summonCar(vehicleId?: VehicleId): void {
+    if (this.mode !== 'onfoot') {
+      this.showBanner('info', 'Summon Unavailable', 'Exit vehicle first to call your car from the sky');
+      return;
+    }
+    if (this.summonStatus === 'inbound' || this.summonStatus === 'landing') {
+      return;
+    }
+    if (this.summonCooldown > 0) {
+      this.showBanner('info', 'Recall Cooling Down', `Ready in ${Math.ceil(this.summonCooldown)}s`);
+      return;
+    }
+    this.cancelRemoteReturn();
+    const targetVeh: VehicleId =
+      vehicleId && this.save.ownedVehicles.includes(vehicleId) ? vehicleId : this.save.activeVehicle;
+    this.summonVehicle = targetVeh;
+    this.save.activeVehicle = targetVeh;
+
+    // Block wrist summon while inside elevator shaft or under ground-floor lobby overhang
+    if (this.safeHouse) {
+      if (this.ridingElevator || this.safeHouse.isInsideElevatorShaft(this.position.x, this.position.z)) {
+        this.showBanner('info', 'Exit to Open Sky', 'Step out of the elevator shaft before summoning your car');
+        this.emitHud();
+        return;
+      }
+      if (this.safeHouse.isUnderGroundLobby(this.position.x, this.position.y, this.position.z)) {
+        this.showBanner('info', 'Exit to Open Sky', 'Walk south onto the open plaza to summon your car');
+        this.emitHud();
+        return;
+      }
+    }
+
+    // Pick safe landing point ~8m in front/side of player, or route to AEGIS SAFE-01 terrace pad if indoors!
+    const insidePenthouse =
+      this.landedOnSafeHouse &&
+      this.position.x >= 78 &&
+      this.position.x <= 122 &&
+      this.position.z >= 54 &&
+      this.position.z <= 112;
+
+    if (insidePenthouse && this.safeHouse) {
+      this.summonDest.set(
+        this.safeHouse.padCenter.x,
+        this.safeHouse.roofY + 0.16,
+        this.safeHouse.padCenter.z
+      );
+      this.showBanner('info', 'Routing to AEGIS SAFE-01 Pad', 'Step outside onto the terrace pad to board');
+    } else {
+      const lookDirX = -Math.sin(this.yaw + this.lookYaw);
+      const lookDirZ = -Math.cos(this.yaw + this.lookYaw);
+      let tx = THREE.MathUtils.clamp(this.position.x + lookDirX * 8.5, -800, 800);
+      let tz = THREE.MathUtils.clamp(this.position.z + lookDirZ * 8.5, -800, 800);
+      // If summoning right near the ground lobby overhang, nudge outward onto the open South Plaza!
+      if (this.safeHouse && this.safeHouse.isUnderGroundLobby(tx, this.position.y, tz)) {
+        tx = this.safeHouse.elevatorCenter.x;
+        tz = 114.8;
+      }
+      const surf = this.sampleGroundSurface(tx, tz, this.position.y + 4);
+      const minStreetY = this.position.y < 14 ? 0.28 : 0.16;
+      const landY = Math.max(surf.y + 0.16, minStreetY);
+      this.summonDest.set(tx, landY, tz);
+      this.showBanner('info', 'Summoning Hovercar', 'Inbound from upper airspace — check watch chevron');
+    }
+
+    // Spawn incoming car from high above & slightly offset
+    if (this.summonMesh) {
+      this.scene.remove(this.summonMesh);
+      this.summonMesh = null;
+    }
+    const mesh = buildExteriorVehicleMesh(targetVeh, this.getAccentHex());
+    this.summonPos.set(this.summonDest.x - 52, this.summonDest.y + 85, this.summonDest.z + 52);
+    mesh.position.copy(this.summonPos);
+    this.scene.add(mesh);
+    this.summonMesh = mesh;
+    this.summonStatus = 'inbound';
+    this.audio.playIgnitionOn();
+    this.emitHud();
+  }
+
+  public cancelSummon(): void {
+    if (this.summonMesh) {
+      this.summonMesh.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.geometry?.dispose();
+          if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
+          else m.material?.dispose();
+        }
+      });
+      this.scene.remove(this.summonMesh);
+      this.summonMesh = null;
+    }
+    this.summonStatus = 'idle';
+    this.summonDist = 0;
+    this.emitHud();
+  }
+
+  private buildWatchState(): HoloWatchState {
+    const ws = this.watchStateCache;
+    ws.open = this.watchOpen;
+    ws.onFoot = this.mode === 'onfoot';
+    ws.clockLabel = formatGameClock(this.save.dayTime);
+    ws.phaseLabel = getDayPhaseLabel(this.save.dayTime);
+    ws.timeOfDay = this.save.timeOfDay;
+    ws.weather = this.weather;
+    ws.credits = this.save.credits;
+    ws.streak = this.save.streak;
+    const sc = this.missions?.getShardCounts();
+    ws.shardsCollected = sc?.collected ?? 0;
+    ws.shardsTotal = sc?.total ?? 12;
+    ws.missionsCompleted = this.save.missionsCompleted;
+    ws.altitudeM = Math.round(this.position.y);
+    ws.speedKmh = Math.round(this.velocity.length() * 3.2);
+    ws.equippedSuit = this.save.equippedSuit;
+    ws.equippedWeapon = this.save.equippedWeapon;
+    ws.hoverLockOn = this.switches.hoverLock;
+    ws.stealthOn = this.switches.stealth;
+    ws.windowsDownOn = this.switches.windowsDown;
+    ws.muted = this.muted;
+    ws.accent = this.save.accent;
+    ws.ownedTechModules = this.save.ownedTechModules;
+    ws.autopilotActive = this.switches.autopilot;
+    ws.autopilotDestName = this.autopilotDest?.name ?? this.autopilotLabel;
+    ws.autopilotPhase = this.autopilotPhase;
+    ws.autopilotDist = Math.round(this.autopilotDestDist);
+    ws.summonStatus = this.summonStatus;
+    ws.summonDist = Math.round(this.summonDist);
+    ws.summonVehicle = this.summonVehicle;
+    ws.summonCooldown = Math.ceil(this.summonCooldown);
+    ws.summonBearingDeg = this.summonBearingDeg;
+    ws.ownedVehicles = this.save.ownedVehicles;
+    ws.activeVehicle = this.save.activeVehicle;
+    ws.remoteReturnStatus = this.remoteReturnStatus;
+    ws.remoteReturnDist = Math.round(this.remoteReturnDist);
+    return ws;
+  }
+
   public toggleHolster(): void {
     if (this.mode !== 'onfoot') return;
     this.audio.unlock();
+    if (!this.save.equippedWeapon) {
+      this.showBanner('info', 'Unarmed', 'Visit the Safe House Armory to equip a weapon');
+      this.emitHud();
+      return;
+    }
     this.weaponEquipped = !this.weaponEquipped;
     this.audio.playSwitchClick(this.weaponEquipped);
     this.emitHud();
@@ -945,6 +1897,10 @@ export class SkylineEngine {
     this.audio.unlock();
 
     if (this.mode === 'playing') {
+      if (this.seat !== 'driver') {
+        this.showBanner('info', 'Driver Seat Required', 'Move to the driver seat to fire cannons');
+        return;
+      }
       if (!this.switches.weaponsArmed) {
         this.showBanner('info', 'Weapons Offline', 'Flip overhead WPN switch to arm cannons');
         return;
@@ -970,7 +1926,7 @@ export class SkylineEngine {
       this.recoilKickPitch += 0.008;
       this.bumpShake = Math.max(this.bumpShake, 0.14);
     } else if (this.mode === 'onfoot') {
-      if (!this.weaponEquipped || !this.viewModel) return;
+      if (!this.weaponEquipped || !this.save.equippedWeapon || !this.viewModel) return;
       if (this.ammo <= 0) {
         this.audio.playSwitchClick(false);
         this.showBanner('info', 'Cell Depleted', 'Press [R] to recharge energy cell');
@@ -1176,6 +2132,7 @@ export class SkylineEngine {
 
   public boardVehicle(): void {
     this.audio.unlock();
+    this.cancelRemoteReturn();
     this.mode = 'playing';
     this.seat = 'driver';
     this.seatShiftTimer = 1;
@@ -1183,19 +2140,22 @@ export class SkylineEngine {
     this.touchSprint = false;
     this.boardSettle = 1.0;
     this.boardDirection = 'board';
-    this.autoLanded = false;
+    this.autoLanded = true;
+    this.switches.ignition = false;
+    this.headlight.intensity = 0;
     this.throttleSetting = 0;
     this.cockpit?.setVehicleView(this.save.activeVehicle);
     this.syncVehicleVisibility();
-    this.position.set(this.parkedPos.x, this.parkedPos.y + this.getLandingHeightOffset() + 1.1, this.parkedPos.z);
+    this.position.set(this.parkedPos.x, this.parkedPos.y + this.getLandingHeightOffset(), this.parkedPos.z);
     this.hoverAltitude = this.position.y;
-    this.velocity.set(0, 5.8, 0);
+    this.velocity.set(0, 0, 0);
     this.yaw = this.landedYaw;
     this.pitch = 0;
     this.roll = 0;
     this.lookYaw = 0;
     this.lookPitch = -0.11;
     this.audio.playChime(0);
+    this.showBanner('info', 'Engine Standby', 'Press [I], overhead IGN, or START ENGINE to ignite');
     this.emitHud();
   }
 
@@ -1266,7 +2226,7 @@ export class SkylineEngine {
       this.audio.playChime(1);
     }
     this.save.activeVehicle = id;
-    persistSave(this.save);
+    this.persistCurrentSave();
     this.cockpit?.setVehicleView(this.mode === 'taxiRide' ? 'taxi' : id);
     this.rebuildParkedVehicle();
     this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent);
@@ -1274,6 +2234,11 @@ export class SkylineEngine {
   }
 
   private recomputeMaxAmmo(fill = false): void {
+    if (!this.save.equippedWeapon) {
+      this.maxAmmo = 24;
+      this.ammo = 0;
+      return;
+    }
     const wSpec = WEAPON_SPECS.find((w) => w.id === this.save.equippedWeapon) ?? WEAPON_SPECS[0];
     const hasExt = this.save.ownedTechModules.includes('extendedBattery');
     this.maxAmmo = Math.round(wSpec.maxAmmo * (hasExt ? 1.5 : 1));
@@ -1293,7 +2258,7 @@ export class SkylineEngine {
       this.audio.playChime(1);
     }
     this.save.equippedSuit = id;
-    persistSave(this.save);
+    this.persistCurrentSave();
     this.viewModel?.setSuitTier(id);
     this.cockpit?.setSuitTier(id);
     this.safeHouse?.syncWardrobe(
@@ -1306,7 +2271,25 @@ export class SkylineEngine {
     this.emitHud();
   }
 
-  public buyOrEquipWeapon(id: WeaponId): void {
+  public buyOrEquipWeapon(id: WeaponId | null): void {
+    if (id === null) {
+      this.save.equippedWeapon = null;
+      this.weaponEquipped = false;
+      this.persistCurrentSave();
+      this.viewModel?.setWeapon(null);
+      this.recomputeMaxAmmo(false);
+      this.safeHouse?.syncWardrobe(
+        this.save.ownedWeapons,
+        this.save.equippedWeapon,
+        this.save.ownedSuits,
+        this.save.equippedSuit,
+        this.save.ownedTechModules
+      );
+      this.audio.playSwitchClick(false);
+      this.showBanner('info', 'Weapon Holstered', 'Hands free — unarmed mode active');
+      this.emitHud();
+      return;
+    }
     const spec = WEAPON_SPECS.find((w) => w.id === id);
     if (!spec) return;
     if (!this.save.ownedWeapons.includes(id)) {
@@ -1319,7 +2302,8 @@ export class SkylineEngine {
       this.audio.playChime(1);
     }
     this.save.equippedWeapon = id;
-    persistSave(this.save);
+    this.weaponEquipped = true;
+    this.persistCurrentSave();
     this.viewModel?.setWeapon(id);
     this.recomputeMaxAmmo(true);
     this.safeHouse?.syncWardrobe(
@@ -1338,7 +2322,7 @@ export class SkylineEngine {
     if (this.save.credits < spec.cost) return;
     this.save.credits -= spec.cost;
     this.save.ownedTechModules.push(id);
-    persistSave(this.save);
+    this.persistCurrentSave();
     this.recomputeMaxAmmo(true);
     this.safeHouse?.syncWardrobe(
       this.save.ownedWeapons,
@@ -1349,14 +2333,6 @@ export class SkylineEngine {
     );
     this.audio.playMissionComplete();
     this.showBanner('complete', `Installed ${spec.name}`, spec.tagline);
-    this.emitHud();
-  }
-
-  public setTimeOfDay(tod: TimeOfDay): void {
-    this.save.dayTime = tod === 'day' ? 0.5 : tod === 'sunset' ? 0.75 : 0.85;
-    this.save.timeOfDay = tod;
-    persistSave(this.save);
-    this.applyDynamicAtmosphere(0);
     this.emitHud();
   }
 
@@ -1404,7 +2380,7 @@ export class SkylineEngine {
 
   public setAccent(accent: CockpitAccent): void {
     this.save.accent = accent;
-    persistSave(this.save);
+    this.persistCurrentSave();
     this.cockpit?.setAccent(accent);
     this.rebuildParkedVehicle();
     this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent);
@@ -1425,33 +2401,94 @@ export class SkylineEngine {
     this.save.credits -= cost;
     if (type === 'speed') this.save.speedUpgradeLevel++;
     else this.save.boostUpgradeLevel++;
-    persistSave(this.save);
+    this.persistCurrentSave();
     this.audio.playChime(3);
     this.emitHud();
   }
 
   public setTouchInput(partial: Partial<TouchInputState>): void {
+    if (this.mode === 'playing' && this.seat !== 'driver') {
+      this.touch.throttle = 0;
+      this.touch.steer = 0;
+      this.touch.vertical = 0;
+      this.touch.boost = false;
+      return;
+    }
     Object.assign(this.touch, partial);
+  }
+
+  private cancelRemoteReturn(): void {
+    if (this.remoteReturnMesh) {
+      this.remoteReturnMesh.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.geometry?.dispose();
+          if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
+          else m.material?.dispose();
+        }
+      });
+      this.scene.remove(this.remoteReturnMesh);
+      this.remoteReturnMesh = null;
+    }
+    if (this.remoteReturnStatus === 'returning' || this.remoteReturnStatus === 'docked') {
+      this.remoteReturnStatus = 'idle';
+      this.remoteReturnDist = 0;
+    }
   }
 
   public flyToSafeHouse(): void {
     if (!this.safeHouse) return;
     this.audio.unlock();
-    this.mode = 'playing';
-    this.autoLanded = false;
-    this.throttleSetting = 0;
-    this.cockpit?.setVehicleView(this.save.activeVehicle);
-    this.syncVehicleVisibility();
-    // Place on clean scenic final approach facing East toward cantilevered H / SAFE-01 pad
-    this.position.set(this.safeHouse.padCenter.x - 30, this.safeHouse.roofY + 12, this.safeHouse.padCenter.z);
-    this.hoverAltitude = this.safeHouse.roofY + 12;
-    this.velocity.set(0, 0, 0);
-    this.yaw = -Math.PI * 0.5;
-    this.pitch = -0.08;
-    this.roll = 0;
-    this.lookYaw = 0;
-    this.lookPitch = -0.11;
-    this.showBanner('info', 'Approaching AEGIS SAFE-01', 'Reduce speed over the cyan pad to auto-land');
+
+    // When seated inside the car: engage corridor Autopilot to SAFE-01 (stay in current seat!)
+    if (this.mode === 'playing') {
+      this.setAutopilotSafeHouse();
+      return;
+    }
+
+    // When ON FOOT: NEVER auto-board or teleport the player! Dispatch the car autonomously!
+    if (this.summonStatus === 'inbound' || this.summonStatus === 'landing') {
+      this.cancelSummon();
+    }
+    const padX = this.safeHouse.padCenter.x;
+    const padY = this.safeHouse.roofY + 0.16;
+    const padZ = this.safeHouse.padCenter.z;
+    const distFromPad = Math.hypot(
+      this.parkedPos.x - padX,
+      this.parkedPos.y - padY,
+      this.parkedPos.z - padZ
+    );
+
+    if (this.remoteReturnStatus === 'returning') {
+      return;
+    }
+    if (distFromPad < 6.5) {
+      this.remoteReturnStatus = 'docked';
+      this.remoteReturnDist = 0;
+      this.audio.playChime(1);
+      this.showBanner('info', 'Vehicle Docked', 'Already parked at AEGIS SAFE-01 pad');
+      this.emitHud();
+      return;
+    }
+
+    // Hide grounded parked mesh & spawn flying return vehicle at its exact current coordinates
+    if (this.parkedVehicleMesh) {
+      this.parkedVehicleMesh.visible = false;
+    }
+    this.cancelRemoteReturn();
+    const mesh = buildExteriorVehicleMesh(this.save.activeVehicle, this.getAccentHex());
+    this.remoteReturnPos.copy(this.parkedPos);
+    this.remoteReturnDest.set(padX, padY, padZ);
+    this.remoteReturnDist = distFromPad;
+    this.remoteReturnPhase = 'climb';
+    this.remoteReturnStatus = 'returning';
+    mesh.position.copy(this.remoteReturnPos);
+    mesh.rotation.y = this.landedYaw;
+    this.scene.add(mesh);
+    this.remoteReturnMesh = mesh;
+    this.summonStatus = 'idle';
+    this.audio.playIgnitionOn();
+    this.showBanner('info', 'Returning Home', 'Active hovercar flying autonomously to AEGIS SAFE-01');
     this.emitHud();
   }
 
@@ -1495,6 +2532,13 @@ export class SkylineEngine {
       buildings: this.city?.minimapBuildings ?? [],
       roadCoords: this.city?.roadCoords ?? [],
       blips,
+      autopilotTarget: this.autopilotDest
+        ? { x: this.autopilotDest.x, z: this.autopilotDest.z, name: this.autopilotDest.name }
+        : null,
+      summonCarPos:
+        this.summonStatus === 'inbound' || this.summonStatus === 'landing'
+          ? { x: this.summonPos.x, z: this.summonPos.z }
+          : null,
     };
   }
 
@@ -1696,7 +2740,11 @@ export class SkylineEngine {
   private updateShipTransform(dt: number): void {
     // NO automatic snap-back! Camera stays wherever the user points it.
     // Only animate back to resting view when the user explicitly clicks Recenter or double-taps.
-    if (this.recenterActive) {
+    if (this.roofFocused && this.mode === 'playing' && this.seat === 'driver' && this.cameraMode === 'cockpit') {
+      const stepDt = dt || 0.016;
+      this.lookYaw = THREE.MathUtils.damp(this.lookYaw, -0.04, 9.0, stepDt);
+      this.lookPitch = THREE.MathUtils.damp(this.lookPitch, 0.92, 9.0, stepDt);
+    } else if (this.recenterActive) {
       const stepDt = dt || 0.016;
       const restPitch = this.mode === 'playing' && this.cameraMode === 'cockpit' ? -0.11 : 0;
       this.lookYaw = THREE.MathUtils.damp(this.lookYaw, 0, 8.5, stepDt);
@@ -1855,8 +2903,23 @@ export class SkylineEngine {
       switches: { ...this.switches },
       seat: this.seat,
       cameraMode: this.cameraMode,
+      roofFocused: this.roofFocused,
       throttleSetting: this.throttleSetting,
       autopilotLabel: this.autopilotLabel,
+      autopilotPhase: this.autopilotPhase,
+      autopilotDestName: this.autopilotDest?.name ?? this.autopilotLabel,
+      autopilotDestDist: Math.round(this.autopilotDestDist),
+      autopilotEtaSec: Math.round(this.autopilotEtaSec),
+      autopilotDestPos: this.autopilotDest
+        ? { x: this.autopilotDest.x, y: this.autopilotDest.y ?? 155, z: this.autopilotDest.z }
+        : null,
+      landmarks: this.landmarks,
+      watchOpen: this.watchOpen,
+      summonStatus: this.summonStatus,
+      summonDist: Math.round(this.summonDist),
+      summonVehicle: this.summonVehicle,
+      summonCooldown: Math.ceil(this.summonCooldown),
+      summonBearingDeg: this.summonBearingDeg,
       taxiDuty: this.taxiDuty,
       canLandPad: this.canLandPad,
       approachingSafeHouse: this.approachingSafeHouse,
@@ -1865,6 +2928,9 @@ export class SkylineEngine {
       nearTerminal: this.nearTerminal,
       nearWardrobe: this.nearWardrobe,
       nearBed: this.nearBed,
+      nearElevator: this.nearElevator,
+      elevatorFloor: this.elevatorFloor,
+      elevatorState: this.elevatorState,
       nearParkedVehicle: this.nearParkedVehicle,
       landedOnSafeHouse: this.landedOnSafeHouse,
       sleepFade: this.sleepFade,
@@ -1882,6 +2948,8 @@ export class SkylineEngine {
       targetsDestroyed: this.combat?.getDestroyedCount() ?? 0,
       isSprinting: this.isSprinting,
       mission: missionState,
+      activeSlot: this.activeSlot,
+      saveSlots: buildSaveSlotsMeta(),
       banner: this.activeBanner,
       webglError: this.webglError,
     });
@@ -1946,7 +3014,7 @@ export class SkylineEngine {
           const nextWeathers: WeatherKind[] = ['clear', 'haze', 'rain'];
           this.weather = nextWeathers[Math.floor(Math.random() * nextWeathers.length)];
           this.weatherTimer = 145 + Math.random() * 45;
-          persistSave(this.save);
+          this.persistCurrentSave();
           this.ammo = this.maxAmmo;
           this.boostCharge = 1.0;
           this.startWakeUp(false);
@@ -1968,10 +3036,11 @@ export class SkylineEngine {
         const raw = this.wakeUpTimer / 1.85;
         const u = raw * raw * (3 - 2 * raw);
         const mezzY = this.safeHouse.mezzY;
+        const bp = this.safeHouse.bedPos;
         this.position.set(
-          THREE.MathUtils.lerp(101.0, 96.8, u),
+          THREE.MathUtils.lerp(bp.x - 0.2, bp.x - 4.4, u),
           THREE.MathUtils.lerp(mezzY + 1.55, mezzY + 2.25, Math.sin(u * Math.PI * 0.5)),
-          THREE.MathUtils.lerp(66.2, 68.8, u)
+          THREE.MathUtils.lerp(bp.z, bp.z + 2.6, u)
         );
         this.yaw = THREE.MathUtils.lerp(1.24, 0.52, u);
         this.pitch = THREE.MathUtils.lerp(-0.14, 0, u);
@@ -1984,6 +3053,20 @@ export class SkylineEngine {
           this.wakeUpActive = false;
           this.roll = 0;
           this.pitch = 0;
+        }
+      } else if (this.ridingElevator) {
+        // Parent player cleanly inside the moving elevator cab (no clipping/sprint; free 360° look!)
+        const snap = this.safeHouse.getElevatorSnapshot();
+        const ec = this.safeHouse.elevatorCenter;
+        this.position.set(ec.x, snap.cabY + 2.25, ec.z);
+        this.velocity.set(0, 0, 0);
+        this.isSprinting = false;
+        this.landedSurfaceY = snap.cabY;
+        if (snap.state === 'idle_ground' || snap.state === 'idle_ph') {
+          this.ridingElevator = false;
+          this.landedOnSafeHouse = snap.floor === 'penthouse';
+          this.landedSurfaceY = snap.floor === 'penthouse' ? this.safeHouse.roofY + 0.24 : this.safeHouse.groundY;
+          this.emitHud();
         }
       } else if (!this.pendingRest) {
         // On-foot walking on Safe House rooftop terrace OR anywhere in the city!
@@ -2014,20 +3097,24 @@ export class SkylineEngine {
           const wb = this.safeHouse.walkBounds;
           this.position.x = THREE.MathUtils.clamp(this.position.x, wb.minX, wb.maxX);
           this.position.z = THREE.MathUtils.clamp(this.position.z, wb.minZ, wb.maxZ);
-          // Solid AABB wall, railing, hangar, sofa, holotable, stairs, wardrobe & terminal collision sliding!
+          // Solid AABB wall, railing, hangar, sofa, holotable, stairs, elevator, wardrobe & terminal collision sliding!
           this.safeHouse.resolveOnFootCollision(this.position, 0.72);
           floorY = this.safeHouse.getFloorHeight(this.position.x, this.position.z, this.position.y - 2.25);
         } else {
           this.position.x = THREE.MathUtils.clamp(this.position.x, -880, 880);
           this.position.z = THREE.MathUtils.clamp(this.position.z, -880, 880);
+          // Enforce solid ground-floor elevator shaft & lobby pier collisions while roaming near SAFE-01
+          if (this.position.y < 14 && this.position.x >= 54 && this.position.x <= 118 && this.position.z >= 54 && this.position.z <= 114) {
+            this.safeHouse.resolveOnFootCollision(this.position, 0.72);
+          }
           const surf = this.sampleGroundSurface(this.position.x, this.position.z, this.position.y - 2.25 + 1.2);
           // Keep player safely on rooftop ledges instead of accidentally stepping off into thin air
           if (this.landedSurfaceY > 4 && surf.y < this.landedSurfaceY - 2.5) {
             this.position.x = prevX;
             this.position.z = prevZ;
           } else {
-            floorY = surf.y;
-            this.landedSurfaceY = surf.y;
+            floorY = this.position.y < 14 ? Math.max(0.28, surf.y) : surf.y;
+            this.landedSurfaceY = floorY;
           }
         }
 
@@ -2062,7 +3149,10 @@ export class SkylineEngine {
 
       // Expanded boarding radius (9.8m) to match the larger 1.42x hovercar exterior chassis!
       const distCar = Math.hypot(this.position.x - this.parkedPos.x, this.position.z - this.parkedPos.z);
-      this.nearParkedVehicle = distCar < 9.8 && Math.abs(this.position.y - (this.parkedPos.y + 2.25)) < 2.8;
+      this.nearParkedVehicle =
+        this.remoteReturnStatus !== 'returning' &&
+        distCar < 9.8 &&
+        Math.abs(this.position.y - (this.parkedPos.y + 2.25)) < 2.8;
       this.canLandPad = null;
       this.approachingSafeHouse = false;
       this.autoLanded = false;
@@ -2088,39 +3178,91 @@ export class SkylineEngine {
     } else {
       // Standard First-Person Flight Mode (Spectre V1 / Viper-X Hoverbike / Phantom-GT)
       const spec = VEHICLE_SPECS.find((v) => v.id === this.save.activeVehicle) ?? VEHICLE_SPECS[0];
+      const isDriver = this.seat === 'driver';
 
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) throttleInput += 1;
-      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) throttleInput -= 1;
-      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) steerInput += 1;
-      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) steerInput -= 1;
-      if (this.keys.has('Space') || this.keys.has('KeyE')) verticalInput += 1;
-      if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyQ')) verticalInput -= 1;
+      if (isDriver) {
+        if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) throttleInput += 1;
+        if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) throttleInput -= 1;
+        if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) steerInput += 1;
+        if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) steerInput -= 1;
+        if (this.keys.has('Space') || this.keys.has('KeyE')) verticalInput += 1;
+        if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyQ')) verticalInput -= 1;
 
-      throttleInput = THREE.MathUtils.clamp(throttleInput + this.touch.throttle + this.throttleSetting, -1, 1);
-      steerInput = THREE.MathUtils.clamp(steerInput + this.touch.steer, -1, 1);
-      verticalInput = THREE.MathUtils.clamp(verticalInput + this.touch.vertical, -1, 1);
+        throttleInput = THREE.MathUtils.clamp(throttleInput + this.touch.throttle + this.throttleSetting, -1, 1);
+        steerInput = THREE.MathUtils.clamp(steerInput + this.touch.steer, -1, 1);
+        verticalInput = THREE.MathUtils.clamp(verticalInput + this.touch.vertical, -1, 1);
 
-      // Real Autopilot: routes to active mission target OR runs a scenic city cruise orbit with obstacle avoidance.
-      // Steer/throttle manually to disengage smoothly at any moment.
-      if (this.switches.autopilot) {
-        const manualOverride =
-          Math.abs(throttleInput) > 0.12 || Math.abs(steerInput) > 0.12 || Math.abs(verticalInput) > 0.12;
-        if (manualOverride) {
-          this.switches.autopilot = false;
-          this.autopilotLabel = '';
-          this.showBanner('info', 'Manual Control', 'Autopilot disengaged');
+        if (this.roofFocused && (Math.abs(steerInput) > 0.14 || Math.abs(this.touch.throttle) > 0.14)) {
+          this.roofFocused = false;
+          this.recenterActive = true;
+        }
+        // One-handed flying safety: softly damp aggressive yaw/roll while viewing the wrist hologram
+        if (this.watchOpen) {
+          steerInput *= 0.25;
+          throttleInput *= 0.55;
+          this.roll = THREE.MathUtils.damp(this.roll, 0, 4.5, dt);
+        }
+      } else {
+        // Strict Passenger / Rear Seat Lock: zero manual input, keep engine & Autopilot engaged!
+        throttleInput = 0;
+        steerInput = 0;
+        verticalInput = 0;
+        this.throttleSetting = 0;
+        this.switches.ignition = true;
+        if (!this.switches.autopilot) {
+          this.switches.autopilot = true;
+          this.autopilotPhase = 'cruise';
+          if (!this.autopilotLabel) this.autopilotLabel = this.autopilotDest?.name ?? 'Scenic Cruise';
+        }
+      }
+
+      if (this.ignitionWarnCooldown > 0) this.ignitionWarnCooldown -= dt;
+      const ignitionOn = this.switches.ignition;
+      if (!ignitionOn) {
+        const triedMove =
+          Math.abs(throttleInput) > 0.2 || Math.abs(verticalInput) > 0.2 || this.touch.boost || this.keys.has('KeyF');
+        if (triedMove && this.ignitionWarnCooldown <= 0) {
+          this.showBanner('info', 'Ignition Off', 'Press [I] or tap START ENGINE to power turbines');
+          this.ignitionWarnCooldown = 2.6;
           this.emitHud();
+        }
+        throttleInput = 0;
+        steerInput = 0;
+        verticalInput = 0;
+        this.throttleSetting = 0;
+        this.isBoosting = false;
+        this.switches.autopilot = false;
+        this.autopilotLabel = '';
+      }
+
+      // 3-Stage Corridor-Aware Autopilot: Climb -> Cruise & Whisker Avoidance -> Final Approach & Settle.
+      // Includes stuck recovery & instant manual handback when the pilot steers or adjusts throttle.
+      if (this.switches.autopilot && ignitionOn) {
+        const manualOverride =
+          isDriver &&
+          (Math.abs(throttleInput) > 0.14 || Math.abs(steerInput) > 0.14 || Math.abs(verticalInput) > 0.14);
+        if (manualOverride) {
+          this.clearAutopilot();
+          this.showBanner('info', 'Manual Control', 'Autopilot disengaged');
         } else {
           let tx = 0;
-          let ty = 112;
+          let ty = 135;
           let tz = 0;
-          let slowDist = 20;
+          let hasExplicitDest = false;
+          let isPadDest = false;
 
-          if (this.missions && this.missions.getTargetWorldPos(_targetWorld)) {
+          if (this.autopilotDest) {
+            tx = this.autopilotDest.x;
+            tz = this.autopilotDest.z;
+            ty = this.autopilotDest.y ?? 155;
+            hasExplicitDest = true;
+            isPadDest = Boolean(this.autopilotDest.isPad);
+            this.autopilotLabel = this.autopilotDest.name;
+          } else if (this.missions && this.missions.getTargetWorldPos(_targetWorld)) {
             tx = _targetWorld.x;
             ty = _targetWorld.y;
             tz = _targetWorld.z;
-            slowDist = 18;
+            hasExplicitDest = true;
             this.autopilotLabel = 'Mission Target';
           } else {
             // Smooth scenic loop around the skyline & holo globe district
@@ -2128,64 +3270,159 @@ export class SkylineEngine {
             const orbitR = 280;
             tx = Math.cos(this.autopilotCruiseAngle) * orbitR;
             tz = Math.sin(this.autopilotCruiseAngle) * orbitR;
-            ty = 112 + Math.sin(this.elapsed * 0.28) * 26;
-            slowDist = 0;
+            ty = 128 + Math.sin(this.elapsed * 0.28) * 24;
+            this.autopilotPhase = 'cruise';
             this.autopilotLabel = 'Scenic Cruise';
-          }
-
-          // Active building obstacle avoidance look-ahead
-          let steerBias = 0;
-          const fx = -Math.sin(this.yaw);
-          const fz = -Math.cos(this.yaw);
-          if (this.city) {
-            const colliders = this.city.colliders;
-            for (let i = 0; i < colliders.length; i++) {
-              const b = colliders[i];
-              const bMinY = b.minY ?? 0;
-              if (b.maxY < this.position.y - 5) continue;
-              if (bMinY > this.position.y + 8) continue;
-              const bx = b.obb ? b.obb.cx : b.cx !== undefined ? b.cx : (b.minX + b.maxX) * 0.5;
-              const bz = b.obb ? b.obb.cz : b.cz !== undefined ? b.cz : (b.minZ + b.maxZ) * 0.5;
-              const br = b.obb
-                ? Math.max(b.obb.hx, b.obb.hz)
-                : b.radius !== undefined
-                  ? b.radius
-                  : Math.max(b.maxX - b.minX, b.maxZ - b.minZ) * 0.55;
-              const rx = bx - this.position.x;
-              const rz = bz - this.position.z;
-              const forwardDist = rx * fx + rz * fz;
-              if (forwardDist > 0 && forwardDist < 58 + br) {
-                const sideDist = rx * fz - rz * fx; // + left, - right
-                const clearance = br + 16;
-                if (Math.abs(sideDist) < clearance) {
-                  // Gently climb over shorter spires and bank smoothly away from taller towers
-                  if (b.maxY - this.position.y < 36) {
-                    ty = Math.max(ty, b.maxY + 18);
-                  }
-                  const strength = (1 - forwardDist / (58 + br)) * 1.35;
-                  steerBias += (sideDist >= 0 ? -1 : 1) * strength;
-                }
-              }
-            }
           }
 
           const dx = tx - this.position.x;
           const dz = tz - this.position.z;
-          const dy = ty - this.position.y;
-          const targetYaw = Math.atan2(-dx, -dz);
-          let diff = targetYaw - this.yaw;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          steerInput = THREE.MathUtils.clamp(diff * 1.9 + steerBias, -1, 1);
           const distXZ = Math.hypot(dx, dz);
-          throttleInput = slowDist > 0 && distXZ < slowDist ? 0.12 : 0.72;
-          verticalInput = THREE.MathUtils.clamp(dy * 0.085, -1, 1);
+          const dist3D = Math.hypot(dx, ty - this.position.y, dz);
+          this.autopilotDestDist = hasExplicitDest ? dist3D : 0;
+          const cruiseSpeedMs = Math.max(12, this.velocity.length() || 34);
+          this.autopilotEtaSec = hasExplicitDest ? dist3D / cruiseSpeedMs : 0;
+
+          // Stuck recovery: lift vertically +24m if progress < 2.5m over 4.0s
+          if (hasExplicitDest && this.autopilotPhase !== 'hover' && this.autopilotPhase !== 'landed') {
+            if (this.stuckLiftTimer > 0) {
+              this.stuckLiftTimer -= dt;
+              verticalInput = 1;
+              throttleInput = -0.15;
+              this.autopilotPhase = 'avoid';
+            } else if (this.position.distanceTo(this.stuckRefPos) < 2.5) {
+              this.stuckTimer += dt;
+              if (this.stuckTimer > 4.0) {
+                this.stuckTimer = 0;
+                this.stuckLiftTimer = 2.0;
+              }
+            } else {
+              this.stuckTimer = 0;
+              this.stuckRefPos.copy(this.position);
+            }
+          }
+
+          if (this.stuckLiftTimer <= 0) {
+            // Compute corridor altitude by sampling nearby obstacles between start and dest
+            let targetAlt = ty;
+            if (hasExplicitDest && distXZ > 70 && this.city) {
+              let corridorMaxY = Math.max(115, ty);
+              const colliders = this.city.colliders;
+              for (let i = 0; i < colliders.length; i++) {
+                const b = colliders[i];
+                const bx = b.obb ? b.obb.cx : b.cx !== undefined ? b.cx : (b.minX + b.maxX) * 0.5;
+                const bz = b.obb ? b.obb.cz : b.cz !== undefined ? b.cz : (b.minZ + b.maxZ) * 0.5;
+                const tProj = THREE.MathUtils.clamp(
+                  ((bx - this.position.x) * dx + (bz - this.position.z) * dz) / Math.max(1, dx * dx + dz * dz),
+                  0,
+                  1
+                );
+                const px = this.position.x + dx * tProj;
+                const pz = this.position.z + dz * tProj;
+                if (Math.hypot(bx - px, bz - pz) < 42) {
+                  corridorMaxY = Math.max(corridorMaxY, b.maxY + 24);
+                }
+              }
+              targetAlt = THREE.MathUtils.clamp(corridorMaxY, 115, 255);
+            }
+
+            // Stage transitions: climb -> cruise / avoid -> final -> hover/landed
+            let avoiding = false;
+            let steerBias = 0;
+            const fx = -Math.sin(this.yaw);
+            const fz = -Math.cos(this.yaw);
+            if (this.city && distXZ > 28) {
+              const colliders = this.city.colliders;
+              for (let i = 0; i < colliders.length; i++) {
+                const b = colliders[i];
+                const bMinY = b.minY ?? 0;
+                if (b.maxY < this.position.y - 5 || bMinY > this.position.y + 9) continue;
+                const bx = b.obb ? b.obb.cx : b.cx !== undefined ? b.cx : (b.minX + b.maxX) * 0.5;
+                const bz = b.obb ? b.obb.cz : b.cz !== undefined ? b.cz : (b.minZ + b.maxZ) * 0.5;
+                const br = b.obb
+                  ? Math.max(b.obb.hx, b.obb.hz)
+                  : b.radius !== undefined
+                    ? b.radius
+                    : Math.max(b.maxX - b.minX, b.maxZ - b.minZ) * 0.55;
+                const rx = bx - this.position.x;
+                const rz = bz - this.position.z;
+                const forwardDist = rx * fx + rz * fz;
+                if (forwardDist > 0 && forwardDist < 68 + br) {
+                  const sideDist = rx * fz - rz * fx;
+                  const clearance = br + 18;
+                  if (Math.abs(sideDist) < clearance) {
+                    avoiding = true;
+                    if (b.maxY - this.position.y < 38) {
+                      targetAlt = Math.max(targetAlt, Math.min(270, b.maxY + 20));
+                    }
+                    const strength = (1 - forwardDist / (68 + br)) * 1.5;
+                    steerBias += (sideDist >= 0 ? -1 : 1) * strength;
+                  }
+                }
+              }
+            }
+
+            if (hasExplicitDest && distXZ < 55) {
+              this.autopilotPhase = 'final';
+              targetAlt = ty + (isPadDest ? this.getLandingHeightOffset() : 0);
+              const speedNow = this.velocity.length();
+              if (dist3D < 8.5 && speedNow < 12) {
+                if (isPadDest) {
+                  const surf = this.sampleGroundSurface(this.position.x, this.position.z, this.position.y + 4);
+                  this.autoLanded = true;
+                  this.landedSurfaceY = surf.y;
+                  this.landedSurfaceName = surf.name;
+                  this.landedOnSafeHouse = surf.isSafeHouse;
+                  this.throttleSetting = 0;
+                  this.velocity.set(0, 0, 0);
+                  this.hoverAltitude = surf.y + this.getLandingHeightOffset();
+                  this.autopilotPhase = 'landed';
+                  this.switches.autopilot = false;
+                  this.audio.playTurbineSpinDown();
+                  this.showBanner('complete', `Arrived · ${this.autopilotLabel}`, 'Auto-landed safely');
+                } else {
+                  this.autopilotPhase = 'hover';
+                  this.hoverAltitude = ty;
+                  this.throttleSetting = 0;
+                  throttleInput = 0;
+                  steerInput = 0;
+                  verticalInput = 0;
+                }
+              } else {
+                const targetYaw = Math.atan2(-dx, -dz);
+                let diff = targetYaw - this.yaw;
+                while (diff > Math.PI) diff -= Math.PI * 2;
+                while (diff < -Math.PI) diff += Math.PI * 2;
+                steerInput = THREE.MathUtils.clamp(diff * 1.6, -1, 1);
+                throttleInput = THREE.MathUtils.clamp((distXZ - 4) / 48, 0.08, 0.42);
+                verticalInput = THREE.MathUtils.clamp((targetAlt - this.position.y) * 0.11, -0.75, 0.75);
+              }
+            } else {
+              if (hasExplicitDest && distXZ > 70 && this.position.y < targetAlt - 18) {
+                this.autopilotPhase = 'climb';
+              } else if (avoiding) {
+                this.autopilotPhase = 'avoid';
+              } else {
+                this.autopilotPhase = 'cruise';
+              }
+              const targetYaw = Math.atan2(-dx, -dz);
+              let diff = targetYaw - this.yaw;
+              while (diff > Math.PI) diff -= Math.PI * 2;
+              while (diff < -Math.PI) diff += Math.PI * 2;
+              steerInput = THREE.MathUtils.clamp(diff * 1.85 + steerBias, -1, 1);
+              throttleInput = this.autopilotPhase === 'climb' ? 0.36 : avoiding ? 0.56 : 0.78;
+              verticalInput = THREE.MathUtils.clamp((targetAlt - this.position.y) * 0.09, -1, 1);
+            }
+          }
         }
       } else {
         this.autopilotLabel = '';
+        if (this.autopilotPhase !== 'landed') this.autopilotPhase = 'idle';
       }
 
       const wantsBoost =
+        isDriver &&
+        this.switches.ignition &&
         this.switches.boostArmed &&
         (this.keys.has('KeyF') || this.keys.has('MouseRightBoost') || this.touch.boost);
 
@@ -2202,26 +3439,38 @@ export class SkylineEngine {
       }
 
       this.yaw += steerInput * spec.turnRate * dt;
-      this.roll = THREE.MathUtils.damp(this.roll, steerInput * spec.bankAngle, this.switches.hoverLock ? 7.5 : 4.2, dt);
+      if (!this.switches.ignition && !this.autoLanded) {
+        // Dramatic unpowered falling attitude: nose dips toward the ground with air-buffet sway
+        const fallRatio = THREE.MathUtils.clamp(-this.velocity.y / 38, 0, 1);
+        const dropPitch = THREE.MathUtils.clamp(-0.08 + this.velocity.y * 0.015, -0.62, 0.04);
+        const buffetRoll = Math.sin(this.elapsed * 3.8) * 0.14 * fallRatio;
+        this.roll = THREE.MathUtils.damp(this.roll, buffetRoll, 3.0, dt);
+        this.pitch = THREE.MathUtils.damp(this.pitch, dropPitch, 2.8, dt);
+        if (fallRatio > 0.2) {
+          this.bumpShake = Math.max(this.bumpShake, fallRatio * 0.16);
+        }
+      } else {
+        this.roll = THREE.MathUtils.damp(this.roll, steerInput * spec.bankAngle, this.switches.hoverLock ? 7.5 : 4.2, dt);
 
-      // Natural aerodynamic pitch: nose UP (+22°) when climbing, nose DOWN (-26°) when diving!
-      const vertPitch =
-        verticalInput > 0
-          ? verticalInput * 0.39 // +22.3° nose-up climb!
-          : verticalInput < 0
-            ? verticalInput * 0.46 // -26.4° nose-down dive!
-            : 0;
-      const cruiseNosePitch = Math.abs(verticalInput) < 0.05 && !this.switches.hoverLock ? -throttleInput * (spec.isBike ? 0.09 : 0.05) : 0;
-      const targetPitch = THREE.MathUtils.clamp(vertPitch + cruiseNosePitch, -0.48, 0.42);
-      this.pitch = THREE.MathUtils.damp(
-        this.pitch,
-        targetPitch,
-        Math.abs(verticalInput) > 0.05 ? 5.6 : this.switches.hoverLock ? 7.2 : 4.2,
-        dt
-      );
+        // Natural aerodynamic pitch: nose UP (+22°) when climbing, nose DOWN (-26°) when diving!
+        const vertPitch =
+          verticalInput > 0
+            ? verticalInput * 0.39 // +22.3° nose-up climb!
+            : verticalInput < 0
+              ? verticalInput * 0.46 // -26.4° nose-down dive!
+              : 0;
+        const cruiseNosePitch = Math.abs(verticalInput) < 0.05 && !this.switches.hoverLock ? -throttleInput * (spec.isBike ? 0.09 : 0.05) : 0;
+        const targetPitch = THREE.MathUtils.clamp(vertPitch + cruiseNosePitch, -0.48, 0.42);
+        this.pitch = THREE.MathUtils.damp(
+          this.pitch,
+          targetPitch,
+          Math.abs(verticalInput) > 0.05 ? 5.6 : this.switches.hoverLock ? 7.2 : 4.2,
+          dt
+        );
+      }
 
       const diveAmount = Math.max(0, -this.pitch);
-      const diveAccel = diveAmount * 68;
+      const diveAccel = this.switches.ignition ? diveAmount * 68 : 0;
       const overdrive = this.save.ownedTechModules.includes('overdriveCore');
       const maxSpeedBonus = this.save.speedUpgradeLevel * 12;
       const accel =
@@ -2235,9 +3484,15 @@ export class SkylineEngine {
       this.velocity.x += _forward.x * (throttleInput * accel + diveAccel) * dt;
       this.velocity.z += _forward.z * (throttleInput * accel + diveAccel) * dt;
 
-      // Active Hover Lock: locks vertical velocity (vy = 0) & holds current altitude with level attitude!
+      // Active Hover Lock vs Freefall Gravity when Ignition is OFF
       const vertMult = verticalInput < 0 ? 1.28 : 1.0;
-      if (this.switches.hoverLock) {
+      if (!this.switches.ignition) {
+        if (!this.autoLanded) {
+          this.velocity.y -= 28.0 * dt;
+        } else {
+          this.velocity.y = 0;
+        }
+      } else if (this.switches.hoverLock) {
         if (Math.abs(verticalInput) > 0.05) {
           this.velocity.y += verticalInput * spec.verticalSpeed * vertMult * dt;
           this.hoverAltitude = this.position.y;
@@ -2255,8 +3510,8 @@ export class SkylineEngine {
         }
       }
 
-      const hDamp = Math.exp(-(this.switches.hoverLock ? 2.2 : 1.48) * dt);
-      const vDamp = Math.exp(-(verticalInput < 0 ? 2.0 : this.switches.hoverLock ? 4.2 : 2.0) * dt);
+      const hDamp = Math.exp(-(!this.switches.ignition ? 0.28 : this.switches.hoverLock ? 2.2 : 1.48) * dt);
+      const vDamp = Math.exp(-(!this.switches.ignition ? 0.16 : verticalInput < 0 ? 2.0 : this.switches.hoverLock ? 4.2 : 2.0) * dt);
       this.velocity.x *= hDamp;
       this.velocity.z *= hDamp;
       this.velocity.y *= vDamp;
@@ -2268,11 +3523,30 @@ export class SkylineEngine {
         this.velocity.z *= s;
       }
 
+      const prevVy = this.velocity.y;
       this.position.addScaledVector(this.velocity, dt);
       if (this.city) {
         this.resolveCollisions(this.city.colliders);
       }
-      if (this.switches.hoverLock && Math.abs(verticalInput) > 0.05) {
+      // Hard impact detection when slamming into street or rooftop with engine OFF
+      if (!this.switches.ignition && !this.autoLanded && prevVy < -11 && this.velocity.y > prevVy + 8) {
+        this.bumpShake = Math.min(1.6, Math.max(this.bumpShake, Math.abs(prevVy) * 0.04));
+        this.audio.playBump();
+        this.velocity.x *= 0.45;
+        this.velocity.z *= 0.45;
+        const surf = this.sampleGroundSurface(this.position.x, this.position.z, this.position.y);
+        if (this.position.y - surf.y <= this.getLandingHeightOffset() + 2.8) {
+          this.autoLanded = true;
+          this.landedSurfaceY = surf.y;
+          this.landedSurfaceName = surf.name;
+          this.landedOnSafeHouse = surf.isSafeHouse;
+          this.velocity.set(0, 0, 0);
+          this.hoverAltitude = surf.y + this.getLandingHeightOffset();
+          this.showBanner('fail', `Hard Impact · ${surf.name}`, 'Tap the 3D START/STOP button or [I] to restart');
+          this.emitHud();
+        }
+      }
+      if (this.switches.hoverLock && this.switches.ignition && Math.abs(verticalInput) > 0.05) {
         this.hoverAltitude = this.position.y;
       }
 
@@ -2374,9 +3648,22 @@ export class SkylineEngine {
         this.autoLanded
       );
       if (shState.doorOpenedJustNow) this.audio.playDoorSlide();
+      if (shState.elevatorArrivedJustNow) {
+        this.audio.playChime(2);
+        this.showBanner(
+          'info',
+          shState.elevatorFloor === 'ground' ? 'Ground Plaza · G' : 'Penthouse · PH',
+          shState.elevatorFloor === 'ground'
+            ? 'Walk south past the arch for open-sky summon'
+            : 'Welcome back to AEGIS SAFE-01'
+        );
+      }
       this.nearTerminal = shState.nearTerminal;
       this.nearWardrobe = shState.nearWardrobe;
       this.nearBed = shState.nearBed;
+      this.nearElevator = shState.nearElevator;
+      this.elevatorFloor = shState.elevatorFloor;
+      this.elevatorState = shState.elevatorState;
     }
 
     // Animate summoned Aero-Taxi hovering in beside Safe House pad
@@ -2396,6 +3683,138 @@ export class SkylineEngine {
       this.nearSummonedTaxi = false;
     }
 
+    // Cooldown & smooth sky-descent animation for Summon Car
+    if (this.summonCooldown > 0) {
+      this.summonCooldown = Math.max(0, this.summonCooldown - dt);
+    }
+    if ((this.summonStatus === 'inbound' || this.summonStatus === 'landing') && this.summonMesh) {
+      const distXZ = Math.hypot(this.summonDest.x - this.summonPos.x, this.summonDest.z - this.summonPos.z);
+      const distY = this.summonDest.y - this.summonPos.y;
+      const dist3D = Math.hypot(distXZ, distY);
+      this.summonDist = dist3D;
+      this.summonStatus = distXZ < 14 && Math.abs(distY) < 28 ? 'landing' : 'inbound';
+
+      const rate = this.summonStatus === 'landing' ? 2.4 : 1.7;
+      this.summonPos.lerp(this.summonDest, 1 - Math.exp(-rate * dt));
+      this.summonMesh.position.copy(this.summonPos);
+      spinVehicleRotors(this.summonMesh, this.elapsed);
+
+      if (distXZ > 2) {
+        const yawTarget = Math.atan2(-(this.summonDest.x - this.summonPos.x), -(this.summonDest.z - this.summonPos.z));
+        this.summonMesh.rotation.y = yawTarget;
+        this.summonMesh.rotation.x = this.summonStatus === 'landing' ? -0.05 : -0.14;
+      } else {
+        this.summonMesh.rotation.x = THREE.MathUtils.damp(this.summonMesh.rotation.x, 0, 5.0, dt);
+      }
+
+      // Compute bearing from player forward look to incoming car for the 3D watch chevron
+      const carAngle = Math.atan2(-(this.summonPos.x - this.position.x), -(this.summonPos.z - this.position.z));
+      let rel = carAngle - (this.yaw + this.lookYaw);
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      this.summonBearingDeg = -THREE.MathUtils.radToDeg(rel);
+
+      if (dist3D < 0.85) {
+        this.parkedPos.copy(this.summonDest);
+        this.landedYaw = this.summonMesh.rotation.y;
+        this.rebuildParkedVehicle();
+        if (this.parkedVehicleMesh) this.parkedVehicleMesh.rotation.y = this.landedYaw;
+        this.summonMesh.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const m = obj as THREE.Mesh;
+            m.geometry?.dispose();
+            if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
+            else m.material?.dispose();
+          }
+        });
+        this.scene.remove(this.summonMesh);
+        this.summonMesh = null;
+        this.summonStatus = 'ready';
+        this.summonDist = 0;
+        this.summonCooldown = 4.0;
+        this.audio.playTurbineSpinDown();
+        this.audio.playChime(2);
+        this.showBanner('complete', 'Car Ready', 'Step to the glowing ring and press [E] to board');
+        this.emitHud();
+      }
+    }
+
+    // Remote autonomous FLY HOME flight sequence (climb -> cruise -> descend onto AEGIS SAFE-01 pad)
+    if (this.remoteReturnStatus === 'returning' && this.remoteReturnMesh && this.safeHouse) {
+      const dx = this.remoteReturnDest.x - this.remoteReturnPos.x;
+      const dz = this.remoteReturnDest.z - this.remoteReturnPos.z;
+      const distXZ = Math.hypot(dx, dz);
+      const cruiseAlt = Math.max(this.remoteReturnDest.y + 24, this.remoteReturnPos.y + 18, 224);
+      this.remoteReturnDist = Math.hypot(dx, this.remoteReturnDest.y - this.remoteReturnPos.y, dz);
+
+      if (this.remoteReturnPhase === 'climb') {
+        const climbTargetY = Math.min(cruiseAlt, Math.max(this.remoteReturnDest.y + 16, this.remoteReturnPos.y + 26));
+        this.remoteReturnPos.y += Math.min(34 * dt, Math.max(0, climbTargetY - this.remoteReturnPos.y));
+        if (distXZ > 2) {
+          this.remoteReturnPos.x += (dx / distXZ) * 14 * dt;
+          this.remoteReturnPos.z += (dz / distXZ) * 14 * dt;
+        }
+        this.remoteReturnMesh.rotation.x = THREE.MathUtils.damp(this.remoteReturnMesh.rotation.x, 0.14, 4, dt);
+        if (this.remoteReturnPos.y >= climbTargetY - 2 || distXZ < 18) {
+          this.remoteReturnPhase = distXZ < 18 ? 'descend' : 'cruise';
+        }
+      } else if (this.remoteReturnPhase === 'cruise') {
+        const speed = Math.min(68, Math.max(24, distXZ * 1.1));
+        if (distXZ > 1) {
+          this.remoteReturnPos.x += (dx / distXZ) * speed * dt;
+          this.remoteReturnPos.z += (dz / distXZ) * speed * dt;
+        }
+        this.remoteReturnPos.y = THREE.MathUtils.damp(this.remoteReturnPos.y, cruiseAlt, 2.2, dt);
+        this.remoteReturnMesh.rotation.x = THREE.MathUtils.damp(this.remoteReturnMesh.rotation.x, -0.11, 4, dt);
+        if (distXZ < 18) {
+          this.remoteReturnPhase = 'descend';
+        }
+      } else {
+        this.remoteReturnPos.lerp(this.remoteReturnDest, 1 - Math.exp(-2.2 * dt));
+        this.remoteReturnMesh.rotation.x = THREE.MathUtils.damp(this.remoteReturnMesh.rotation.x, 0.0, 4.5, dt);
+      }
+
+      if (distXZ > 2) {
+        const yawTarget = Math.atan2(-dx, -dz);
+        this.remoteReturnMesh.rotation.y = yawTarget;
+      }
+      this.remoteReturnMesh.position.copy(this.remoteReturnPos);
+      spinVehicleRotors(this.remoteReturnMesh, this.elapsed);
+
+      if (this.remoteReturnDist < 1.0) {
+        this.parkedPos.copy(this.remoteReturnDest);
+        this.landedYaw = this.remoteReturnMesh.rotation.y;
+        this.rebuildParkedVehicle();
+        if (this.parkedVehicleMesh) {
+          this.parkedVehicleMesh.visible = this.mode === 'onfoot';
+          this.parkedVehicleMesh.rotation.y = this.landedYaw;
+        }
+        this.cancelRemoteReturn();
+        this.remoteReturnStatus = 'docked';
+        this.remoteReturnDist = 0;
+        this.audio.playTurbineSpinDown();
+        this.audio.playChime(2);
+        this.showBanner('complete', 'Docked · AEGIS SAFE-01', 'Your hovercar arrived safely on the penthouse pad');
+        this.emitHud();
+      }
+    }
+
+    // Pulse boarding ring around the parked/summoned car on foot
+    if (this.summonRingMesh) {
+      const showRing =
+        this.mode === 'onfoot' &&
+        this.remoteReturnStatus !== 'returning' &&
+        (this.summonStatus === 'ready' || this.nearParkedVehicle);
+      this.summonRingMesh.visible = showRing;
+      if (showRing) {
+        this.summonRingMesh.position.set(this.parkedPos.x, this.parkedPos.y + 0.08, this.parkedPos.z);
+        const pulse = 1 + Math.sin(this.elapsed * 4.2) * 0.06;
+        this.summonRingMesh.scale.set(pulse, 1, pulse);
+        const mat = this.summonRingMesh.material as THREE.MeshBasicMaterial;
+        mat.opacity = 0.35 + Math.sin(this.elapsed * 4.2) * 0.2;
+      }
+    }
+
     // Update missions
     _forward.set(0, 0, -1).applyQuaternion(this.shipRig.quaternion).normalize();
     if (this.missions && this.mode === 'playing') {
@@ -2404,7 +3823,7 @@ export class SkylineEngine {
           this.save.credits += reward;
           this.save.streak += 1;
           this.save.missionsCompleted += 1;
-          persistSave(this.save);
+          this.persistCurrentSave();
           this.audio.playMissionComplete();
           if (kind === 'taxi' && this.taxiDuty) {
             window.setTimeout(() => {
@@ -2416,7 +3835,7 @@ export class SkylineEngine {
         },
         onFail: () => {
           this.save.streak = 0;
-          persistSave(this.save);
+          this.persistCurrentSave();
           this.audio.playBump();
         },
         onCheckpoint: (stepIdx) => {
@@ -2426,7 +3845,7 @@ export class SkylineEngine {
         onShard: (reward) => {
           this.save.credits += reward;
           this.boostCharge = 1.0;
-          persistSave(this.save);
+          this.persistCurrentSave();
           this.audio.playChime(4);
         },
       });
@@ -2467,6 +3886,7 @@ export class SkylineEngine {
       }
     }
 
+    const watchState = this.buildWatchState();
     const cockpitHeading = (THREE.MathUtils.radToDeg(Math.atan2(-_forward.x, -_forward.z)) + 360) % 360;
     this.cockpit?.update({
       dt,
@@ -2486,6 +3906,11 @@ export class SkylineEngine {
       isStealth: this.switches.stealth,
       autopilotEngaged: this.switches.autopilot,
       autopilotLabel: this.autopilotLabel,
+      autopilotPhase: this.autopilotPhase,
+      autopilotDestName: this.autopilotDest?.name ?? this.autopilotLabel,
+      autopilotDestDist: Math.round(this.autopilotDestDist),
+      autopilotEtaSec: Math.round(this.autopilotEtaSec),
+      watchState,
       showDriverHands: this.mode === 'playing' && this.cameraMode === 'cockpit' && this.seat === 'driver',
       rainIntensity: this.rainAmt,
     });
@@ -2494,7 +3919,7 @@ export class SkylineEngine {
     if (this.fireCooldown > 0) this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     const reticleActive =
       (this.mode === 'playing' && this.switches.weaponsArmed) ||
-      (this.mode === 'onfoot' && this.weaponEquipped);
+      (this.mode === 'onfoot' && this.weaponEquipped && this.save.equippedWeapon !== null);
     if (this.combat && reticleActive) {
       _pointerNdc.set(0, 0);
       _raycaster.setFromCamera(_pointerNdc, this.camera);
@@ -2508,28 +3933,38 @@ export class SkylineEngine {
     }
     this.combat?.update(dt, this.elapsed, () => {
       this.save.credits += 25;
-      persistSave(this.save);
+      this.persistCurrentSave();
       this.audio.playExplosion();
       this.showBanner('complete', 'Drone Neutralized', 'Target destroyed · respawns shortly', 25);
       this.emitHud();
     });
 
-    // First-person gloved hands & tactical blaster viewmodel on foot
+    // First-person natural human hands, 3D watch & centered weapon viewmodel on foot
     this.viewModel?.update({
       dt,
       elapsed: this.elapsed,
       visible: this.mode === 'onfoot',
-      equipped: this.weaponEquipped,
+      equipped: this.weaponEquipped && this.save.equippedWeapon !== null,
       moveAmount: this.mode === 'onfoot' ? Math.min(1, Math.abs(throttleInput)) : 0,
       sprinting: this.isSprinting,
-      ammoRatio: this.ammo / this.maxAmmo,
+      ammoRatio: this.maxAmmo > 0 ? this.ammo / this.maxAmmo : 0,
+      watchState,
     });
+
+    // Update 3D floating hologram phone deck anchored directly to live 3D smartwatch emitter bezel!
+    const liveWatchPos =
+      this.mode === 'onfoot'
+        ? this.viewModel?.getWatchWorldPos(this.watchWorldPos)
+        : this.cameraMode === 'cockpit'
+          ? this.cockpit?.getWatchWorldPos(this.watchWorldPos)
+          : null;
+    this.holoDeck?.update(dt, this.elapsed, watchState, liveWatchPos ?? null);
 
     const diveWindBoost = this.mode === 'playing' ? Math.max(0, -this.pitch) * 0.65 : 0;
     this.audio.update(
       this.velocity.length() / 78 + diveWindBoost,
       this.isBoosting,
-      this.mode === 'playing' && !this.autoLanded,
+      this.mode === 'playing' && !this.autoLanded && this.switches.ignition,
       this.switches.windowsDown,
       this.rainAmt,
       this.mode === 'onfoot'
@@ -2574,6 +4009,16 @@ export class SkylineEngine {
       dom.parentElement?.removeChild(dom);
     }
 
+    this.cancelSummon();
+    this.cancelRemoteReturn();
+    if (this.summonRingMesh) {
+      this.summonRingMesh.geometry?.dispose();
+      (this.summonRingMesh.material as THREE.Material)?.dispose();
+      this.scene.remove(this.summonRingMesh);
+      this.summonRingMesh = null;
+    }
+    this.holoDeck?.dispose();
+    this.holoDeck = null;
     this.audio.dispose();
     this.combat?.dispose();
     this.viewModel?.dispose();

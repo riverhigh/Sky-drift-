@@ -156,6 +156,48 @@ export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone }) => {
             }
           }
 
+          // Autopilot locked route line & target pin
+          if (data.autopilotTarget) {
+            const adx = (data.autopilotTarget.x - data.playerX) * scale;
+            const adz = (data.autopilotTarget.z - data.playerZ) * scale;
+            const ad = Math.hypot(adx, adz);
+            const clx = ad > r - 6 ? (adx / ad) * (r - 6) : adx;
+            const clz = ad > r - 6 ? (adz / ad) * (r - 6) : adz;
+            ctx.save();
+            ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(clx, clz);
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.beginPath();
+            ctx.arc(clx, clz, 4.5, 0, Math.PI * 2);
+            ctx.fillStyle = '#fbbf24';
+            ctx.fill();
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+
+          // Summoned incoming hovercar blip
+          if (data.summonCarPos) {
+            const sdx = (data.summonCarPos.x - data.playerX) * scale;
+            const sdz = (data.summonCarPos.z - data.playerZ) * scale;
+            const sd = Math.hypot(sdx, sdz);
+            const sx = sd > r - 6 ? (sdx / sd) * (r - 6) : sdx;
+            const sy = sd > r - 6 ? (sdz / sd) * (r - 6) : sdz;
+            ctx.beginPath();
+            ctx.arc(sx, sy, 4, 0, Math.PI * 2);
+            ctx.fillStyle = '#34d399';
+            ctx.fill();
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+
           ctx.restore();
           ctx.restore();
 

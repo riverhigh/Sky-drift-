@@ -246,6 +246,60 @@ export class FlightAudio {
     src.start(now);
   }
 
+  public playIgnitionOn(): void {
+    if (this.muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const sub = this.ctx.createOscillator();
+    const harm = this.ctx.createOscillator();
+    const flt = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+
+    sub.type = 'sawtooth';
+    sub.frequency.setValueAtTime(34, now);
+    sub.frequency.exponentialRampToValueAtTime(118, now + 0.58);
+    sub.frequency.exponentialRampToValueAtTime(72, now + 0.92);
+
+    harm.type = 'triangle';
+    harm.frequency.setValueAtTime(180, now + 0.08);
+    harm.frequency.exponentialRampToValueAtTime(640, now + 0.65);
+
+    flt.type = 'lowpass';
+    flt.frequency.setValueAtTime(140, now);
+    flt.frequency.exponentialRampToValueAtTime(1150, now + 0.55);
+    flt.frequency.exponentialRampToValueAtTime(420, now + 0.95);
+
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.0);
+
+    sub.connect(flt);
+    harm.connect(flt);
+    flt.connect(g);
+    g.connect(this.masterGain);
+    sub.start(now);
+    harm.start(now + 0.08);
+    sub.stop(now + 1.05);
+    harm.stop(now + 1.0);
+
+    // Subtle cockpit chime confirming systems online
+    const chime = this.ctx.createOscillator();
+    const cg = this.ctx.createGain();
+    chime.type = 'sine';
+    chime.frequency.setValueAtTime(587.33, now + 0.42);
+    chime.frequency.setValueAtTime(880, now + 0.56);
+    cg.gain.setValueAtTime(0.001, now + 0.42);
+    cg.gain.linearRampToValueAtTime(0.11, now + 0.46);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+    chime.connect(cg);
+    cg.connect(this.masterGain);
+    chime.start(now + 0.42);
+    chime.stop(now + 0.88);
+  }
+
+  public playIgnitionOff(): void {
+    this.playTurbineSpinDown();
+  }
+
   public playTurbineSpinDown(): void {
     if (this.muted || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;

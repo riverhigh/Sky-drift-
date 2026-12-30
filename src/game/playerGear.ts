@@ -10,154 +10,343 @@ import {
 
 /**
  * SINGLE SHARED HAND FACTORY:
- * Produces the exact same cybernetic/tactical robotic-glove & forearm rig
- * for BOTH the cockpit steering yoke, on-foot viewmodel, 3D Wardrobe bay,
- * and Wardrobe UI rotating live preview.
+ * Produces sculpted, anatomically proportioned, organic human hands
+ * emerging from a tailored cyber-jacket sleeve & slim smartwatch band.
+ * - `standard`: Natural warm skin hand with sculpted knuckles, tapered 3-phalanx fingers,
+ *   rounded fingernails, thenar thumb pad, and sleek dark-slate jacket sleeve.
+ * - `stealth`: Ultra-slim contoured matte obsidian leather driving glove (still organic & sculpted).
+ * - `gold`: Natural sculpted fingers (fingerless tailored driving glove) with obsidian & brushed-gold wrist cuff.
+ */
+export interface HandBuildOptions {
+  omitSleeve?: boolean;
+  cockpitGlove?: boolean;
+  watchMount?: boolean;
+}
+
+/**
+ * Natural organic human hand builder:
+ * Sculpted anatomical palm (ExtrudeGeometry with soft curved bevels), realistic
+ * thenar/hypothenar pads, smooth rounded metacarpal knuckles, 4 tapered curved
+ * 3-phalanx human fingers with soft rounded fingertip pads & fingernails,
+ * opposable thumb emerging from the lower side of the palm, and a natural human
+ * wrist & forearm. Zero robotic plates, zero metal ball joints, zero glowing seams.
  */
 export function createPlayerHands(
   equippedSuitTier: SuitTierId,
   side: 'left' | 'right',
-  pose: 'open' | 'grip' | 'sprint' = 'open'
+  pose: 'open' | 'grip' | 'sprint' | 'watch' = 'open',
+  options?: HandBuildOptions
 ): THREE.Group {
   const spec = SUIT_TIERS.find((t) => t.id === equippedSuitTier) ?? SUIT_TIERS[0];
   const s = side === 'left' ? -1 : 1;
   const hand = new THREE.Group();
 
-  const fabricMat = new THREE.MeshStandardMaterial({
-    color: spec.fabricHex,
-    roughness: 0.78,
-    metalness: 0.16,
+  const omitSleeve = Boolean(options?.omitSleeve);
+  // Subtle tailored leather driving glove ONLY for explicit stealth tier in cockpit;
+  // default & on-foot always show warm, believable human hands!
+  const isLeatherGlove = Boolean(options?.cockpitGlove && equippedSuitTier === 'stealth');
+
+  // Natural warm human skin shading (multi-tone, matte-velvet subsurface feel, zero white blowout)
+  const skinBaseMat = new THREE.MeshPhysicalMaterial({
+    color: 0xc99679,
+    roughness: 0.72,
+    metalness: 0.0,
+    sheen: 0.14,
+    sheenRoughness: 0.85,
+    sheenColor: new THREE.Color(0xe6b59a),
+  });
+  const skinPalmMat = new THREE.MeshStandardMaterial({
+    color: 0xd0a085,
+    roughness: 0.76,
+    metalness: 0.0,
+  });
+  const skinCreaseMat = new THREE.MeshStandardMaterial({
+    color: 0xad7b62,
+    roughness: 0.82,
+    metalness: 0.0,
+  });
+  const nailMat = new THREE.MeshStandardMaterial({
+    color: 0xe3cabd,
+    roughness: 0.36,
+    metalness: 0.0,
+  });
+  const leatherMat = new THREE.MeshStandardMaterial({
+    color: 0x1b1e24,
+    roughness: 0.68,
+    metalness: 0.08,
   });
   const sleeveMat = new THREE.MeshStandardMaterial({
     color: spec.sleeveHex,
     roughness: 0.86,
-    metalness: 0.12,
+    metalness: 0.04,
   });
-  const armorMat = new THREE.MeshStandardMaterial({
-    color: spec.armorHex,
-    roughness: spec.armorRoughness,
-    metalness: spec.armorMetalness,
-  });
-  const jointMat = new THREE.MeshStandardMaterial({
-    color: spec.trimHex,
-    roughness: 0.3,
-    metalness: 0.85,
-  });
-  const seamMat = new THREE.MeshBasicMaterial({
-    color: spec.seamHex,
-    toneMapped: false,
+  const cuffMat = new THREE.MeshStandardMaterial({
+    color: spec.fabricHex,
+    roughness: 0.8,
+    metalness: 0.06,
   });
 
-  // Contoured armored forearm sleeve tapering into the mechanical wrist cuff
-  const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.049, 0.28, 12), sleeveMat);
-  forearm.rotation.x = Math.PI * 0.5;
-  forearm.scale.set(1.06, 1.0, 0.78);
-  forearm.position.set(0, -0.008, 0.21);
-  hand.add(forearm);
+  const fleshMat = isLeatherGlove ? leatherMat : skinBaseMat;
+  const innerMat = isLeatherGlove ? leatherMat : skinPalmMat;
+  const shadeMat = isLeatherGlove ? leatherMat : skinCreaseMat;
 
-  // Dorsal cybernetic forearm exo-plate + dual rail ribs
-  const armPlate = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.015, 0.19), armorMat);
-  armPlate.position.set(0, 0.025, 0.19);
-  hand.add(armPlate);
+  // 1. Optional tailored jacket sleeve + natural forearm emerging from behind the watch/wrist
+  if (!omitSleeve) {
+    const forearmPts = [
+      new THREE.Vector2(0.0255, 0.0),
+      new THREE.Vector2(0.0295, 0.045),
+      new THREE.Vector2(0.0335, 0.105),
+      new THREE.Vector2(0.037, 0.16),
+    ];
+    const forearmGeo = new THREE.LatheGeometry(forearmPts, 20);
+    forearmGeo.rotateX(Math.PI * 0.5);
+    const forearmMesh = new THREE.Mesh(forearmGeo, isLeatherGlove ? leatherMat : skinBaseMat);
+    forearmMesh.scale.set(1.12, 0.78, 1.0);
+    forearmMesh.position.set(0, -0.004, 0.046);
+    hand.add(forearmMesh);
 
-  // Subtle glowing seam piping running down outer edge of forearm
-  const armPiping = new THREE.Mesh(new THREE.BoxGeometry(0.0055, 0.0065, 0.24), seamMat);
-  armPiping.position.set(s * 0.039, 0.009, 0.2);
-  hand.add(armPiping);
+    const sleevePts = [
+      new THREE.Vector2(0.036, 0.0),
+      new THREE.Vector2(0.042, 0.04),
+      new THREE.Vector2(0.047, 0.11),
+      new THREE.Vector2(0.052, 0.19),
+    ];
+    const sleeveGeo = new THREE.LatheGeometry(sleevePts, 20);
+    sleeveGeo.rotateX(Math.PI * 0.5);
+    const sleeveMesh = new THREE.Mesh(sleeveGeo, sleeveMat);
+    sleeveMesh.scale.set(1.08, 0.8, 1.0);
+    sleeveMesh.position.set(0, -0.005, 0.135);
+    hand.add(sleeveMesh);
 
-  // Fitted tactical robotic wrist cuff with servo collar rings & LED strip
-  const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.041, 0.048, 12), armorMat);
-  cuff.rotation.x = Math.PI * 0.5;
-  cuff.scale.set(1.09, 1.0, 0.76);
-  cuff.position.set(0, -0.004, 0.072);
-  const cuffServoRing = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.0045, 6, 16), jointMat);
-  cuffServoRing.scale.set(1.12, 0.78, 1);
-  cuffServoRing.position.set(0, -0.002, 0.048);
-  const cuffLed = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.006, 0.011), seamMat);
-  cuffLed.position.set(0, 0.026, 0.068);
-  hand.add(cuff, cuffServoRing, cuffLed);
-
-  // Sculpted carbon palm / metacarpal chassis
-  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.028, 0.088), fabricMat);
-  palm.position.set(0, 0, 0.008);
-  const palmBevel = new THREE.Mesh(new THREE.CylinderGeometry(0.041, 0.04, 0.086, 10), fabricMat);
-  palmBevel.rotation.x = Math.PI * 0.5;
-  palmBevel.scale.set(1.04, 1.0, 0.36);
-  palmBevel.position.set(0, 0.004, 0.006);
-  hand.add(palm, palmBevel);
-
-  // Segmented armored dorsal backplate & raised cybernetic knuckle guard
-  const backPlate = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.014, 0.058), armorMat);
-  backPlate.position.set(0, 0.018, 0.009);
-  const knuckleRidge = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.08, 8), armorMat);
-  knuckleRidge.rotation.z = Math.PI * 0.5;
-  knuckleRidge.position.set(0, 0.018, -0.028);
-  const knuckleSeam = new THREE.Mesh(new THREE.BoxGeometry(0.066, 0.005, 0.0065), seamMat);
-  knuckleSeam.position.set(0, 0.026, -0.016);
-  const dorsalAccent = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.004, 0.024), jointMat);
-  dorsalAccent.position.set(0, 0.026, 0.014);
-  hand.add(backPlate, knuckleRidge, knuckleSeam, dorsalAccent);
-
-  // Four articulated robotic multi-segment fingers with metallic joint pins
-  const fingerLens = [0.036, 0.042, 0.039, 0.031];
-  const fingerXs = side === 'left' ? [-0.03, -0.01, 0.01, 0.029] : [0.03, 0.01, -0.01, -0.029];
-  const proxCurl = pose === 'grip' ? 1.18 : pose === 'sprint' ? 0.16 : 0.36;
-  const distCurl = pose === 'grip' ? 1.12 : pose === 'sprint' ? 0.22 : 0.42;
-
-  for (let i = 0; i < 4; i++) {
-    const fRoot = new THREE.Group();
-    fRoot.position.set(fingerXs[i], 0.006, -0.034);
-    fRoot.rotation.x = proxCurl + (i === 3 ? 0.08 : 0);
-    fRoot.rotation.z = (i - 1.5) * (side === 'left' ? -0.045 : 0.045);
-
-    const kPin = new THREE.Mesh(new THREE.SphereGeometry(0.0082, 7, 7), jointMat);
-    fRoot.add(kPin);
-
-    const seg1Len = fingerLens[i];
-    const seg1 = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.0072, 0.0086, seg1Len, 7),
-      i === 0 || i === 1 ? armorMat : fabricMat
-    );
-    seg1.rotation.x = Math.PI * 0.5;
-    seg1.position.z = -seg1Len * 0.5;
-    fRoot.add(seg1);
-
-    const joint = new THREE.Group();
-    joint.position.z = -seg1Len;
-    joint.rotation.x = distCurl;
-
-    const midPin = new THREE.Mesh(new THREE.SphereGeometry(0.0068, 6, 6), jointMat);
-    const seg2Len = seg1Len * 0.72;
-    const seg2 = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.0056, 0.007, seg2Len, 7),
-      fabricMat
-    );
-    seg2.rotation.x = Math.PI * 0.5;
-    seg2.position.z = -seg2Len * 0.5;
-    const tipCap = new THREE.Mesh(new THREE.SphereGeometry(0.006, 6, 6), armorMat);
-    tipCap.position.z = -seg2Len;
-    joint.add(midPin, seg2, tipCap);
-    fRoot.add(joint);
-    hand.add(fRoot);
+    const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.0055, 10, 24), cuffMat);
+    cuff.scale.set(1.1, 0.8, 1.0);
+    cuff.position.set(0, -0.004, 0.132);
+    hand.add(cuff);
   }
 
-  // Opposable articulated cybernetic thumb on inner side of hand
+  // Smooth anatomical wrist taper blending cleanly into the palm heel
+  const wristPts = [
+    new THREE.Vector2(0.025, 0.0),
+    new THREE.Vector2(0.028, 0.024),
+    new THREE.Vector2(0.0315, 0.052),
+  ];
+  const wristGeo = new THREE.LatheGeometry(wristPts, 20);
+  wristGeo.rotateX(Math.PI * 0.5);
+  const wristMesh = new THREE.Mesh(wristGeo, fleshMat);
+  wristMesh.scale.set(1.16, 0.72, 1.0);
+  wristMesh.position.set(0, -0.003, 0.028);
+  hand.add(wristMesh);
+
+  // Subtle rounded wrist-bone bump (ulnar styloid on pinky side)
+  const ulnarBump = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 10, 8), fleshMat);
+  ulnarBump.scale.set(1.0, 0.72, 1.25);
+  ulnarBump.position.set(s * 0.027, 0.005, 0.052);
+  hand.add(ulnarBump);
+
+  // 2. Sculpted organic human palm (broad arched knuckles tapering softly to wrist)
+  const palmShape = new THREE.Shape();
+  if (side === 'right') {
+    palmShape.moveTo(-0.025, 0.038);
+    palmShape.bezierCurveTo(-0.037, 0.022, -0.038, -0.01, -0.034, -0.03);
+    palmShape.bezierCurveTo(-0.031, -0.044, -0.016, -0.048, -0.003, -0.049);
+    palmShape.bezierCurveTo(0.014, -0.05, 0.031, -0.045, 0.037, -0.031);
+    palmShape.bezierCurveTo(0.043, -0.014, 0.042, 0.01, 0.031, 0.031);
+    palmShape.bezierCurveTo(0.025, 0.038, 0.012, 0.041, 0, 0.041);
+    palmShape.bezierCurveTo(-0.011, 0.041, -0.02, 0.04, -0.025, 0.038);
+  } else {
+    palmShape.moveTo(0.025, 0.038);
+    palmShape.bezierCurveTo(0.037, 0.022, 0.038, -0.01, 0.034, -0.03);
+    palmShape.bezierCurveTo(0.031, -0.044, 0.016, -0.048, 0.003, -0.049);
+    palmShape.bezierCurveTo(-0.014, -0.05, -0.031, -0.045, -0.037, -0.031);
+    palmShape.bezierCurveTo(-0.043, -0.014, -0.042, 0.01, -0.031, 0.031);
+    palmShape.bezierCurveTo(-0.025, 0.038, -0.012, 0.041, 0, 0.041);
+    palmShape.bezierCurveTo(0.011, 0.041, 0.02, 0.04, 0.025, 0.038);
+  }
+
+  const palmGeo = new THREE.ExtrudeGeometry(palmShape, {
+    depth: 0.011,
+    bevelEnabled: true,
+    bevelThickness: 0.0095,
+    bevelSize: 0.0045,
+    bevelSegments: 6,
+    curveSegments: 20,
+  });
+  palmGeo.rotateX(Math.PI * 0.5);
+  const palmMesh = new THREE.Mesh(palmGeo, innerMat);
+  palmMesh.position.set(0, 0.006, 0.003);
+  hand.add(palmMesh);
+
+  // Smooth fleshy palm pads (thenar thumb muscle + hypothenar pinky heel + soft knuckle cushion)
+  const thenarPad = new THREE.Mesh(new THREE.SphereGeometry(0.023, 16, 14), innerMat);
+  thenarPad.scale.set(0.95, 0.58, 1.38);
+  thenarPad.position.set(-s * 0.023, -0.006, 0.016);
+  thenarPad.rotation.y = s * -0.32;
+
+  const hypoPad = new THREE.Mesh(new THREE.SphereGeometry(0.018, 14, 12), innerMat);
+  hypoPad.scale.set(0.84, 0.52, 1.44);
+  hypoPad.position.set(s * 0.023, -0.006, 0.01);
+
+  const dorsalArch = new THREE.Mesh(new THREE.SphereGeometry(0.036, 18, 14), fleshMat);
+  dorsalArch.scale.set(1.04, 0.36, 1.15);
+  dorsalArch.position.set(0, 0.0085, 0.002);
+
+  // Soft palm skin web bridging between fingers
+  const webBridge = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.048, 8, 12), shadeMat);
+  webBridge.rotation.z = Math.PI * 0.5;
+  webBridge.scale.set(1.0, 1.0, 0.85);
+  webBridge.position.set(0, 0.001, -0.039);
+  hand.add(thenarPad, hypoPad, dorsalArch, webBridge);
+
+  // Gold subtle ring band on ring finger if gold tier
+  const hasGoldRing = equippedSuitTier === 'gold' && !isLeatherGlove;
+
+  // 3. Four Anatomically Sculpted Human Fingers (index, middle, ring, pinky)
+  // Minimal inward convergence (zero stiff plank/blade splay)
+  const fingerSpecs = pose === 'watch' || pose === 'open'
+    ? [
+        { x: -s * 0.025, z: -0.041, l1: 0.036, l2: 0.025, l3: 0.019, rBase: 0.0086, splay: s * 0.014, curlOff: 0.0 },
+        { x: -s * 0.0075, z: -0.046, l1: 0.040, l2: 0.028, l3: 0.021, rBase: 0.0090, splay: s * 0.004, curlOff: 0.09 },
+        { x: s * 0.0105, z: -0.044, l1: 0.037, l2: 0.026, l3: 0.020, rBase: 0.0085, splay: -s * 0.016, curlOff: 0.18 },
+        { x: s * 0.026, z: -0.037, l1: 0.029, l2: 0.021, l3: 0.016, rBase: 0.0073, splay: -s * 0.04, curlOff: 0.27 },
+      ]
+    : [
+        { x: -s * 0.026, z: -0.041, l1: 0.036, l2: 0.025, l3: 0.019, rBase: 0.0086, splay: s * 0.02, curlOff: 0.0 },
+        { x: -s * 0.008, z: -0.046, l1: 0.040, l2: 0.028, l3: 0.021, rBase: 0.0090, splay: s * 0.005, curlOff: 0.05 },
+        { x: s * 0.0105, z: -0.044, l1: 0.037, l2: 0.026, l3: 0.020, rBase: 0.0085, splay: -s * 0.015, curlOff: 0.1 },
+        { x: s * 0.027, z: -0.037, l1: 0.029, l2: 0.021, l3: 0.016, rBase: 0.0073, splay: -s * 0.04, curlOff: 0.15 },
+      ];
+
+  // Natural relaxed cupped curl (~28–42° staggered cascade) for 'watch'/'open'; firm wrap for 'grip'
+  const pCurl = pose === 'grip' ? 1.02 : pose === 'sprint' ? 0.66 : pose === 'watch' ? 0.44 : 0.40;
+  const mCurl = pose === 'grip' ? 1.12 : pose === 'sprint' ? 0.76 : pose === 'watch' ? 0.62 : 0.56;
+  const dCurl = pose === 'grip' ? 0.78 : pose === 'sprint' ? 0.46 : pose === 'watch' ? 0.42 : 0.36;
+
+  const makeHumanPhalanx = (rBottom: number, rTop: number, length: number, mat: THREE.Material) => {
+    const pts = [
+      new THREE.Vector2(rBottom * 0.96, 0),
+      new THREE.Vector2(rBottom * 1.03, length * 0.16),
+      new THREE.Vector2(rBottom * 0.94, length * 0.42),
+      new THREE.Vector2((rBottom + rTop) * 0.48, length * 0.68),
+      new THREE.Vector2(rTop * 1.02, length * 0.88),
+      new THREE.Vector2(rTop * 0.95, length),
+    ];
+    const geo = new THREE.LatheGeometry(pts, 16);
+    geo.rotateX(-Math.PI * 0.5);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.scale.set(0.96, 0.88, 1.0);
+    return mesh;
+  };
+
+  fingerSpecs.forEach((f, idx) => {
+    // Soft anatomical knuckle mound (smooth blended dome)
+    const knuckle = new THREE.Mesh(new THREE.SphereGeometry(f.rBase * 1.16, 14, 12), fleshMat);
+    knuckle.scale.set(1.04, 0.82, 1.12);
+    knuckle.position.set(f.x, 0.0085, f.z + 0.007);
+    hand.add(knuckle);
+
+    // Subtle organic extensor tendon on back of hand
+    if (!isLeatherGlove) {
+      const tendon = new THREE.Mesh(new THREE.CapsuleGeometry(0.0024, 0.036, 5, 8), shadeMat);
+      tendon.rotation.x = Math.PI * 0.5;
+      tendon.position.set(f.x * 0.84, 0.0155, -0.008);
+      hand.add(tendon);
+    }
+
+    const root = new THREE.Group();
+    root.position.set(f.x, 0.0055, f.z + 0.004);
+    root.rotation.x = -(pCurl + f.curlOff);
+    root.rotation.y = f.splay;
+
+    const r1 = f.rBase;
+    const r2 = f.rBase * 0.88;
+    const r3 = f.rBase * 0.76;
+    const rTip = f.rBase * 0.64;
+
+    const seg1 = makeHumanPhalanx(r1, r2, f.l1, fleshMat);
+    root.add(seg1);
+
+    // Optional subtle gold ring on ring finger
+    if (hasGoldRing && idx === 2 && side === 'left') {
+      const ringMat = new THREE.MeshStandardMaterial({ color: 0xd4a442, metalness: 0.92, roughness: 0.2 });
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(r1 * 0.94, 0.0018, 8, 18), ringMat);
+      ring.position.z = -f.l1 * 0.42;
+      root.add(ring);
+    }
+
+    // PIP joint (middle phalanx)
+    const midJoint = new THREE.Group();
+    midJoint.position.z = -f.l1 + 0.003;
+    midJoint.rotation.x = -(mCurl + f.curlOff * 0.4);
+    const pipBlend = new THREE.Mesh(new THREE.SphereGeometry(r2 * 0.98, 12, 10), fleshMat);
+    pipBlend.scale.set(0.96, 0.88, 1.04);
+    const seg2 = makeHumanPhalanx(r2, r3, f.l2, fleshMat);
+    midJoint.add(pipBlend, seg2);
+
+    // DIP joint (distal phalanx + soft fleshy fingertip + subtle rounded fingernail)
+    const distJoint = new THREE.Group();
+    distJoint.position.z = -f.l2 + 0.0025;
+    distJoint.rotation.x = -dCurl;
+    const dipBlend = new THREE.Mesh(new THREE.SphereGeometry(r3 * 0.95, 12, 10), fleshMat);
+    dipBlend.scale.set(0.96, 0.86, 1.04);
+    const seg3 = makeHumanPhalanx(r3, rTip, f.l3, fleshMat);
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(rTip * 0.98, 14, 12), fleshMat);
+    tip.scale.set(0.94, 0.82, 1.24);
+    tip.position.set(0, -0.0006, -f.l3);
+    distJoint.add(dipBlend, seg3, tip);
+
+    if (!isLeatherGlove) {
+      const nail = new THREE.Mesh(new THREE.SphereGeometry(rTip * 0.72, 12, 10), nailMat);
+      nail.scale.set(0.86, 0.22, 1.32);
+      nail.position.set(0, rTip * 0.58, -f.l3 * 0.74);
+      distJoint.add(nail);
+    }
+
+    midJoint.add(distJoint);
+    root.add(midJoint);
+    hand.add(root);
+  });
+
+  // 4. Anatomically Opposable Human Thumb (tucked softly inward when relaxed/watch, wrapped firmly on grip)
   const thumbRoot = new THREE.Group();
-  thumbRoot.position.set(-s * 0.043, -0.002, 0.012);
-  thumbRoot.rotation.set(pose === 'grip' ? 0.55 : 0.18, s * (pose === 'grip' ? -0.68 : -0.45), -s * 0.32);
-  const tSeg1 = new THREE.Mesh(new THREE.CylinderGeometry(0.0082, 0.0102, 0.036, 7), fabricMat);
-  tSeg1.rotation.x = Math.PI * 0.5;
-  tSeg1.position.z = -0.018;
+  thumbRoot.position.set(-s * 0.034, -0.008, 0.008);
+  thumbRoot.rotation.set(
+    pose === 'grip' ? -0.58 : pose === 'sprint' ? -0.34 : pose === 'watch' ? -0.36 : -0.30,
+    s * (pose === 'grip' ? 0.68 : pose === 'sprint' ? 0.38 : pose === 'watch' ? 0.34 : 0.36),
+    s * (pose === 'grip' ? 0.56 : 0.32)
+  );
+
+  const tMeta = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 12, 10), fleshMat);
+  tMeta.scale.set(1.0, 0.85, 1.25);
+  const tSeg1 = makeHumanPhalanx(0.0114, 0.0098, 0.034, fleshMat);
+  thumbRoot.add(tMeta, tSeg1);
+
   const tJoint = new THREE.Group();
-  tJoint.position.z = -0.036;
-  tJoint.rotation.x = pose === 'grip' ? 0.7 : 0.25;
-  const tPin = new THREE.Mesh(new THREE.SphereGeometry(0.0074, 6, 6), jointMat);
-  const tSeg2 = new THREE.Mesh(new THREE.CylinderGeometry(0.0065, 0.008, 0.026, 7), armorMat);
-  tSeg2.rotation.x = Math.PI * 0.5;
-  tSeg2.position.z = -0.013;
-  tJoint.add(tPin, tSeg2);
-  thumbRoot.add(tSeg1, tJoint);
+  tJoint.position.z = -0.031;
+  tJoint.rotation.x = pose === 'grip' ? -0.68 : pose === 'sprint' ? -0.38 : pose === 'watch' ? -0.36 : -0.30;
+  const tBlend = new THREE.Mesh(new THREE.SphereGeometry(0.0096, 12, 10), fleshMat);
+  const tSeg2 = makeHumanPhalanx(0.0098, 0.0084, 0.026, fleshMat);
+  const tTip = new THREE.Mesh(new THREE.SphereGeometry(0.0084, 14, 12), fleshMat);
+  tTip.scale.set(0.95, 0.78, 1.22);
+  tTip.position.set(0, -0.0006, -0.026);
+  tJoint.add(tBlend, tSeg2, tTip);
+
+  if (!isLeatherGlove) {
+    const tNail = new THREE.Mesh(new THREE.SphereGeometry(0.0066, 12, 10), nailMat);
+    tNail.scale.set(0.9, 0.22, 1.25);
+    tNail.position.set(0, 0.0056, -0.02);
+    tJoint.add(tNail);
+  }
+
+  thumbRoot.add(tJoint);
   hand.add(thumbRoot);
+
+  // Clean invisible wrist-watch mount anchor on left wrist (smartwatch-phone attaches cleanly here!)
+  if (side === 'left') {
+    const watchAnchor = new THREE.Object3D();
+    watchAnchor.name = 'watchAnchor';
+    watchAnchor.position.set(0, 0.02, 0.068);
+    hand.add(watchAnchor);
+  }
 
   return hand;
 }

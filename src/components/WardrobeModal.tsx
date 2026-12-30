@@ -17,7 +17,7 @@ interface WardrobeModalProps {
   hud: HudSnapshot;
   onClose: () => void;
   onSelectSuit: (id: SuitTierId) => void;
-  onSelectWeapon: (id: WeaponId) => void;
+  onSelectWeapon: (id: WeaponId | null) => void;
   onBuyTechModule: (id: TechModuleId) => void;
 }
 
@@ -46,14 +46,14 @@ export const WardrobeModal: React.FC<WardrobeModalProps> = ({
 }) => {
   const [tab, setTab] = useState<WardrobeTab>('suits');
   const [previewSuit, setPreviewSuit] = useState<SuitTierId>(hud.equippedSuit);
-  const [previewWeapon, setPreviewWeapon] = useState<WeaponId>(hud.equippedWeapon);
+  const [previewWeapon, setPreviewWeapon] = useState<WeaponId>(hud.equippedWeapon ?? 'pistol');
   const [previewTech, setPreviewTech] = useState<TechModuleId>('overdriveCore');
 
   const mountRef = useRef<HTMLDivElement | null>(null);
   const previewStateRef = useRef({
     tab: 'suits' as WardrobeTab,
     suit: hud.equippedSuit,
-    weapon: hud.equippedWeapon,
+    weapon: (hud.equippedWeapon ?? 'pistol') as WeaponId,
     tech: 'overdriveCore' as TechModuleId,
   });
 
@@ -62,7 +62,7 @@ export const WardrobeModal: React.FC<WardrobeModalProps> = ({
   }, [hud.equippedSuit]);
 
   useEffect(() => {
-    setPreviewWeapon(hud.equippedWeapon);
+    if (hud.equippedWeapon) setPreviewWeapon(hud.equippedWeapon);
   }, [hud.equippedWeapon]);
 
   // Keep live 3D preview renderer mounted cleanly while modal is open
@@ -337,6 +337,16 @@ export const WardrobeModal: React.FC<WardrobeModalProps> = ({
 
         {tab === 'weapons' && (
           <div className="space-y-2">
+            {hud.equippedWeapon && (
+              <button
+                type="button"
+                onClick={() => onSelectWeapon(null)}
+                className="w-full py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-semibold text-slate-200 cursor-pointer flex items-center justify-between"
+              >
+                <span>Holster / Go Unarmed</span>
+                <span className="text-sky-300 font-display text-[11px] uppercase">Store</span>
+              </button>
+            )}
             {WEAPON_SPECS.map((w) => {
               const owned = hud.ownedWeapons.includes(w.id);
               const equipped = hud.equippedWeapon === w.id;
@@ -387,6 +397,9 @@ export const WardrobeModal: React.FC<WardrobeModalProps> = ({
 
         {tab === 'tech' && (
           <div className="space-y-2">
+            <div className="text-[11px] text-cyan-200/85 bg-cyan-500/10 border border-cyan-400/25 rounded-lg px-3 py-2">
+              Installed modules visibly upgrade your 3D Smartwatch-Phone hologram deck theme & link tier.
+            </div>
             {TECH_MODULES.map((m) => {
               const owned = hud.ownedTechModules.includes(m.id);
               const canAfford = hud.credits >= m.cost;
