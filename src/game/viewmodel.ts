@@ -65,8 +65,9 @@ export function createFirstPersonViewModel(
   rightRig.add(weaponPivot);
 
   const holsterHandMount = new THREE.Group();
+  holsterHandMount.rotation.order = 'YXZ';
   holsterHandMount.position.set(0.32, -0.34, -0.40);
-  holsterHandMount.rotation.set(0.24, -0.34, 0.22);
+  holsterHandMount.rotation.set(0.24, 0.14, -0.14);
   group.add(holsterHandMount);
 
   let leftHandMesh: THREE.Group | null = null;
@@ -225,7 +226,7 @@ export function createFirstPersonViewModel(
     watchSprintHW.updateFace(watchState);
 
     // Smooth continuous athletic arm swing phase (zero sudden jumps when starting/stopping!)
-    const strideFreq = sprinting ? 10.6 : 6.4;
+    const strideFreq = sprinting ? 9.8 : 6.0;
     if (moveAmount > 0.05) {
       runPhase += dt * strideFreq * Math.min(1.1, moveAmount);
     } else {
@@ -234,7 +235,7 @@ export function createFirstPersonViewModel(
     }
     const swingSin = Math.sin(runPhase);
     const swingCos = Math.cos(runPhase);
-    const swingAmp = THREE.MathUtils.clamp(moveAmount, 0, 1) * (sprinting ? 1.0 : 0.48);
+    const swingAmp = THREE.MathUtils.clamp(moveAmount, 0, 1) * (sprinting ? 1.0 : 0.45);
 
     // Subtle idle breathing bob
     const breathX = Math.sin(elapsed * 1.35) * 0.004;
@@ -268,49 +269,55 @@ export function createFirstPersonViewModel(
 
     // ------------------------------------------------------------------
     // NATURAL HUMAN RUNNING ARM MOTION (Right Hand when Unarmed/Holstered)
-    // Opposite phase from left arm with realistic inward figure-8 chest arc!
+    // Symmetric counter-swing with inward cheek-to-hip figure-8 arc!
+    // Right hand at +X: inward yaw is +Y, inward roll is +Z.
     // ------------------------------------------------------------------
     if (holsterHandMount.visible) {
       if (rightHolsterMesh && rightSprintHandMesh) {
         rightHolsterMesh.visible = !sprintBrace;
         rightSprintHandMesh.visible = sprintBrace;
       }
-      const rPump = swingSin; // opposite left
-      const rLift = Math.max(0, rPump) * 0.125 + Math.min(0, rPump) * 0.045;
-      const rInward = Math.max(0, rPump) * -0.09; // arcs naturally across torso on forward swing
-      const rFwd = -rPump * 0.135;
+      const rPump = swingSin; // opposite phase from left arm
+      const rFwdArc = Math.max(0, rPump);
+      const rBackArc = Math.min(0, rPump);
+      const rLift = rFwdArc * 0.145 + rBackArc * 0.082;
+      const rInward = rFwdArc * -0.095 + rBackArc * -0.015; // arcs naturally toward chest centerline on drive
+      const rFwd = -rPump * 0.165;
       holsterHandMount.position.set(
-        0.31 - breathX + rInward * swingAmp,
-        -0.345 + breathY + rLift * swingAmp - equipProgress * 0.22,
-        -0.39 + rFwd * swingAmp
+        0.305 - breathX + rInward * swingAmp,
+        -0.375 + breathY + rLift * swingAmp - equipProgress * 0.22,
+        -0.41 + rFwd * swingAmp
       );
       holsterHandMount.rotation.set(
-        (sprintBrace ? 0.62 : 0.26) + rPump * 0.46 * swingAmp,
-        -0.32 - rPump * 0.22 * swingAmp,
-        0.22 + Math.max(0, rPump) * 0.24 * swingAmp
+        (sprintBrace ? 0.56 : 0.24) + rPump * 0.48 * swingAmp,
+        0.14 + rPump * 0.28 * swingAmp,
+        -0.14 + rFwdArc * 0.20 * swingAmp
       );
     }
 
     // ------------------------------------------------------------------
     // LEFT HUMAN ARM + 3D SMARTWATCH-PHONE (smoothly lifts to eye-level when hologram opens!)
+    // Left hand at -X: inward yaw is -Y, inward roll is -Z.
     // ------------------------------------------------------------------
     if (leftHandMesh && leftSprintHandMesh) {
       leftHandMesh.visible = !sprintBrace;
       leftSprintHandMesh.visible = sprintBrace;
     }
-    const lPump = -swingSin; // natural counter-swing to right arm
-    const lLift = Math.max(0, lPump) * 0.125 + Math.min(0, lPump) * 0.045;
-    const lInward = Math.max(0, lPump) * 0.09;
-    const lFwd = -lPump * 0.135;
+    const lPump = -swingSin; // exact opposite counter-swing to right arm
+    const lFwdArc = Math.max(0, lPump);
+    const lBackArc = Math.min(0, lPump);
+    const lLift = lFwdArc * 0.145 + lBackArc * 0.082;
+    const lInward = lFwdArc * 0.095 + lBackArc * 0.015;
+    const lFwd = -lPump * 0.165;
 
     // Lowered idle position stays cleanly below the left WALK thumbstick zone!
-    const runLX = -0.30 + breathX + lInward * swingAmp;
-    const runLY = -0.40 + breathY + lLift * swingAmp;
+    const runLX = -0.305 + breathX + lInward * swingAmp;
+    const runLY = -0.375 + breathY + lLift * swingAmp;
     const runLZ = -0.41 + lFwd * swingAmp;
-    const runLRX = (sprintBrace ? 0.56 : 0.24) + lPump * 0.42 * swingAmp;
-    // Negative Y rotation angles left fingertips INWARD (+X) from the lower-left forearm edge!
-    const runLRY = -0.30 + lPump * 0.18 * swingAmp;
-    const runLRZ = 0.16 + Math.max(0, lPump) * 0.18 * swingAmp;
+    const runLRX = (sprintBrace ? 0.56 : 0.24) + lPump * 0.48 * swingAmp;
+    // Negative Y rotation angles left fingertips INWARD (+X) toward chest centerline on drive!
+    const runLRY = -0.14 - lPump * 0.28 * swingAmp;
+    const runLRZ = 0.14 - lFwdArc * 0.20 * swingAmp;
 
     // Active wrist-cast hologram pose: wrist watch sits centered right below the hologram bottom-edge,
     // dorsal watch screen facing cleanly upward into the hologram cone and tilted toward the player eye.

@@ -67,6 +67,7 @@ import {
   type PcHitAction,
   type PcThrottleMode,
 } from './deskPc';
+import type { CitySpotInfo, CitySpotItem } from './citySpots';
 
 const LEGACY_STORAGE_KEY = 'skyline-drift-save-v2';
 const SLOT_KEYS: Record<1 | 2 | 3, string> = {
@@ -103,6 +104,9 @@ const DEFAULT_SAVE: SaveData = {
   pcState: 'off',
   minedBalance: 0,
   rigTemp: 34,
+  bankBalance: 0,
+  bankInterestAccrued: 0,
+  bankDayIndex: 0,
 };
 
 function cloneDefaultSave(): SaveData {
@@ -116,6 +120,9 @@ function cloneDefaultSave(): SaveData {
     pcState: 'off',
     minedBalance: 0,
     rigTemp: 34,
+    bankBalance: 0,
+    bankInterestAccrued: 0,
+    bankDayIndex: 0,
     updatedAt: Date.now(),
   };
 }
@@ -454,6 +461,7 @@ export class SkylineEngine {
     activeVehicle: 'spectre',
   };
   private summonStatus: SummonStatus = 'idle';
+  private summonPhase: 'climb' | 'cruise' | 'descend' = 'climb';
   private summonMesh: THREE.Group | null = null;
   private summonPos = new THREE.Vector3();
   private summonDest = new THREE.Vector3();
@@ -462,6 +470,8 @@ export class SkylineEngine {
   private summonBearingDeg = 0;
   private summonDist = 0;
   private summonRingMesh: THREE.Mesh | null = null;
+  private nearSpot: CitySpotInfo | null = null;
+  private sprintBuffSec = 0;
 
   // Remote autonomous FLY HOME state (never auto-boards player on foot!)
   private remoteReturnStatus: 'idle' | 'returning' | 'docked' = 'idle';
@@ -721,6 +731,18 @@ export class SkylineEngine {
           z: Math.round(p.position.z),
           isPad: true,
           tags: ['pad', 'landing', 'helipad'],
+        });
+      }
+      for (const spot of this.city.spots) {
+        this.landmarks.push({
+          id: `spot-${spot.id}`,
+          name: spot.name,
+          district: spot.kind.charAt(0).toUpperCase() + spot.kind.slice(1),
+          x: Math.round(spot.position.x),
+          y: 28,
+          z: Math.round(spot.position.z),
+          isPad: false,
+          tags: [spot.kind, 'shop', 'street'],
         });
       }
 
@@ -1978,18 +2000,30 @@ export class SkylineEngine {
       this.showBanner('info', 'Summoning Hovercar', 'Inbound from upper airspace — check watch chevron');
     }
 
-    // Spawn incoming car from high above & slightly offset
+    // Spawn incoming car from its ACTUAL real parked location (never artificially close!)
     if (this.summonMesh) {
       this.scene.remove(this.summonMesh);
       this.summonMesh = null;
     }
+    if (this.parkedVehicleMesh) {
+      this.parkedVehicleMesh.visible = false;
+    }
     const mesh = buildExteriorVehicleMesh(targetVeh, this.getAccentHex());
-    this.summonPos.set(this.summonDest.x - 52, this.summonDest.y + 85, this.summonDest.z + 52);
+    this.summonPos.copy(this.parkedPos);
+    const initialDist = this.summonPos.distanceTo(this.summonDest);
+    this.summonDist = initialDist;
+    this.summonPhase = initialDist > 22 ? 'climb' : 'descend';
     mesh.position.copy(this.summonPos);
+    mesh.rotation.y = this.landedYaw;
     this.scene.add(mesh);
     this.summonMesh = mesh;
     this.summonStatus = 'inbound';
     this.audio.playIgnitionOn();
+    this.showBanner(
+      'info',
+      'Hovercar Dispatched',
+      `En route from ${Math.round(initialDist)}m away — track on watch chevron`
+    );
     this.emitHud();
   }
 
@@ -2006,8 +2040,78 @@ export class SkylineEngine {
       this.scene.remove(this.summonMesh);
       this.summonMesh = null;
     }
+    if (this.parkedVehicleMesh && this.mode === 'onfoot' && this.remoteReturnStatus !== 'returning') {
+      this.parkedVehicleMesh.visible = true;
+    }
     this.summonStatus = 'idle';
+    this.summonPhase = 'climb';
     this.summonDist = 0;
+    this.emitHud();
+  }
+
+  public buyCitySpotItem(item: CitySpotItem): void {
+    if (this.save.credits < item.price) {
+      this.showBanner('fail', 'Insufficient Credits', `Need ${item.price} CR`);
+      this.emitHud();
+      return;
+    }
+    this.save.credits -= item.price;
+    if (item.effect === 'boost_full') {
+      this.boostCharge = 1.0;
+    } else if (item.effect === 'ammo_full') {
+      this.ammo = this.maxAmmo;
+    } else if (item.effect === 'sprint_buff') {
+      this.sprintBuffSec = Math.max(this.sprintBuffSec, 90);
+      this.boostCharge = Math.min(1.0, this.boostCharge + 0.35);
+    } else if (item.effect === 'overdrive_boost') {
+      this.boostCharge = 1.0;
+      this.sprintBuffSec = Math.max(this.sprintBuffSec, 120);
+    } else if (item.effect === 'heal_full') {
+      this.boostCharge = 1.0;
+      this.ammo = this.maxAmmo;
+      this.summonCooldown = 0;
+      this.sprintBuffSec = Math.max(this.sprintBuffSec, 120);
+    } else if (item.effect === 'combo_bonus') {
+      this.boostCharge = Math.min(1.0, this.boostCharge + 0.5);
+      this.sprintBuffSec = Math.max(this.sprintBuffSec, 45);
+    }
+    this.persistCurrentSave();
+    this.audio.playChime(2);
+    this.showBanner('complete', item.name, `${item.effectLabel} applied`);
+    this.emitHud();
+  }
+
+  public bankDeposit(amount: number): void {
+    const dep = Math.min(this.save.credits, Math.max(0, Math.floor(amount)));
+    if (dep <= 0) return;
+    this.save.credits -= dep;
+    this.save.bankBalance = (this.save.bankBalance ?? 0) + dep;
+    this.persistCurrentSave();
+    this.audio.playChime(1);
+    this.showBanner('info', 'Vault Deposit', `Deposited ${dep.toLocaleString()} CR into Aethel Vault`);
+    this.emitHud();
+  }
+
+  public bankWithdraw(amount: number): void {
+    const cur = this.save.bankBalance ?? 0;
+    const wd = Math.min(cur, Math.max(0, Math.floor(amount)));
+    if (wd <= 0) return;
+    this.save.bankBalance = cur - wd;
+    this.save.credits += wd;
+    this.persistCurrentSave();
+    this.audio.playChime(1);
+    this.showBanner('info', 'Vault Withdrawal', `Withdrew ${wd.toLocaleString()} CR to wallet`);
+    this.emitHud();
+  }
+
+  public claimBankInterest(): void {
+    const accrued = Math.floor(this.save.bankInterestAccrued ?? 0);
+    if (accrued <= 0) return;
+    this.save.credits += accrued;
+    this.save.bankInterestAccrued = 0;
+    this.persistCurrentSave();
+    this.audio.playChime(2);
+    this.showBanner('complete', 'Interest Claimed', `+${accrued.toLocaleString()} CR yield transferred`, accrued);
     this.emitHud();
   }
 
@@ -2710,6 +2814,9 @@ export class SkylineEngine {
           blips.push({ x: a.mesh.position.x, z: a.mesh.position.z, kind: 'taxi', color: '#fbbf24' });
         }
       }
+      for (const sp of this.city.spots) {
+        blips.push({ x: sp.position.x, z: sp.position.z, kind: 'pad', color: sp.accentCss });
+      }
     }
     return {
       playerX: this.position.x,
@@ -3243,6 +3350,10 @@ export class SkylineEngine {
       banner: this.activeBanner,
       webglError: this.webglError,
       pcFocused: this.pcFocused,
+      bankBalance: Math.floor(this.save.bankBalance ?? 0),
+      bankInterestAccrued: Math.floor(this.save.bankInterestAccrued ?? 0),
+      nearSpot: this.nearSpot,
+      sprintBuffSec: Math.ceil(this.sprintBuffSec),
       ...this.deskPc.getSnapshot(),
     });
   }
@@ -3391,7 +3502,8 @@ export class SkylineEngine {
 
         const prevX = this.position.x;
         const prevZ = this.position.z;
-        const walkSpeed = this.isSprinting ? 18.8 : 11.2;
+        const sprintBoost = this.sprintBuffSec > 0 ? 1.28 : 1.0;
+        const walkSpeed = (this.isSprinting ? 18.8 : 11.2) * sprintBoost;
         this.position.x += _forward.x * throttleInput * walkSpeed * dt;
         this.position.z += _forward.z * throttleInput * walkSpeed * dt;
 
@@ -3459,6 +3571,20 @@ export class SkylineEngine {
       this.canLandPad = null;
       this.approachingSafeHouse = false;
       this.autoLanded = false;
+
+      // Detect nearby interactive city storefront (Supermarket, Bank, Cafe, Clinic)
+      let foundSpot: CitySpotInfo | null = null;
+      if (this.city && this.position.y < 14) {
+        let bestDist = Infinity;
+        for (const sp of this.city.spots) {
+          const d = Math.hypot(this.position.x - sp.position.x, this.position.z - sp.position.z);
+          if (d < sp.interactRadius && d < bestDist) {
+            bestDist = d;
+            foundSpot = sp;
+          }
+        }
+      }
+      this.nearSpot = foundSpot;
     } else if (this.mode === 'taxiRide') {
       // Smooth autonomous Aero-Taxi flight between start & destination
       this.taxiRideProgress = Math.min(1, this.taxiRideProgress + dt * 0.11);
@@ -3911,7 +4037,20 @@ export class SkylineEngine {
     this.wasAboveClouds = aboveClouds;
 
     // Automatic continuous day/night cycle (~11 min per full day) & dynamic weather shifts
+    const prevDayTime = this.save.dayTime;
     this.save.dayTime = (this.save.dayTime + dt / 660) % 1;
+    if (this.save.dayTime < prevDayTime && (this.save.bankBalance ?? 0) > 0) {
+      const yieldAmt = Math.max(10, Math.round((this.save.bankBalance ?? 0) * 0.05));
+      this.save.bankInterestAccrued = (this.save.bankInterestAccrued ?? 0) + yieldAmt;
+      this.persistCurrentSave();
+      this.showBanner('info', 'Vault Interest Earned', `+${yieldAmt} CR ready at Aethel Bank`);
+    }
+    if (this.sprintBuffSec > 0) {
+      this.sprintBuffSec = Math.max(0, this.sprintBuffSec - dt);
+    }
+    if (this.mode !== 'onfoot') {
+      this.nearSpot = null;
+    }
     this.weatherTimer -= dt;
     if (this.weatherTimer <= 0) {
       const order: WeatherKind[] = ['clear', 'haze', 'rain'];
@@ -3979,24 +4118,73 @@ export class SkylineEngine {
       this.summonCooldown = Math.max(0, this.summonCooldown - dt);
     }
     if ((this.summonStatus === 'inbound' || this.summonStatus === 'landing') && this.summonMesh) {
-      const distXZ = Math.hypot(this.summonDest.x - this.summonPos.x, this.summonDest.z - this.summonPos.z);
+      const dx = this.summonDest.x - this.summonPos.x;
+      const dz = this.summonDest.z - this.summonPos.z;
+      const distXZ = Math.hypot(dx, dz);
       const distY = this.summonDest.y - this.summonPos.y;
       const dist3D = Math.hypot(distXZ, distY);
       this.summonDist = dist3D;
-      this.summonStatus = distXZ < 14 && Math.abs(distY) < 28 ? 'landing' : 'inbound';
+      this.summonStatus = this.summonPhase === 'descend' || (distXZ < 18 && Math.abs(distY) < 40) ? 'landing' : 'inbound';
 
-      const rate = this.summonStatus === 'landing' ? 2.4 : 1.7;
-      this.summonPos.lerp(this.summonDest, 1 - Math.exp(-rate * dt));
-      this.summonMesh.position.copy(this.summonPos);
-      spinVehicleRotors(this.summonMesh, this.elapsed);
+      const desiredYaw = distXZ > 1.5 ? Math.atan2(-dx, -dz) : this.summonMesh.rotation.y;
+      const cruiseAlt = this.computeCorridorSafeAlt(
+        this.summonPos.x,
+        this.summonPos.z,
+        this.summonDest.x,
+        this.summonDest.z,
+        Math.max(this.summonDest.y + 42, 130)
+      );
+      const feel =
+        distXZ > 16 && this.summonPhase !== 'descend'
+          ? this.sampleFeelerObstacles(this.summonPos, desiredYaw, 56, 9)
+          : { hitCenter: false, hitLeft: false, hitRight: false, hitUp: false, maxHitY: this.summonPos.y, minClearFrac: 1 };
+      const obsAhead = feel.hitCenter || feel.hitLeft || feel.hitRight;
+      const targetAlt = obsAhead ? Math.max(cruiseAlt, Math.min(290, feel.maxHitY + 24)) : cruiseAlt;
+
+      if (this.summonPhase === 'climb') {
+        this.summonPos.y += Math.min(34 * dt, Math.max(0, targetAlt - this.summonPos.y));
+        if (distXZ > 4 && !feel.hitCenter) {
+          this.summonPos.x += (dx / distXZ) * 14 * dt;
+          this.summonPos.z += (dz / distXZ) * 14 * dt;
+        }
+        this.summonMesh.rotation.x = THREE.MathUtils.damp(this.summonMesh.rotation.x, 0.14, 4, dt);
+        if (this.summonPos.y >= targetAlt - 5 || distXZ < 18) {
+          this.summonPhase = distXZ < 18 ? 'descend' : 'cruise';
+        }
+      } else if (this.summonPhase === 'cruise') {
+        let steerYaw = desiredYaw;
+        if (obsAhead) {
+          steerYaw += feel.hitLeft && !feel.hitRight ? -0.56 : 0.56;
+          this.summonPos.y = THREE.MathUtils.damp(this.summonPos.y, targetAlt, 3.0, dt);
+        } else {
+          this.summonPos.y = THREE.MathUtils.damp(this.summonPos.y, cruiseAlt, 2.2, dt);
+        }
+        // Realistic cross-city flight speed (~48–62 m/s) so travel time matches true distance!
+        const speed = obsAhead
+          ? Math.max(16, 32 * feel.minClearFrac)
+          : Math.min(62, Math.max(22, distXZ * 0.95));
+        this.summonPos.x += -Math.sin(steerYaw) * speed * dt;
+        this.summonPos.z += -Math.cos(steerYaw) * speed * dt;
+        this.summonMesh.rotation.x = THREE.MathUtils.damp(this.summonMesh.rotation.x, -0.12, 4, dt);
+        if (distXZ < 14 && this.isDownwardClear(this.summonPos.x, this.summonPos.y, this.summonPos.z, this.summonDest.y)) {
+          this.summonPhase = 'descend';
+        }
+      } else {
+        if (distXZ < 16 || this.isDownwardClear(this.summonPos.x, this.summonPos.y, this.summonPos.z, this.summonDest.y)) {
+          const descentRate = 24 * dt;
+          const step = dist3D > 0.01 ? Math.min(1, descentRate / dist3D) : 1;
+          this.summonPos.lerp(this.summonDest, Math.max(step, 1 - Math.exp(-1.5 * dt)));
+        } else {
+          this.summonPhase = 'climb';
+        }
+        this.summonMesh.rotation.x = THREE.MathUtils.damp(this.summonMesh.rotation.x, 0.0, 4.5, dt);
+      }
 
       if (distXZ > 2) {
-        const yawTarget = Math.atan2(-(this.summonDest.x - this.summonPos.x), -(this.summonDest.z - this.summonPos.z));
-        this.summonMesh.rotation.y = yawTarget;
-        this.summonMesh.rotation.x = this.summonStatus === 'landing' ? -0.05 : -0.14;
-      } else {
-        this.summonMesh.rotation.x = THREE.MathUtils.damp(this.summonMesh.rotation.x, 0, 5.0, dt);
+        this.summonMesh.rotation.y = desiredYaw;
       }
+      this.summonMesh.position.copy(this.summonPos);
+      spinVehicleRotors(this.summonMesh, this.elapsed);
 
       // Compute bearing from player forward look to incoming car for the 3D watch chevron
       const carAngle = Math.atan2(-(this.summonPos.x - this.position.x), -(this.summonPos.z - this.position.z));
@@ -4005,11 +4193,14 @@ export class SkylineEngine {
       while (rel < -Math.PI) rel += Math.PI * 2;
       this.summonBearingDeg = -THREE.MathUtils.radToDeg(rel);
 
-      if (dist3D < 0.85) {
+      if (dist3D < 0.95) {
         this.parkedPos.copy(this.summonDest);
         this.landedYaw = this.summonMesh.rotation.y;
         this.rebuildParkedVehicle();
-        if (this.parkedVehicleMesh) this.parkedVehicleMesh.rotation.y = this.landedYaw;
+        if (this.parkedVehicleMesh) {
+          this.parkedVehicleMesh.visible = this.mode === 'onfoot';
+          this.parkedVehicleMesh.rotation.y = this.landedYaw;
+        }
         this.summonMesh.traverse((obj) => {
           if ((obj as THREE.Mesh).isMesh) {
             const m = obj as THREE.Mesh;
@@ -4021,6 +4212,7 @@ export class SkylineEngine {
         this.scene.remove(this.summonMesh);
         this.summonMesh = null;
         this.summonStatus = 'ready';
+        this.summonPhase = 'climb';
         this.summonDist = 0;
         this.summonCooldown = 4.0;
         this.audio.playTurbineSpinDown();
@@ -4232,6 +4424,8 @@ export class SkylineEngine {
       autopilotEtaSec: Math.round(this.autopilotEtaSec),
       watchState,
       showDriverHands: this.mode === 'playing' && this.cameraMode === 'cockpit' && this.seat === 'driver',
+      camLocalPos: this.mode === 'playing' && this.cameraMode === 'cockpit' ? this.camera.position : undefined,
+      camLocalQuat: this.mode === 'playing' && this.cameraMode === 'cockpit' ? this.camera.quaternion : undefined,
       rainIntensity: this.rainAmt,
     });
 

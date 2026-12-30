@@ -35,6 +35,8 @@ import { TerminalModal } from './components/TerminalModal';
 import { WardrobeModal } from './components/WardrobeModal';
 import { NavModal } from './components/NavModal';
 import { DeskPcOverlay } from './components/DeskPcOverlay';
+import { CitySpotModal } from './components/CitySpotModal';
+import type { CitySpotInfo } from './game/citySpots';
 
 const INITIAL_HUD: HudSnapshot = {
   mode: 'title',
@@ -151,6 +153,10 @@ const INITIAL_HUD: HudSnapshot = {
   pcUptimeSec: 0,
   pcGpuLoad: 0,
   pcLogs: [],
+  bankBalance: 0,
+  bankInterestAccrued: 0,
+  nearSpot: null,
+  sprintBuffSec: 0,
 };
 
 function formatTime(sec: number): string {
@@ -200,6 +206,7 @@ export default function App() {
   const [wardrobeOpen, setWardrobeOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [taxiMenuOpen, setTaxiMenuOpen] = useState(false);
+  const [activeSpot, setActiveSpot] = useState<CitySpotInfo | null>(null);
   const [titlePanel, setTitlePanel] = useState<'main' | 'new' | 'load'>('main');
   const [confirmOverwriteSlot, setConfirmOverwriteSlot] = useState<(1 | 2 | 3) | null>(null);
   const [isTouch, setIsTouch] = useState(false);
@@ -240,6 +247,7 @@ export default function App() {
         setWardrobeOpen(false);
         setNavOpen(false);
         setTaxiMenuOpen(false);
+        setActiveSpot(null);
         setActiveSheet('none');
       }
     };
@@ -262,11 +270,14 @@ export default function App() {
       } else if (hud.nearTerminal) {
         setActiveSheet('none');
         engineRef.current?.openDeskPc();
+      } else if (hud.nearSpot) {
+        setActiveSheet('none');
+        setActiveSpot(hud.nearSpot);
       }
     };
     window.addEventListener('keydown', onInteractKey);
     return () => window.removeEventListener('keydown', onInteractKey);
-  }, [hud.mode, hud.nearTerminal, hud.nearWardrobe, hud.wakingUp, hud.pcFocused]);
+  }, [hud.mode, hud.nearTerminal, hud.nearWardrobe, hud.nearSpot, hud.wakingUp, hud.pcFocused]);
 
   const getMinimapData = useCallback((): MinimapData | null => {
     return engineRef.current ? engineRef.current.getMinimapData() : null;
@@ -287,7 +298,7 @@ export default function App() {
         ? 'Phantom-GT'
         : 'Spectre V1';
 
-  const anyModalOpen = terminalOpen || wardrobeOpen || navOpen || taxiMenuOpen || hud.pcFocused;
+  const anyModalOpen = terminalOpen || wardrobeOpen || navOpen || taxiMenuOpen || activeSpot !== null || hud.pcFocused;
   const isDriver = hud.mode === 'playing' && hud.seat === 'driver';
   const isPassenger = hud.mode === 'playing' && hud.seat !== 'driver';
 
@@ -635,10 +646,22 @@ export default function App() {
               {/* Credits / Streak / Shards */}
               <div className="text-[11px] font-display tabular-nums text-white whitespace-nowrap">
                 <span className="font-semibold text-amber-300">{hud.credits.toLocaleString()} CR</span>
+                {hud.bankBalance > 0 && (
+                  <>
+                    <span aria-hidden="true" className="mx-1.5 text-white/35">·</span>
+                    <span className="text-sky-300">B {hud.bankBalance.toLocaleString()}</span>
+                  </>
+                )}
                 <span aria-hidden="true" className="mx-1.5 text-white/35">·</span>
                 <span>{hud.streak}x</span>
                 <span aria-hidden="true" className="mx-1.5 text-white/35">·</span>
                 <span className="text-emerald-300">{hud.shardsCollected}/{hud.shardsTotal}</span>
+                {hud.sprintBuffSec > 0 && (
+                  <>
+                    <span aria-hidden="true" className="mx-1.5 text-white/35">·</span>
+                    <span className="text-cyan-300">⚡{hud.sprintBuffSec}s</span>
+                  </>
+                )}
               </div>
 
               {/* Active Mode / Vehicle Line */}
@@ -836,6 +859,20 @@ export default function App() {
                   </button>
                 )}
 
+                {hud.mode === 'onfoot' && hud.nearSpot && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveSheet('none');
+                      setActiveSpot(hud.nearSpot);
+                    }}
+                    className="font-display px-4 py-2 rounded-lg text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                    style={{ backgroundColor: hud.nearSpot.accentCss }}
+                  >
+                    {`ENTER ${hud.nearSpot.name} [E/TAP]`}
+                  </button>
+                )}
+
                 {hud.mode === 'onfoot' && hud.nearSummonedTaxi && (
                   <button
                     type="button"
@@ -947,6 +984,21 @@ export default function App() {
                 engineRef.current?.stepBackFromDeskPc();
                 setTerminalOpen(true);
               }}
+            />
+          )}
+
+          {/* Interactive Street-Level City Spot Modal (Supermarket, Bank, Cafe, Clinic) */}
+          {activeSpot && (
+            <CitySpotModal
+              spot={activeSpot}
+              credits={hud.credits}
+              bankBalance={hud.bankBalance}
+              bankInterestAccrued={hud.bankInterestAccrued}
+              onClose={() => setActiveSpot(null)}
+              onBuyItem={(item) => engineRef.current?.buyCitySpotItem(item)}
+              onBankDeposit={(amt) => engineRef.current?.bankDeposit(amt)}
+              onBankWithdraw={(amt) => engineRef.current?.bankWithdraw(amt)}
+              onClaimInterest={() => engineRef.current?.claimBankInterest()}
             />
           )}
 

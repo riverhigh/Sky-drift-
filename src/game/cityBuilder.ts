@@ -3,6 +3,7 @@ import type { BuildingCollider, DynamicLightingState, LandingPadInfo, MinimapBui
 import { LIGHTING_CONFIGS } from './types';
 import type { CityTextures } from './textures';
 import { buildAeroTaxiMesh, spinVehicleRotors } from './vehicles';
+import { CITY_SPOT_ITEMS, getCitySpotAccent, type CitySpotInfo, type CitySpotKind } from './citySpots';
 
 export interface TrafficAgent {
   curve: THREE.CatmullRomCurve3;
@@ -97,6 +98,7 @@ export interface CityWorld {
   shardPositions: THREE.Vector3[];
   holoGlobeGroup: THREE.Group;
   traffic: TrafficAgent[];
+  spots: CitySpotInfo[];
   applyLighting: (tod: TimeOfDay) => void;
   applyDynamicLighting: (state: DynamicLightingState) => void;
   update: (
@@ -1687,7 +1689,7 @@ export function buildCityWorld(
     axis === 'x' ? (dir > 0 ? -Math.PI * 0.5 : Math.PI * 0.5) : dir > 0 ? Math.PI : 0;
 
   const activeRoadIndices = [1, 2, 3, 4, 5, 6, 7, 8, 9]; // [-592..+592] strictly on road lanes, clear of SAFE-01
-  const totalGroundCars = 64;
+  const totalGroundCars = 112;
   const archetypeCounts: [number, number, number] = [0, 0, 0];
 
   for (let i = 0; i < totalGroundCars; i++) {
@@ -1697,7 +1699,7 @@ export function buildCityWorld(
     const dir: 1 | -1 = Math.floor(i / 2) % 2 === 0 ? 1 : -1;
     const roadIdx = activeRoadIndices[i % activeRoadIndices.length];
     const laneCoord = lanePosFor(axis, roadIdx, dir);
-    const along = -560 + ((i * 173) % 1120);
+    const along = -560 + ((i * 127) % 1120);
     // Center height yields ~0.56m–0.86m clear ground-effect gap under hull bottom (-0.22 local)
     const baseHoverY = 0.78 + rng() * 0.3;
     const phase = rng() * Math.PI * 2;
@@ -2287,6 +2289,455 @@ export function buildCityWorld(
     updateTraffic(0.08);
   }
 
+  // ------------------------------------------------------------------
+  // 10. Instanced Sidewalk-Only NPC Pedestrians (160 Animated Citizens!)
+  //     Strictly confined to raised concrete block sidewalk perimeters (y = 0.28)
+  // ------------------------------------------------------------------
+  interface SidewalkLoop {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    isLine?: boolean; // single straight sidewalk segment (e.g. Safe House south apron)
+  }
+  const sidewalkLoops: SidewalkLoop[] = [];
+  for (const cell of cells) {
+    if (Math.abs(cell.bx) > 3 || Math.abs(cell.bz) > 3) continue;
+    if (cell.bx === 0 && cell.bz === 0) {
+      // Safe House block: walk strictly along open south sidewalk edge outside the lobby arch
+      sidewalkLoops.push({
+        minX: cell.usableMinX + 4,
+        maxX: cell.usableMaxX - 4,
+        minZ: 121.6,
+        maxZ: 121.6,
+        isLine: true,
+      });
+      continue;
+    }
+    // Outer ring 1.5m outside [usableMin..usableMax], still 1.5m inside curb edge (padMesh ±3m)
+    sidewalkLoops.push({
+      minX: cell.usableMinX - 1.5,
+      maxX: cell.usableMaxX + 1.5,
+      minZ: cell.usableMinZ - 1.5,
+      maxZ: cell.usableMaxZ + 1.5,
+    });
+  }
+
+  interface StreetNpc {
+    loopIdx: number;
+    edge: 0 | 1 | 2 | 3; // 0: +X along minZ, 1: +Z along maxX, 2: -X along maxZ, 3: -Z along minX
+    dir: 1 | -1; // clockwise (+1) or counter-clockwise (-1)
+    t: number; // 0..1 along current edge
+    speed: number;
+    phase: number;
+    scaleY: number;
+    x: number;
+    z: number;
+    yaw: number;
+  }
+
+  const NPC_COUNT = 160;
+  const SIDEWALK_Y = 0.28;
+  const streetNpcs: StreetNpc[] = [];
+  for (let i = 0; i < NPC_COUNT; i++) {
+    const loopIdx = i % sidewalkLoops.length;
+    const loop = sidewalkLoops[loopIdx];
+    const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
+    const edge = (loop.isLine ? (dir > 0 ? 0 : 2) : (i % 4)) as 0 | 1 | 2 | 3;
+    const t = rng();
+    const speed = 1.45 + rng() * 0.9;
+    const phase = rng() * Math.PI * 2;
+    const scaleY = 0.92 + rng() * 0.14;
+    streetNpcs.push({ loopIdx, edge, dir, t, speed, phase, scaleY, x: 0, z: 0, yaw: 0 });
+  }
+
+  const npcTorsoGeom = new THREE.CapsuleGeometry(0.165, 0.34, 4, 8);
+  const npcHeadGeom = new THREE.SphereGeometry(0.12, 8, 8);
+  const npcHairGeom = new THREE.SphereGeometry(0.128, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.56);
+  const npcLegGeom = new THREE.CapsuleGeometry(0.068, 0.58, 4, 6).translate(0, -0.32, 0);
+  const npcArmGeom = new THREE.CapsuleGeometry(0.048, 0.42, 4, 6).translate(0, -0.22, 0);
+
+  const npcTorsoMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.08 });
+  const npcSkinMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.65, metalness: 0.02 });
+  const npcHairMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0.04 });
+  const npcLegMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.76, metalness: 0.06 });
+  const npcArmMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.06 });
+
+  const makeNpcInst = (geom: THREE.BufferGeometry, mat: THREE.Material) => {
+    const inst = new THREE.InstancedMesh(geom, mat, NPC_COUNT);
+    inst.frustumCulled = false;
+    inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    root.add(inst);
+    return inst;
+  };
+  const npcTorsos = makeNpcInst(npcTorsoGeom, npcTorsoMat);
+  const npcHeads = makeNpcInst(npcHeadGeom, npcSkinMat);
+  const npcHairs = makeNpcInst(npcHairGeom, npcHairMat);
+  const npcLegL = makeNpcInst(npcLegGeom, npcLegMat);
+  const npcLegR = makeNpcInst(npcLegGeom, npcLegMat);
+  const npcArmL = makeNpcInst(npcArmGeom, npcArmMat);
+  const npcArmR = makeNpcInst(npcArmGeom, npcArmMat);
+
+  const shirtPalette = [0x334155, 0x0f766e, 0x1d4ed8, 0x7c2d12, 0x6d28d9, 0xbe123c, 0xcbd5e1, 0x475569, 0xd97706];
+  const pantsPalette = [0x1e293b, 0x0f172a, 0x334155, 0x3b2f2f, 0x1f2937];
+  const skinPalette = [0xe8c4a8, 0xd8a987, 0xbd8964, 0x9c6a49, 0x704832];
+  const hairPalette = [0x111827, 0x292524, 0x451a03, 0x78350f, 0x6b7280];
+
+  for (let i = 0; i < NPC_COUNT; i++) {
+    const shirtHex = shirtPalette[i % shirtPalette.length];
+    _instColor.setHex(shirtHex);
+    npcTorsos.setColorAt(i, _instColor);
+    npcArmL.setColorAt(i, _instColor);
+    npcArmR.setColorAt(i, _instColor);
+    _instColor.setHex(pantsPalette[(i * 3) % pantsPalette.length]);
+    npcLegL.setColorAt(i, _instColor);
+    npcLegR.setColorAt(i, _instColor);
+    _instColor.setHex(skinPalette[(i * 7) % skinPalette.length]);
+    npcHeads.setColorAt(i, _instColor);
+    _instColor.setHex(hairPalette[(i * 5) % hairPalette.length]);
+    npcHairs.setColorAt(i, _instColor);
+  }
+  [npcTorsos, npcArmL, npcArmR, npcLegL, npcLegR, npcHeads, npcHairs].forEach((inst) => {
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+  });
+
+  const _npcBase = new THREE.Matrix4();
+  const _npcOff = new THREE.Matrix4();
+  const _npcChild = new THREE.Matrix4();
+  const _npcQuat = new THREE.Quaternion();
+  const _npcPos = new THREE.Vector3();
+  const _npcScale = new THREE.Vector3(1, 1, 1);
+  const _npcEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  const updateSidewalkNpcs = (dt: number, elapsed: number) => {
+    for (let i = 0; i < streetNpcs.length; i++) {
+      const n = streetNpcs[i];
+      const loop = sidewalkLoops[n.loopIdx];
+      const w = Math.max(1, loop.maxX - loop.minX);
+      const d = Math.max(1, loop.maxZ - loop.minZ);
+      const edgeLen = loop.isLine ? w : n.edge === 0 || n.edge === 2 ? w : d;
+
+      n.t += (n.speed * dt) / edgeLen;
+      if (n.t >= 1) {
+        n.t -= 1;
+        if (loop.isLine) {
+          n.dir = n.dir > 0 ? -1 : 1;
+        } else {
+          n.edge = ((n.edge + n.dir + 4) % 4) as 0 | 1 | 2 | 3;
+        }
+      }
+
+      if (loop.isLine) {
+        const u = n.dir > 0 ? n.t : 1 - n.t;
+        n.x = loop.minX + u * w;
+        n.z = loop.minZ;
+        n.yaw = n.dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+      } else {
+        const u = n.dir > 0 ? n.t : 1 - n.t;
+        if (n.edge === 0) {
+          n.x = loop.minX + u * w;
+          n.z = loop.minZ;
+          n.yaw = n.dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+        } else if (n.edge === 1) {
+          n.x = loop.maxX;
+          n.z = loop.minZ + u * d;
+          n.yaw = n.dir > 0 ? 0 : Math.PI;
+        } else if (n.edge === 2) {
+          n.x = loop.maxX - u * w;
+          n.z = loop.maxZ;
+          n.yaw = n.dir > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+        } else {
+          n.x = loop.minX;
+          n.z = loop.maxZ - u * d;
+          n.yaw = n.dir > 0 ? Math.PI : 0;
+        }
+      }
+
+      const stride = elapsed * (n.speed * 3.1) + n.phase;
+      const swing = Math.sin(stride);
+      const bob = Math.abs(swing) * 0.035;
+      const s = n.scaleY;
+
+      // Base transform at feet on exact sidewalk surface (y = 0.28)
+      _npcEuler.set(0, n.yaw, 0);
+      _npcQuat.setFromEuler(_npcEuler);
+      _npcPos.set(n.x, SIDEWALK_Y + bob, n.z);
+      _npcScale.set(s, s, s);
+      _npcBase.compose(_npcPos, _npcQuat, _npcScale);
+
+      // Torso
+      _npcOff.makeTranslation(0, 1.15, 0);
+      _npcChild.multiplyMatrices(_npcBase, _npcOff);
+      npcTorsos.setMatrixAt(i, _npcChild);
+
+      // Head & Hair
+      _npcOff.makeTranslation(0, 1.63, 0);
+      _npcChild.multiplyMatrices(_npcBase, _npcOff);
+      npcHeads.setMatrixAt(i, _npcChild);
+
+      _npcOff.makeTranslation(0, 1.65, -0.01);
+      _npcChild.multiplyMatrices(_npcBase, _npcOff);
+      npcHairs.setMatrixAt(i, _npcChild);
+
+      // Legs (opposite swing)
+      _npcEuler.set(swing * 0.48, 0, 0);
+      _npcQuat.setFromEuler(_npcEuler);
+      _npcPos.set(-0.1, 0.78, 0);
+      _npcScale.set(1, 1, 1);
+      _npcOff.compose(_npcPos, _npcQuat, _npcScale);
+      _npcChild.multiplyMatrices(_npcBase, _npcOff);
+      npcLegL.setMatrixAt(i, _npcChild);
+
+      _npcEuler.set(-swing * 0.48, 0, 0);
+      _npcQuat.setFromEuler(_npcEuler);
+      _npcPos.set(0.1, 0.78, 0);
+      _npcOff.compose(_npcPos, _npcQuat, _npcScale);
+      _npcChild.multiplyMatrices(_npcBase, _npcOff);
+      npcLegR.setMatrixAt(i, _npcChild);
+
+      // Arms (natural counter-swing opposite legs)
+      _npcEuler.set(-swing * 0.42, 0, 0);
+      _npcQuat.setFromEuler(_npcEuler);
+      _npcPos.set(-0.22, 1.32, 0);
+      _npcOff.compose(_npcPos, _npcQuat, _npcScale);
+      _npcChild.multiplyMatrices(_npcBase, _npcOff);
+      npcArmL.setMatrixAt(i, _npcChild);
+
+      _npcEuler.set(swing * 0.42, 0, 0);
+      _npcQuat.setFromEuler(_npcEuler);
+      _npcPos.set(0.22, 1.32, 0);
+      _npcOff.compose(_npcPos, _npcQuat, _npcScale);
+      _npcChild.multiplyMatrices(_npcBase, _npcOff);
+      npcArmR.setMatrixAt(i, _npcChild);
+    }
+
+    npcTorsos.instanceMatrix.needsUpdate = true;
+    npcHeads.instanceMatrix.needsUpdate = true;
+    npcHairs.instanceMatrix.needsUpdate = true;
+    npcLegL.instanceMatrix.needsUpdate = true;
+    npcLegR.instanceMatrix.needsUpdate = true;
+    npcArmL.instanceMatrix.needsUpdate = true;
+    npcArmR.instanceMatrix.needsUpdate = true;
+  };
+  updateSidewalkNpcs(0, 0);
+
+  // ------------------------------------------------------------------
+  // 11. Interactive Street-Level City Spots (Supermarket, Bank, Cafe, Clinic)
+  //     Anchored strictly on verified open sidewalk frontages facing avenues!
+  // ------------------------------------------------------------------
+  const makeSpotSignTexture = (title: string, subtitle: string, accentCss: string): THREE.CanvasTexture => {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 128;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#070e1a';
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.strokeStyle = accentCss;
+    ctx.lineWidth = 6;
+    ctx.strokeRect(5, 5, 502, 118);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = accentCss;
+    ctx.font = '700 46px Oxanium, system-ui, sans-serif';
+    ctx.fillText(title, 256, 52);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '600 22px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillText(subtitle, 256, 94);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  interface SpotPlacement {
+    id: string;
+    kind: CitySpotKind;
+    name: string;
+    subtitle: string;
+    bx: number;
+    bz: number;
+    face: 'north' | 'south' | 'east' | 'west';
+  }
+
+  const spotPlacements: SpotPlacement[] = [
+    {
+      id: 'nova-mart',
+      kind: 'supermarket',
+      name: 'NOVA MART',
+      subtitle: '24/7 Supermarket · Snacks & Cells',
+      bx: 0,
+      bz: 1,
+      face: 'north', // Directly across south street from AEGIS SAFE-01!
+    },
+    {
+      id: 'aethel-bank',
+      kind: 'bank',
+      name: 'AETHEL BANK',
+      subtitle: 'Vault Deposits · +5% Daily Yield',
+      bx: 1,
+      bz: 0,
+      face: 'west', // Directly across east street from AEGIS SAFE-01!
+    },
+    {
+      id: 'kinetic-ramen',
+      kind: 'cafe',
+      name: 'KINETIC RAMEN',
+      subtitle: 'Street Cafe · Espresso & Noodles',
+      bx: -1,
+      bz: 0,
+      face: 'east', // Facing Central Park canal boulevard!
+    },
+    {
+      id: 'helix-clinic',
+      kind: 'clinic',
+      name: 'HELIX CLINIC',
+      subtitle: 'Bio-Clinic · Recharge & Stims',
+      bx: 0,
+      bz: -1,
+      face: 'south', // Directly across north street from AEGIS SAFE-01!
+    },
+    {
+      id: 'apex-express',
+      kind: 'supermarket',
+      name: 'APEX EXPRESS',
+      subtitle: 'Corner Market · Energy & Ammo',
+      bx: -1,
+      bz: 1,
+      face: 'north',
+    },
+    {
+      id: 'solara-trust',
+      kind: 'bank',
+      name: 'SOLARA TRUST',
+      subtitle: 'City Bank Branch & ATM',
+      bx: 1,
+      bz: 1,
+      face: 'north',
+    },
+  ];
+
+  const spots: CitySpotInfo[] = [];
+  const spotRings: THREE.Mesh[] = [];
+  const shopShellMat = new THREE.MeshStandardMaterial({ color: 0x162030, roughness: 0.56, metalness: 0.42 });
+  const shopGlassMat = new THREE.MeshStandardMaterial({ color: 0x0f2538, roughness: 0.14, metalness: 0.85, transparent: true, opacity: 0.78 });
+  const shopFloorMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72, metalness: 0.14 });
+
+  for (const sp of spotPlacements) {
+    const cell = cellMap.get(`${sp.bx},${sp.bz}`);
+    if (!cell || !cell.building) continue;
+    const b = cell.building;
+    const acc = getCitySpotAccent(sp.kind);
+
+    let sx = b.cx;
+    let sz = b.cz;
+    let rotY = 0;
+    let ix = b.cx;
+    let iz = b.cz;
+
+    if (sp.face === 'north') {
+      sz = b.minZ - 3.6;
+      rotY = Math.PI; // local +Z faces -Z (north toward avenue)
+      ix = sx;
+      iz = sz - 4.4;
+    } else if (sp.face === 'south') {
+      sz = b.maxZ + 3.6;
+      rotY = 0; // local +Z faces +Z (south toward avenue)
+      ix = sx;
+      iz = sz + 4.4;
+    } else if (sp.face === 'east') {
+      sx = b.maxX + 3.6;
+      rotY = Math.PI * 0.5;
+      ix = sx + 4.4;
+      iz = sz;
+    } else {
+      sx = b.minX - 3.6;
+      rotY = -Math.PI * 0.5;
+      ix = sx - 4.4;
+      iz = sz;
+    }
+
+    const kiosk = new THREE.Group();
+    kiosk.position.set(sx, SIDEWALK_Y, sz);
+    kiosk.rotation.y = rotY;
+
+    const accentMat = new THREE.MeshStandardMaterial({
+      color: acc.hex,
+      emissive: acc.hex,
+      emissiveIntensity: 0.68,
+      roughness: 0.3,
+      metalness: 0.25,
+      toneMapped: true,
+    });
+
+    const baseSlab = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.22, 6.2), shopFloorMat);
+    baseSlab.position.set(0, 0.11, 0);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(10.8, 4.4, 5.2), shopShellMat);
+    body.position.set(0, 2.3, -0.2);
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(9.2, 2.8, 0.25), shopGlassMat);
+    glass.position.set(0, 1.85, 2.42);
+    const interiorGlow = new THREE.Mesh(
+      new THREE.PlaneGeometry(8.8, 2.5),
+      new THREE.MeshStandardMaterial({
+        color: acc.hex,
+        emissive: acc.hex,
+        emissiveIntensity: 0.28,
+        roughness: 0.6,
+        toneMapped: true,
+      })
+    );
+    interiorGlow.position.set(0, 1.85, 2.15);
+    const awning = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.32, 2.4), shopShellMat);
+    awning.position.set(0, 3.65, 3.0);
+    awning.rotation.x = 0.12;
+    const awningTrim = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.14, 0.16), accentMat);
+    awningTrim.position.set(0, 3.48, 4.18);
+
+    const signTex = makeSpotSignTexture(sp.name, sp.subtitle, acc.css);
+    const signMat = new THREE.MeshStandardMaterial({
+      map: signTex,
+      emissiveMap: signTex,
+      emissive: new THREE.Color(0xffffff),
+      emissiveIntensity: 0.72,
+      roughness: 0.32,
+      toneMapped: true,
+    });
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(9.8, 2.2), signMat);
+    sign.position.set(0, 5.2, 2.48);
+    const signBack = new THREE.Mesh(new THREE.BoxGeometry(10.2, 2.5, 0.35), shopShellMat);
+    signBack.position.set(0, 5.2, 2.26);
+
+    kiosk.add(baseSlab, body, glass, interiorGlow, awning, awningTrim, signBack, sign);
+    root.add(kiosk);
+
+    // Subtle pulsing interact ring flush on the sidewalk right outside the door
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: acc.hex,
+      emissive: acc.hex,
+      emissiveIntensity: 0.72,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      toneMapped: true,
+    });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(1.75, 2.2, 32), ringMat);
+    ring.rotation.x = -Math.PI * 0.5;
+    ring.position.set(ix, SIDEWALK_Y + 0.05, iz);
+    root.add(ring);
+    spotRings.push(ring);
+
+    spots.push({
+      id: sp.id,
+      kind: sp.kind,
+      name: sp.name,
+      subtitle: sp.subtitle,
+      accentCss: acc.css,
+      accentHex: acc.hex,
+      position: { x: ix, y: SIDEWALK_Y, z: iz },
+      interactRadius: 7.5,
+      items: CITY_SPOT_ITEMS[sp.kind],
+    });
+  }
+
   const update = (
     dt: number,
     elapsed: number,
@@ -2299,6 +2750,12 @@ export function buildCityWorld(
     holoRing.rotation.z = elapsed * 0.35;
     updateTraffic(dt);
     updateGroundTraffic(dt, elapsed);
+    updateSidewalkNpcs(dt, elapsed);
+    for (let i = 0; i < spotRings.length; i++) {
+      const sr = spotRings[i];
+      const pulse = 1 + Math.sin(elapsed * 2.8 + i * 1.1) * 0.08;
+      sr.scale.set(pulse, 1, pulse);
+    }
 
     for (let i = 0; i < cloudPlanes.length; i++) {
       const cp = cloudPlanes[i];
@@ -2370,6 +2827,7 @@ export function buildCityWorld(
     shardPositions,
     holoGlobeGroup,
     traffic,
+    spots,
     applyLighting,
     applyDynamicLighting,
     update,

@@ -39,6 +39,8 @@ export interface CockpitRig {
     autopilotEtaSec?: number;
     watchState?: HoloWatchState;
     showDriverHands?: boolean;
+    camLocalPos?: THREE.Vector3;
+    camLocalQuat?: THREE.Quaternion;
     rainIntensity?: number;
   }) => void;
   dispose: () => void;
@@ -1084,12 +1086,12 @@ export function createCockpitRig(
   yokeLeftSocket.rotation.set(-0.08, -0.10, Math.PI * 0.46);
   carWheel.add(yokeLeftSocket);
 
-  // Raised watch-inspection pose centered directly under the hologram panel bottom-edge,
-  // with local +Z wrist angled from the left and dorsal watch face tilted upward toward the eye & cone.
+  // Raised watch-inspection pose held slightly closer & above the steering yoke rim
+  // so it never clips the wheel and stays aligned below the floating hologram bottom-edge.
   const leftWatchSocket = new THREE.Object3D();
   leftWatchSocket.rotation.order = 'YXZ';
-  leftWatchSocket.position.set(-0.39, 0.035, -0.50);
-  leftWatchSocket.rotation.set(0.06, -1.48, -0.28);
+  leftWatchSocket.position.set(-0.402, 0.068, -0.455);
+  leftWatchSocket.rotation.set(0.08, -1.48, -0.28);
   carGroup.add(leftWatchSocket);
 
   const mountHandsOnYoke = () => {
@@ -1740,15 +1742,25 @@ export function createCockpitRig(
   const bikeArmL = buildArmRig(bikePilotBody, -0.24, -0.34, 0.04, -1);
   const bikeArmR = buildArmRig(bikePilotBody, 0.24, -0.34, 0.04, 1);
   bikeGroup.add(bikePilotBody);
+  const bikeLeftSocket = new THREE.Object3D();
+  bikeLeftSocket.position.set(-0.45, 0.03, 0.16);
+  bikeLeftSocket.rotation.set(0.16, 0.46, -0.18);
+  bikeBars.add(bikeLeftSocket);
+  const bikeWatchHandWrap = new THREE.Group();
+  let bikeLeftWatchMesh: THREE.Group = createPlayerHands(currentSuitTier, 'left', 'watch', { omitSleeve: true, cockpitGlove: false });
   const mountBikeHands = () => {
-    bikeLeftHand.position.set(-0.45, 0.03, 0.16);
-    bikeLeftHand.rotation.set(0.16, 0.46, -0.18);
-    bikeLeftHand.scale.setScalar(0.92);
-    attachCockpitWatch(bikeLeftHand, bikeWatchHW);
+    bikeLeftHand.visible = true;
+    bikeLeftWatchMesh.visible = false;
+    bikeWatchHandWrap.position.set(-0.45, 0.03, 0.16);
+    bikeWatchHandWrap.rotation.set(0.16, 0.46, -0.18);
+    bikeWatchHandWrap.scale.setScalar(0.92);
+    bikeWatchHandWrap.add(bikeLeftHand, bikeLeftWatchMesh);
+    attachCockpitWatch(bikeWatchHandWrap, bikeWatchHW);
+    bikeGroup.add(bikeWatchHandWrap);
     bikeRightHand.position.set(0.45, 0.03, 0.16);
     bikeRightHand.rotation.set(0.16, -0.46, 0.18);
     bikeRightHand.scale.setScalar(0.92);
-    bikeBars.add(bikeLeftHand, bikeRightHand);
+    bikeBars.add(bikeRightHand);
   };
   mountBikeHands();
 
@@ -2211,16 +2223,20 @@ export function createCockpitRig(
     disposeObject3D(yokeRightHand);
     disposeObject3D(throttleHand);
     disposeObject3D(bikeLeftHand);
+    disposeObject3D(bikeLeftWatchMesh);
     disposeObject3D(bikeRightHand);
     yokeLeftHand.remove(leftGripMesh, leftWatchMesh);
     carGroup.remove(yokeLeftHand, throttleHand);
     carWheel.remove(yokeRightHand);
-    bikeBars.remove(bikeLeftHand, bikeRightHand);
+    bikeWatchHandWrap.remove(bikeLeftHand, bikeLeftWatchMesh);
+    bikeGroup.remove(bikeWatchHandWrap);
+    bikeBars.remove(bikeRightHand);
     leftGripMesh = createPlayerHands(currentSuitTier, 'left', 'grip', { omitSleeve: true, cockpitGlove: false });
     leftWatchMesh = createPlayerHands(currentSuitTier, 'left', 'watch', { omitSleeve: true, cockpitGlove: false });
     yokeRightHand = createPlayerHands(currentSuitTier, 'right', 'grip', { omitSleeve: true, cockpitGlove: false });
     throttleHand = createPlayerHands(currentSuitTier, 'right', 'grip', { omitSleeve: true, cockpitGlove: false });
     bikeLeftHand = createPlayerHands(currentSuitTier, 'left', 'grip', { omitSleeve: true, cockpitGlove: false });
+    bikeLeftWatchMesh = createPlayerHands(currentSuitTier, 'left', 'watch', { omitSleeve: true, cockpitGlove: false });
     bikeRightHand = createPlayerHands(currentSuitTier, 'right', 'grip', { omitSleeve: true, cockpitGlove: false });
     mountHandsOnYoke();
     mountBikeHands();
@@ -2283,6 +2299,11 @@ export function createCockpitRig(
   const _watchQuat = new THREE.Quaternion();
   const _tmpInvMat = new THREE.Matrix4();
   const _tmpWorldMat = new THREE.Matrix4();
+  const _drvWatchLocalPos = new THREE.Vector3(0.058, -0.236, -0.422);
+  const _drvWatchLocalQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.08, -1.48, -0.28, 'YXZ'));
+  const _bikeWatchLocalPos = new THREE.Vector3(0.062, -0.252, -0.475);
+  const _bikeWatchLocalQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.06, -1.48, -0.28, 'YXZ'));
+  let bikeWatchBlend = 0;
   const triggerCannonFlash = (): void => {
     cannonFlashTimer = 0.09;
   };
@@ -2311,6 +2332,8 @@ export function createCockpitRig(
     autopilotEtaSec = 0,
     watchState,
     showDriverHands = true,
+    camLocalPos,
+    camLocalQuat,
     rainIntensity = 0,
   }) => {
     if (watchState) {
@@ -2401,8 +2424,15 @@ export function createCockpitRig(
         _tmpWorldMat.multiplyMatrices(_tmpInvMat, yokeLeftSocket.matrixWorld);
         _tmpWorldMat.decompose(_yokePos, _yokeQuat, _ikTarget);
 
-        _watchPos.copy(leftWatchSocket.position);
-        _watchQuat.copy(leftWatchSocket.quaternion);
+        if (camLocalPos && camLocalQuat) {
+          // Lock raised driving watch cleanly in driver camera space (just like on-foot!),
+          // pulled slightly closer & higher so it clears the steering yoke and stays under the hologram!
+          _watchPos.copy(_drvWatchLocalPos).applyQuaternion(camLocalQuat).add(camLocalPos);
+          _watchQuat.copy(camLocalQuat).multiply(_drvWatchLocalQuat);
+        } else {
+          _watchPos.copy(leftWatchSocket.position);
+          _watchQuat.copy(leftWatchSocket.quaternion);
+        }
 
         yokeLeftHand.position.lerpVectors(_yokePos, _watchPos, leftWatchBlend);
         yokeLeftHand.quaternion.slerpQuaternions(_yokeQuat, _watchQuat, leftWatchBlend);
@@ -2496,13 +2526,35 @@ export function createCockpitRig(
     if (bikeGroup.visible) {
       bikeBars.rotation.z = smoothSteer * 0.42;
       bikeBars.rotation.x = smoothThrottle * 0.08;
-      bikeLeftHand.visible = showDriverHands;
+      bikeWatchHandWrap.visible = showDriverHands;
       bikeRightHand.visible = showDriverHands;
       bikePilotBody.visible = showDriverHands;
-      if (showDriverHands) {
+      if (!showDriverHands) {
+        bikeWatchBlend = 0;
+      } else {
+        bikeWatchBlend = THREE.MathUtils.damp(bikeWatchBlend, watchState?.open ? 1 : 0, 8.5, dt);
+        bikeLeftHand.visible = bikeWatchBlend < 0.45;
+        bikeLeftWatchMesh.visible = bikeWatchBlend >= 0.45;
+
+        bikeGroup.updateMatrixWorld(true);
+        _tmpInvMat.copy(bikeGroup.matrixWorld).invert();
+        _tmpWorldMat.multiplyMatrices(_tmpInvMat, bikeLeftSocket.matrixWorld);
+        _tmpWorldMat.decompose(_yokePos, _yokeQuat, _ikTarget);
+
+        if (camLocalPos && camLocalQuat) {
+          _watchPos.copy(_bikeWatchLocalPos).applyQuaternion(camLocalQuat).add(camLocalPos);
+          _watchQuat.copy(camLocalQuat).multiply(_bikeWatchLocalQuat);
+        } else {
+          _watchPos.copy(leftWatchSocket.position);
+          _watchQuat.copy(leftWatchSocket.quaternion);
+        }
+
+        bikeWatchHandWrap.position.lerpVectors(_yokePos, _watchPos, bikeWatchBlend);
+        bikeWatchHandWrap.quaternion.slerpQuaternions(_yokeQuat, _watchQuat, bikeWatchBlend);
+
         bikeGroup.updateMatrixWorld(true);
         _ikWristAnchor.set(0, -0.004, 0.082);
-        bikeLeftHand.localToWorld(_ikWristAnchor);
+        bikeWatchHandWrap.localToWorld(_ikWristAnchor);
         bikePilotBody.worldToLocal(_ikWristAnchor);
         solveArmIK(bikeArmL, _ikWristAnchor);
 

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { PcAppId, PcLogEntry, PcState, PcThrottleMode } from './deskPc';
+import type { CitySpotInfo } from './citySpots';
 
 export type TimeOfDay = 'dusk' | 'sunset' | 'day';
 
@@ -455,6 +456,10 @@ export interface HudSnapshot {
   pcUptimeSec: number;
   pcGpuLoad: number;
   pcLogs: PcLogEntry[];
+  bankBalance: number;
+  bankInterestAccrued: number;
+  nearSpot: CitySpotInfo | null;
+  sprintBuffSec: number;
 }
 
 export interface SaveSlotMeta {
@@ -492,6 +497,9 @@ export interface SaveData {
   pcState?: PcState;
   minedBalance?: number;
   rigTemp?: number;
+  bankBalance?: number;
+  bankInterestAccrued?: number;
+  bankDayIndex?: number;
 }
 
 export interface TouchInputState {
