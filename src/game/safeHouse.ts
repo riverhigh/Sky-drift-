@@ -33,6 +33,7 @@ export interface SafeHouseRig {
   fridgePos: THREE.Vector3;
   toiletPos: THREE.Vector3;
   bathPos: THREE.Vector3;
+  watchPickupPos: THREE.Vector3;
   elevatorCenter: THREE.Vector3;
   walkBounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   getFloorHeight: (x: number, z: number, currentY: number) => number;
@@ -63,6 +64,7 @@ export interface SafeHouseRig {
   syncFridgeItems: (count: number) => void;
   setToiletActive: (active: boolean) => void;
   setBathActive: (active: boolean) => void;
+  setWatchPickupVisible: (visible: boolean) => void;
   getLobbyNpcPositions: () => { id: string; role: string; pos: THREE.Vector3 }[];
   update: (
     dt: number,
@@ -79,6 +81,7 @@ export interface SafeHouseRig {
     nearFridge: boolean;
     nearToilet: boolean;
     nearBath: boolean;
+    nearWatchPickup: boolean;
     nearElevator: boolean;
     elevatorFloor: 'penthouse' | 'ground';
     elevatorState: ElevatorState;
@@ -829,6 +832,90 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   );
   holoCityHolo.position.set(93.5, roofY + 1.38, 97.2);
   group.add(holoTableBase, holoTableTop, holoCityHolo);
+
+  // Vex's Smartwatch Pickup & Holo-Note left on the coffee table
+  const watchPickupPos = new THREE.Vector3(92.25, roofY + 0.87, 97.6);
+  const watchPickupGroup = new THREE.Group();
+  watchPickupGroup.position.copy(watchPickupPos);
+
+  const wpRingMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const wpRing = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.36, 28), wpRingMat);
+  wpRing.rotation.x = -Math.PI / 2;
+  wpRing.position.y = 0.012;
+  watchPickupGroup.add(wpRing);
+
+  const wpWatchModel = new THREE.Group();
+  wpWatchModel.position.set(-0.08, 0.09, 0.02);
+  wpWatchModel.rotation.y = 0.55;
+  const wpBandMat = new THREE.MeshStandardMaterial({ color: 0x161d29, roughness: 0.55, metalness: 0.25 });
+  const wpCaseMat = new THREE.MeshStandardMaterial({ color: 0x263244, roughness: 0.28, metalness: 0.82 });
+  const wpScreenMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false });
+  const wpBand = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.022, 8, 20), wpBandMat);
+  wpBand.rotation.x = Math.PI / 2;
+  wpBand.scale.set(1.05, 0.82, 1.0);
+  const wpCase = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.045, 0.14), wpCaseMat);
+  wpCase.position.set(0, 0.036, 0.068);
+  wpCase.rotation.x = 0.22;
+  const wpDial = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.105), wpScreenMat);
+  wpDial.rotation.x = -Math.PI / 2 + 0.22;
+  wpDial.position.set(0, 0.061, 0.072);
+  const wpCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.028, 10), wpCaseMat);
+  wpCrown.rotation.z = Math.PI / 2;
+  wpCrown.position.set(0.1, 0.036, 0.068);
+  wpWatchModel.add(wpBand, wpCase, wpDial, wpCrown);
+  watchPickupGroup.add(wpWatchModel);
+
+  const wpNoteCanvas = document.createElement('canvas');
+  wpNoteCanvas.width = 256;
+  wpNoteCanvas.height = 128;
+  const wnc = wpNoteCanvas.getContext('2d');
+  if (wnc) {
+    wnc.fillStyle = 'rgba(7, 17, 29, 0.94)';
+    wnc.fillRect(0, 0, 256, 128);
+    wnc.strokeStyle = '#38bdf8';
+    wnc.lineWidth = 4;
+    wnc.strokeRect(5, 5, 246, 118);
+    wnc.fillStyle = '#38bdf8';
+    wnc.font = '700 22px system-ui, sans-serif';
+    wnc.fillText('NOTE FROM VEX', 20, 38);
+    wnc.fillStyle = '#e2e8f0';
+    wnc.font = '600 18px system-ui, sans-serif';
+    wnc.fillText('Take this holo-watch.', 20, 72);
+    wnc.fillStyle = '#94a3b8';
+    wnc.font = '600 15px system-ui, sans-serif';
+    wnc.fillText('Tap [E] to pick up & read', 20, 102);
+  }
+  const wpNoteTex = new THREE.CanvasTexture(wpNoteCanvas);
+  wpNoteTex.colorSpace = THREE.SRGBColorSpace;
+  disposables.push(wpNoteTex);
+  const wpNoteChip = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.42, 0.21),
+    new THREE.MeshBasicMaterial({ map: wpNoteTex, side: THREE.DoubleSide, toneMapped: false })
+  );
+  wpNoteChip.position.set(0.24, 0.16, -0.05);
+  wpNoteChip.rotation.set(-0.42, -0.35, 0);
+  watchPickupGroup.add(wpNoteChip);
+
+  const wpLightBeacon = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.015, 0.12, 1.05, 16, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.18,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    })
+  );
+  wpLightBeacon.position.y = 0.54;
+  watchPickupGroup.add(wpLightBeacon);
+  group.add(watchPickupGroup);
 
   // Floating 75" Holo-TV / Media Wall Console along the south side facing the sofa
   const tvCredenza = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.86, 1.35), walnutMat);
@@ -2624,12 +2711,21 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
       }
     }
 
+    if (watchPickupGroup.visible) {
+      wpRing.scale.setScalar(0.95 + Math.sin(elapsed * 3.8) * 0.14);
+      wpRingMat.opacity = 0.45 + Math.sin(elapsed * 3.8) * 0.28;
+      wpWatchModel.position.y = 0.09 + Math.sin(elapsed * 2.4) * 0.018;
+      wpWatchModel.rotation.y = 0.55 + Math.sin(elapsed * 1.1) * 0.18;
+      wpNoteChip.position.y = 0.19 + Math.sin(elapsed * 2.4 + 0.9) * 0.022;
+    }
+
     const distToTerm = Math.hypot(playerPos.x - terminalPos.x, playerPos.z - terminalPos.z);
     const distToWardrobe = Math.hypot(playerPos.x - wardrobePos.x, playerPos.z - wardrobePos.z);
     const distToBed = Math.hypot(playerPos.x - bedPos.x, playerPos.z - bedPos.z);
     const distToFridge = Math.hypot(playerPos.x - fridgePos.x, playerPos.z - fridgePos.z);
     const distToToilet = Math.hypot(playerPos.x - toiletPos.x, playerPos.z - toiletPos.z);
     const distToBath = Math.hypot(playerPos.x - bathPos.x, playerPos.z - bathPos.z);
+    const distToWatchPickup = Math.hypot(playerPos.x - watchPickupPos.x, playerPos.z - watchPickupPos.z);
     const distToElev = Math.hypot(playerPos.x - elevX, playerPos.z - elevZ);
     const onMezz = Math.abs(playerPos.y - (mezzY + 2.25)) < 2.6;
     const onPHFloor = Math.abs(playerPos.y - (elevFloorPH + 2.25)) < 3.6;
@@ -2647,6 +2743,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
       nearFridge: onFoot && distToFridge < 3.9 && Math.abs(playerPos.y - roofY) < 4.5,
       nearToilet: onFoot && distToToilet < 3.0 && Math.abs(playerPos.y - roofY) < 4.5,
       nearBath: onFoot && distToBath < 3.4 && Math.abs(playerPos.y - roofY) < 4.5,
+      nearWatchPickup: onFoot && watchPickupGroup.visible && distToWatchPickup < 4.5 && Math.abs(playerPos.y - roofY) < 4.5,
       nearElevator,
       elevatorFloor: elevFloor,
       elevatorState: elevState,
@@ -2782,6 +2879,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     fridgePos,
     toiletPos,
     bathPos,
+    watchPickupPos,
     elevatorCenter,
     walkBounds: {
       minX: 46.2,
@@ -2804,6 +2902,9 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     },
     setBathActive: (active: boolean) => {
       bathActive = active;
+    },
+    setWatchPickupVisible: (visible: boolean) => {
+      watchPickupGroup.visible = visible;
     },
     update,
     getPcInteractables: () => ({

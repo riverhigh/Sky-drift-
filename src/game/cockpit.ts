@@ -13,6 +13,7 @@ export interface CockpitRig {
   raycastThrottle: (raycaster: THREE.Raycaster) => boolean;
   getWatchHitMesh: () => THREE.Object3D | null;
   getWatchWorldPos: (out: THREE.Vector3) => THREE.Vector3 | null;
+  setWatchVisible: (visible: boolean) => void;
   setThrottleGrabbed: (grabbed: boolean) => void;
   triggerCannonFlash: () => void;
   update: (params: {
@@ -1169,7 +1170,9 @@ export function createCockpitRig(
   let yokeRightHand: THREE.Group = createPlayerHands(currentSuitTier, 'right', 'grip', { omitSleeve: true, cockpitGlove: false });
   let throttleHand: THREE.Group = createPlayerHands(currentSuitTier, 'right', 'grip', { omitSleeve: true, cockpitGlove: false });
 
+  let watchVisible = false;
   const attachCockpitWatch = (target: THREE.Group, hw: ReturnType<typeof buildSmartWatchHardware>) => {
+    hw.group.visible = watchVisible;
     const anchor = target.getObjectByName('watchAnchor');
     if (anchor) {
       hw.group.position.set(0, 0, 0);
@@ -2798,17 +2801,29 @@ export function createCockpitRig(
   };
 
   const getWatchHitMesh = (): THREE.Object3D | null => {
+    if (!watchVisible) return null;
     if (bikeGroup.visible) return bikeWatchHW.hitMesh;
     if (carGroup.visible) return carWatchHW.hitMesh;
     return null;
   };
 
   const getWatchWorldPos: CockpitRig['getWatchWorldPos'] = (out) => {
+    if (!watchVisible) return null;
     const target = bikeGroup.visible ? bikeWatchHW.hitMesh : carGroup.visible ? carWatchHW.hitMesh : null;
     if (!target) return null;
     target.updateWorldMatrix(true, false);
     target.getWorldPosition(out);
     return out;
+  };
+
+  const setWatchVisible = (visible: boolean): void => {
+    watchVisible = visible;
+    carWatchHW.group.visible = visible;
+    bikeWatchHW.group.visible = visible;
+    if (!visible) {
+      leftWatchBlend = 0;
+      bikeWatchBlend = 0;
+    }
   };
 
   const setThrottleGrabbed = (grabbed: boolean): void => {
@@ -3073,9 +3088,9 @@ export function createCockpitRig(
       if (!showDriverHands) {
         bikeWatchBlend = 0;
       } else {
-        bikeWatchBlend = THREE.MathUtils.damp(bikeWatchBlend, watchState?.open ? 1 : 0, 8.5, dt);
-        bikeLeftHand.visible = bikeWatchBlend < 0.45;
-        bikeLeftWatchMesh.visible = bikeWatchBlend >= 0.45;
+        bikeWatchBlend = THREE.MathUtils.damp(bikeWatchBlend, watchVisible && watchState?.open ? 1 : 0, 8.5, dt);
+        bikeLeftHand.visible = !watchVisible || bikeWatchBlend < 0.45;
+        bikeLeftWatchMesh.visible = watchVisible && bikeWatchBlend >= 0.45;
 
         bikeGroup.updateMatrixWorld(true);
         _tmpInvMat.copy(bikeGroup.matrixWorld).invert();
@@ -3203,6 +3218,7 @@ export function createCockpitRig(
     raycastThrottle,
     getWatchHitMesh,
     getWatchWorldPos,
+    setWatchVisible,
     setThrottleGrabbed,
     triggerCannonFlash,
     update,

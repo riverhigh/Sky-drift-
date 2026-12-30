@@ -188,8 +188,8 @@ export function BagFridgeModal({
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-2.5 sm:p-4">
       <div
-        className={`rounded-2xl bg-slate-950/96 border border-white/20 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col ${
-          mode === 'fridge' ? 'w-[min(860px,97vw)]' : 'w-[min(520px,96vw)]'
+        className={`rounded-2xl bg-slate-950/96 border border-white/20 shadow-2xl overflow-hidden max-h-[88vh] flex flex-col ${
+          mode === 'fridge' ? 'w-[min(860px,97vw)]' : 'w-[min(660px,95vw)]'
         }`}
       >
         {/* Header */}

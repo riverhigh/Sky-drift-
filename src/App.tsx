@@ -128,6 +128,9 @@ const INITIAL_HUD: HudSnapshot = {
   nearFridge: false,
   nearToilet: false,
   nearBath: false,
+  watchUnlocked: false,
+  nearWatchPickup: false,
+  vexWatchNoteOpen: false,
   nearHijackCar: false,
   hijackCarLabel: '',
   nearElevator: false,
@@ -451,7 +454,8 @@ export default function App() {
     activeSpot !== null ||
     bagMode !== 'closed' ||
     hud.pcFocused ||
-    hud.modBayOpen;
+    hud.modBayOpen ||
+    hud.vexWatchNoteOpen;
   const isDriver = hud.mode === 'playing' && hud.seat === 'driver';
   const isPassenger = hud.mode === 'playing' && hud.seat !== 'driver';
   const canFly = !hud.prologue.usingPrologueCar;
@@ -926,19 +930,21 @@ export default function App() {
               {/* Compact In-Car WATCH & Driver Ceiling ROOF Pills (clear of FLY stick) */}
               {hud.mode === 'playing' && !anyModalOpen && !hud.wakingUp && (
                 <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => engineRef.current?.toggleWatch()}
-                    className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap ${
-                      hud.watchOpen
-                        ? 'bg-cyan-400 border-cyan-200 text-slate-950'
-                        : 'bg-slate-950/85 border-cyan-400/40 text-cyan-200 hover:bg-slate-900'
-                    }`}
-                    aria-label="Toggle 3D Smartwatch Phone"
-                  >
-                    <Smartphone className="w-3 h-3" />
-                    <span>{hud.watchOpen ? 'CLOSE [P]' : 'WATCH [P]'}</span>
-                  </button>
+                  {hud.watchUnlocked && (
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.toggleWatch()}
+                      className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap ${
+                        hud.watchOpen
+                          ? 'bg-cyan-400 border-cyan-200 text-slate-950'
+                          : 'bg-slate-950/85 border-cyan-400/40 text-cyan-200 hover:bg-slate-900'
+                      }`}
+                      aria-label="Toggle 3D Smartwatch Phone"
+                    >
+                      <Smartphone className="w-3 h-3" />
+                      <span>{hud.watchOpen ? 'CLOSE [P]' : 'WATCH [P]'}</span>
+                    </button>
+                  )}
                   {isDriver && hud.activeVehicle !== 'viperx' && hud.cameraMode === 'cockpit' && (
                     <button
                       type="button"
@@ -1154,6 +1160,17 @@ export default function App() {
                       MOD BAY [G]
                     </button>
                   </div>
+                )}
+
+                {hud.mode === 'onfoot' && hud.nearWatchPickup && !hud.watchUnlocked && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.pickupVexWatch()}
+                    className="font-display px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap shadow-[0_0_20px_rgba(34,211,238,0.45)] flex items-center gap-1.5"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>{"PICK UP VEX'S WATCH [E]"}</span>
+                  </button>
                 )}
 
                 {hud.mode === 'onfoot' && hud.nearWardrobe && (
@@ -1651,6 +1668,87 @@ export default function App() {
             />
           )}
 
+          {/* Vex's Note Modal (shown after picking up his holo-watch from the SAFE-01 table) */}
+          {hud.vexWatchNoteOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/75 backdrop-blur-sm">
+              <div className="w-[min(640px,94vw)] max-h-[86vh] overflow-y-auto rounded-2xl bg-slate-950/96 border border-cyan-400/45 p-4 text-slate-100 shadow-[0_0_40px_rgba(34,211,238,0.18)]">
+                <div className="flex items-start justify-between gap-3 pb-2.5 mb-3 border-b border-cyan-400/20">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-cyan-400/15 border border-cyan-400/45 flex items-center justify-center text-cyan-300 shrink-0">
+                      <Smartphone className="w-4.5 h-4.5" />
+                    </div>
+                    <div>
+                      <div className="font-display text-[10px] font-bold tracking-widest uppercase text-cyan-300">
+                        Left on the Coffee Table · Encrypted Note
+                      </div>
+                      <h2 className="font-display text-base font-bold text-white leading-tight">
+                        Message from Vex — Your Holo-Watch
+                      </h2>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.closeVexWatchNote(false)}
+                    className="w-7 h-7 rounded-lg flex items-center justify-center bg-slate-900 border border-white/10 text-slate-300 hover:text-white cursor-pointer shrink-0"
+                    aria-label="Close Vex note"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-[1.1fr_1fr] gap-3">
+                  <div className="rounded-xl bg-slate-900/80 border border-white/10 p-3 text-xs text-slate-200 leading-relaxed space-y-2">
+                    <p>
+                      <span className="text-cyan-300 font-semibold">“Kid —</span> you handled that border run clean. I left my spare holo-watch on the table for you.”
+                    </p>
+                    <p className="text-slate-300">
+                      “It’s already paired to your <span className="text-white font-semibold">AV-4 Hoverbike</span> on the roof pad and synced with <span className="text-amber-300 font-semibold">Blackjack</span> over at The Hangar Club. Run 10 contracts for him and the <span className="text-white font-semibold">Spectre V1</span> car is yours.”
+                    </p>
+                    <p className="text-slate-400 text-[11px] font-display tracking-wide pt-1 border-t border-white/10">
+                      — VEX · STAY LOW, FLY FAST
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl bg-slate-900/80 border border-cyan-400/20 p-3 space-y-1.5 text-[11px]">
+                    <div className="font-display text-[10px] font-bold tracking-wider text-cyan-300 uppercase mb-1">
+                      How to Use It
+                    </div>
+                    <div className="flex items-start gap-2 text-slate-200">
+                      <span className="font-display text-[10px] font-bold text-cyan-300 bg-cyan-400/15 px-1.5 py-0.5 rounded shrink-0">OPEN</span>
+                      <span>Tap your left wrist, hit <strong>WATCH [P]</strong>, or press <strong>P</strong> anytime.</span>
+                    </div>
+                    <div className="flex items-start gap-2 text-slate-200">
+                      <span className="font-display text-[10px] font-bold text-emerald-300 bg-emerald-400/15 px-1.5 py-0.5 rounded shrink-0">SWIPE</span>
+                      <span>Swipe left/right across the floating holo-screen to switch apps.</span>
+                    </div>
+                    <div className="flex items-start gap-2 text-slate-200">
+                      <span className="font-display text-[10px] font-bold text-amber-300 bg-amber-400/15 px-1.5 py-0.5 rounded shrink-0">APPS</span>
+                      <span>Summon your hoverbike, launch pulse-scan, set autopilot, or answer calls.</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 mt-3 pt-2.5 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.closeVexWatchNote(false)}
+                    className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-display font-bold text-slate-200 cursor-pointer"
+                  >
+                    GOT IT
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.closeVexWatchNote(true)}
+                    className="px-4 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-display font-bold cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>OPEN WATCH</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Passenger / Rear Seat Bar OR PROLOGUE Wave 2 Gunner Fire Controls */}
           {isPassenger && !anyModalOpen && (
             <>
@@ -1790,19 +1888,21 @@ export default function App() {
                 <Backpack className="w-3 h-3" />
                 <span>BAG [B]</span>
               </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.toggleWatch()}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap ${
-                  hud.watchOpen
-                    ? 'bg-cyan-400 border-cyan-200 text-slate-950'
-                    : 'bg-slate-950/85 border-cyan-400/40 text-cyan-200 hover:bg-slate-900'
-                }`}
-                aria-label="Toggle 3D Smartwatch Phone"
-              >
-                <Smartphone className="w-3 h-3" />
-                <span>{hud.watchOpen ? 'CLOSE [P]' : 'WATCH [P]'}</span>
-              </button>
+              {hud.watchUnlocked && (
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.toggleWatch()}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap ${
+                    hud.watchOpen
+                      ? 'bg-cyan-400 border-cyan-200 text-slate-950'
+                      : 'bg-slate-950/85 border-cyan-400/40 text-cyan-200 hover:bg-slate-900'
+                  }`}
+                  aria-label="Toggle 3D Smartwatch Phone"
+                >
+                  <Smartphone className="w-3 h-3" />
+                  <span>{hud.watchOpen ? 'CLOSE [P]' : 'WATCH [P]'}</span>
+                </button>
+              )}
               {hud.equippedWeapon !== null && (
                 <>
                   <div className="flex items-center gap-1.5">
@@ -2212,7 +2312,7 @@ export default function App() {
 
           {/* Pop-Up Sheet: Missions */}
           {activeSheet === 'missions' && !anyModalOpen && (
-            <div className="fixed bottom-[66px] left-1/2 -translate-x-1/2 z-30 w-[min(360px,94vw)] rounded-xl bg-slate-950/96 border border-white/20 p-3 space-y-2">
+            <div className="fixed bottom-[64px] left-1/2 -translate-x-1/2 z-30 w-[min(460px,84vw)] max-h-[calc(100vh-80px)] overflow-y-auto rounded-xl bg-slate-950/96 border border-white/20 p-3 space-y-2">
               <div className="flex items-center justify-between px-1">
                 <span className="font-display text-xs font-bold tracking-wider text-sky-300 uppercase">
                   Missions
@@ -2282,7 +2382,7 @@ export default function App() {
 
           {/* Pop-Up Sheet: Safe House Quick Actions */}
           {activeSheet === 'safe' && !anyModalOpen && (
-            <div className="fixed bottom-[66px] left-1/2 -translate-x-1/2 z-30 w-[min(360px,94vw)] rounded-xl bg-slate-950/96 border border-white/20 p-3 space-y-2">
+            <div className="fixed bottom-[64px] left-1/2 -translate-x-1/2 z-30 w-[min(480px,84vw)] max-h-[calc(100vh-80px)] overflow-y-auto rounded-xl bg-slate-950/96 border border-white/20 p-3 space-y-2">
               <div className="flex items-center justify-between px-1">
                 <span className="font-display text-xs font-bold tracking-wider text-emerald-300 uppercase">
                   AEGIS SAFE-01
@@ -2386,7 +2486,7 @@ export default function App() {
 
           {/* Slide-Up Drawer: Menu (Audio, Respawn, Controls, Hover Lock, Weapons, Windows, Seats, Recenter) */}
           {activeSheet === 'menu' && !anyModalOpen && (
-            <div className="fixed bottom-[66px] left-1/2 -translate-x-1/2 z-30 w-[min(380px,94vw)] rounded-xl bg-slate-950/96 border border-white/20 p-3 space-y-2.5">
+            <div className="fixed bottom-[64px] left-1/2 -translate-x-1/2 z-30 w-[min(520px,86vw)] max-h-[calc(100vh-80px)] overflow-y-auto rounded-xl bg-slate-950/96 border border-white/20 p-3 space-y-2.5">
               <div className="flex items-center justify-between px-1">
                 <div className="flex items-center gap-2">
                   <span className="font-display text-xs font-bold tracking-wider text-slate-200 uppercase">

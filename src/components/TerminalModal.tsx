@@ -38,54 +38,55 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
   const boostCost = 400 + hud.boostUpgradeLevel * 350;
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-slate-950/65">
-      <div className="w-[min(520px,95vw)] max-h-[82vh] overflow-y-auto rounded-xl bg-slate-950 border border-white/20 p-5 text-slate-100">
-        <div className="flex items-center justify-between gap-3 mb-4">
-          <div>
-            <h2 className="font-display text-lg font-bold text-white leading-tight">
+    <div className="fixed inset-0 z-40 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/70 backdrop-blur-xs">
+      <div className="w-[min(760px,95vw)] max-h-[86vh] flex flex-col rounded-xl bg-slate-950 border border-white/20 p-3.5 sm:p-4 text-slate-100 overflow-hidden shadow-2xl">
+        <div className="flex items-center justify-between gap-3 pb-2.5 mb-2.5 border-b border-white/10 shrink-0">
+          <div className="min-w-0">
+            <h2 className="font-display text-sm sm:text-base font-bold text-white leading-tight truncate">
               AEGIS SAFE-01 Terminal
             </h2>
-            <p className="text-xs text-slate-400 tabular-nums mt-0.5">
+            <p className="text-[11px] text-slate-400 tabular-nums">
               {hud.credits.toLocaleString()} CR
               {hud.hotCredits > 0 ? <span className="text-rose-400 font-semibold"> · {hud.hotCredits.toLocaleString()} HOT</span> : null}
               {' · '}
-              {hud.missionsCompleted} contracts completed
+              {hud.missionsCompleted} contracts
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-8 h-8 rounded-lg flex items-center justify-center bg-slate-900 border border-white/10 text-slate-300 hover:text-white cursor-pointer"
-            aria-label="Close terminal"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-900 border border-white/10">
+              <button
+                type="button"
+                onClick={() => setTab('garage')}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  tab === 'garage' ? 'bg-sky-400 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Garage
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('missions')}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  tab === 'missions' ? 'bg-sky-400 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Missions
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-7 h-7 rounded-lg flex items-center justify-center bg-slate-900 border border-white/10 text-slate-300 hover:text-white cursor-pointer"
+              aria-label="Close terminal"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        {/* Segmented Tab Control */}
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-900 border border-white/10 mb-4 w-fit">
-          <button
-            type="button"
-            onClick={() => setTab('garage')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-              tab === 'garage' ? 'bg-sky-400 text-slate-950' : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Garage & Vehicles
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('missions')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-              tab === 'missions' ? 'bg-sky-400 text-slate-950' : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Missions & Travel
-          </button>
-        </div>
-
+        <div className="overflow-y-auto flex-1 min-h-0 pr-0.5">
         {tab === 'garage' ? (
-          <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-[1.25fr_1fr] gap-3">
             {/* Vehicle Dealership */}
             <div className="space-y-2">
               {VEHICLE_SPECS.map((v) => {
@@ -141,22 +142,23 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
               })}
             </div>
 
-            {onOpenModBay && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenModBay();
-                }}
-                className="w-full py-2.5 rounded-lg bg-cyan-400/15 hover:bg-cyan-400/25 border border-cyan-400/50 text-cyan-200 font-display text-xs font-bold tracking-wider uppercase flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Wrench className="w-3.5 h-3.5" />
-                Open 3D Mechanic & Mod Bay
-              </button>
-            )}
+            <div className="space-y-2.5 flex flex-col justify-between">
+              {onOpenModBay && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenModBay();
+                  }}
+                  className="w-full py-2.5 rounded-lg bg-cyan-400/15 hover:bg-cyan-400/25 border border-cyan-400/50 text-cyan-200 font-display text-xs font-bold tracking-wider uppercase flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  Open 3D Mod Bay
+                </button>
+              )}
 
-            {/* Performance Tuning */}
-            <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-white/10">
+              {/* Performance Tuning */}
+              <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 disabled={hud.speedUpgradeLevel >= 3 || hud.credits < speedCost}
@@ -204,24 +206,24 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
               </div>
             </div>
           </div>
+          </div>
         ) : (
           <div className="space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() => {
                 onStartMission('courier');
                 onClose();
               }}
-              className="w-full flex items-center justify-between p-3 rounded-lg bg-slate-900 border border-white/10 hover:border-sky-400/60 cursor-pointer"
+              className="w-full flex flex-col items-start justify-between gap-1.5 p-2.5 rounded-lg bg-slate-900 border border-white/10 hover:border-sky-400/60 cursor-pointer text-left"
             >
-              <div className="flex items-center gap-3 text-left">
+              <div className="flex items-center gap-2">
                 <Package className="w-4 h-4 text-sky-400 shrink-0" />
-                <div>
-                  <div className="text-sm font-semibold text-white">Rooftop Courier</div>
-                  <div className="text-xs text-slate-400">Pick up cargo and deliver across skyline pads</div>
-                </div>
+                <div className="text-xs font-semibold text-white">Rooftop Courier</div>
               </div>
-              <span className="text-xs font-display text-sky-300 tabular-nums shrink-0">450+ CR</span>
+              <div className="text-[11px] text-slate-400 leading-snug">Deliver cargo across skyline pads</div>
+              <span className="text-[11px] font-display text-sky-300 tabular-nums">450+ CR</span>
             </button>
 
             <button
@@ -230,16 +232,14 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
                 onStartMission('checkpoint');
                 onClose();
               }}
-              className="w-full flex items-center justify-between p-3 rounded-lg bg-slate-900 border border-white/10 hover:border-amber-400/60 cursor-pointer"
+              className="w-full flex flex-col items-start justify-between gap-1.5 p-2.5 rounded-lg bg-slate-900 border border-white/10 hover:border-amber-400/60 cursor-pointer text-left"
             >
-              <div className="flex items-center gap-3 text-left">
+              <div className="flex items-center gap-2">
                 <Flag className="w-4 h-4 text-amber-400 shrink-0" />
-                <div>
-                  <div className="text-sm font-semibold text-white">Checkpoint Dash</div>
-                  <div className="text-xs text-slate-400">Speed run through 5 aerial sky-rings</div>
-                </div>
+                <div className="text-xs font-semibold text-white">Checkpoint Dash</div>
               </div>
-              <span className="text-xs font-display text-amber-300 tabular-nums shrink-0">520+ CR</span>
+              <div className="text-[11px] text-slate-400 leading-snug">Speed run through 5 sky-rings</div>
+              <span className="text-[11px] font-display text-amber-300 tabular-nums">520+ CR</span>
             </button>
 
             <button
@@ -248,39 +248,36 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
                 onStartMission('taxi');
                 onClose();
               }}
-              className="w-full flex items-center justify-between p-3 rounded-lg bg-slate-900 border border-white/10 hover:border-emerald-400/60 cursor-pointer"
+              className="w-full flex flex-col items-start justify-between gap-1.5 p-2.5 rounded-lg bg-slate-900 border border-white/10 hover:border-emerald-400/60 cursor-pointer text-left"
             >
-              <div className="flex items-center gap-3 text-left">
+              <div className="flex items-center gap-2">
                 <Car className="w-4 h-4 text-emerald-400 shrink-0" />
-                <div>
-                  <div className="text-sm font-semibold text-white">Taxi Duty Fare</div>
-                  <div className="text-xs text-slate-400">Pick up green passenger hails for quick credits</div>
-                </div>
+                <div className="text-xs font-semibold text-white">Taxi Duty Fare</div>
               </div>
-              <span className="text-xs font-display text-emerald-300 tabular-nums shrink-0">320+ CR</span>
+              <div className="text-[11px] text-slate-400 leading-snug">Pick up passenger hails for credits</div>
+              <span className="text-[11px] font-display text-emerald-300 tabular-nums">320+ CR</span>
             </button>
+            </div>
 
             <div className="pt-2 border-t border-rose-500/25">
-              <div className="font-display text-[10px] font-bold tracking-widest text-rose-400 uppercase mb-2">
+              <div className="font-display text-[10px] font-bold tracking-widest text-rose-400 uppercase mb-1.5">
                 Underground Network · Pays HOT CR (Launder at Desk PC)
               </div>
-              <div className="space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     onStartMission('contraband');
                     onClose();
                   }}
-                  className="w-full flex items-center justify-between p-3 rounded-lg bg-rose-950/25 border border-rose-400/35 hover:border-rose-400 cursor-pointer"
+                  className="w-full flex flex-col items-start justify-between gap-1.5 p-2.5 rounded-lg bg-rose-950/25 border border-rose-400/35 hover:border-rose-400 cursor-pointer text-left"
                 >
-                  <div className="flex items-center gap-3 text-left">
+                  <div className="flex items-center gap-2">
                     <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
-                    <div>
-                      <div className="text-sm font-semibold text-white">Contraband Drop</div>
-                      <div className="text-xs text-slate-400">Smuggle hot cargo past scan sweeps — use Stealth</div>
-                    </div>
+                    <div className="text-xs font-semibold text-white">Contraband Drop</div>
                   </div>
-                  <span className="text-xs font-display text-rose-300 tabular-nums shrink-0">760+ HOT</span>
+                  <div className="text-[11px] text-slate-400 leading-snug">Smuggle cargo past scans</div>
+                  <span className="text-[11px] font-display text-rose-300 tabular-nums">760+ HOT</span>
                 </button>
 
                 <button
@@ -289,16 +286,14 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
                     onStartMission('boost');
                     onClose();
                   }}
-                  className="w-full flex items-center justify-between p-3 rounded-lg bg-amber-950/25 border border-amber-400/35 hover:border-amber-400 cursor-pointer"
+                  className="w-full flex flex-col items-start justify-between gap-1.5 p-2.5 rounded-lg bg-amber-950/25 border border-amber-400/35 hover:border-amber-400 cursor-pointer text-left"
                 >
-                  <div className="flex items-center gap-3 text-left">
+                  <div className="flex items-center gap-2">
                     <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
-                    <div>
-                      <div className="text-sm font-semibold text-white">Hot Car Boost</div>
-                      <div className="text-xs text-slate-400">Crack a transponder &amp; deliver to the chop-pad</div>
-                    </div>
+                    <div className="text-xs font-semibold text-white">Hot Car Boost</div>
                   </div>
-                  <span className="text-xs font-display text-amber-300 tabular-nums shrink-0">920+ HOT</span>
+                  <div className="text-[11px] text-slate-400 leading-snug">Deliver boosted rides</div>
+                  <span className="text-[11px] font-display text-amber-300 tabular-nums">920+ HOT</span>
                 </button>
 
                 <button
@@ -307,16 +302,14 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
                     onStartMission('heist');
                     onClose();
                   }}
-                  className="w-full flex items-center justify-between p-3 rounded-lg bg-violet-950/25 border border-violet-400/35 hover:border-violet-400 cursor-pointer"
+                  className="w-full flex flex-col items-start justify-between gap-1.5 p-2.5 rounded-lg bg-violet-950/25 border border-violet-400/35 hover:border-violet-400 cursor-pointer text-left"
                 >
-                  <div className="flex items-center gap-3 text-left">
+                  <div className="flex items-center gap-2">
                     <Database className="w-4 h-4 text-violet-400 shrink-0" />
-                    <div>
-                      <div className="text-sm font-semibold text-white">Data Heist</div>
-                      <div className="text-xs text-slate-400">High-speed relay breach (+2 Heat on extract)</div>
-                    </div>
+                    <div className="text-xs font-semibold text-white">Data Heist</div>
                   </div>
-                  <span className="text-xs font-display text-violet-300 tabular-nums shrink-0">1050+ HOT</span>
+                  <div className="text-[11px] text-slate-400 leading-snug">Relay breach (+2 Heat)</div>
+                  <span className="text-[11px] font-display text-violet-300 tabular-nums">1050+ HOT</span>
                 </button>
               </div>
             </div>
@@ -350,6 +343,7 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

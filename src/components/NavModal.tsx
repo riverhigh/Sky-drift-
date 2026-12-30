@@ -222,16 +222,16 @@ export const NavModal: React.FC<NavModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-3 bg-slate-950/75">
-      <div className="w-[min(460px,95vw)] rounded-xl bg-slate-950/96 border border-cyan-400/30 p-3.5 text-slate-100 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Compass className="w-4 h-4 text-amber-300" />
-            <div>
-              <h2 className="font-display text-sm font-bold tracking-wider uppercase text-white leading-tight">
+    <div className="fixed inset-0 z-40 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/75 backdrop-blur-xs">
+      <div className="w-[min(820px,95vw)] max-h-[88vh] flex flex-col rounded-xl bg-slate-950/96 border border-cyan-400/30 p-3 sm:p-3.5 text-slate-100 overflow-hidden shadow-2xl">
+        <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-white/10 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Compass className="w-4 h-4 text-amber-300 shrink-0" />
+            <div className="min-w-0 flex flex-wrap items-baseline gap-x-2.5">
+              <h2 className="font-display text-sm font-bold tracking-wider uppercase text-white leading-tight whitespace-nowrap">
                 Autopilot Navigation
               </h2>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-slate-400 truncate">
                 {hud.switches.autopilot && hud.autopilotDestName
                   ? `${hud.autopilotPhase.toUpperCase()} → ${hud.autopilotDestName} (${Math.round(hud.autopilotDestDist)}m)`
                   : 'Enter landmark, coordinates, or tap radar'}
@@ -241,129 +241,132 @@ export const NavModal: React.FC<NavModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-lg flex items-center justify-center bg-slate-900 border border-white/10 text-slate-300 hover:text-white cursor-pointer"
+            className="w-7 h-7 rounded-lg flex items-center justify-center bg-slate-900 border border-white/10 text-slate-300 hover:text-white cursor-pointer shrink-0"
             aria-label="Close navigation"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Custom Landmark / Coordinate Input */}
-        <form onSubmit={handleSubmit} className="flex gap-1.5">
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setError(null);
-            }}
-            placeholder="SAFE-01, Solara, or 120, -240"
-            className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-slate-900 border border-white/15 focus:border-sky-400 outline-none text-xs text-white placeholder:text-slate-500"
-          />
-          <button
-            type="submit"
-            className="px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-display text-xs font-bold cursor-pointer whitespace-nowrap"
-          >
-            GO
-          </button>
-        </form>
-
-        {error && (
-          <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-400/30 rounded-md px-2.5 py-1">
-            {error}
+        <div className="grid grid-cols-1 sm:grid-cols-[1.08fr_1fr] gap-3 flex-1 min-h-0 overflow-y-auto">
+          {/* Left column: Interactive Tap-to-Set Radar */}
+          <div className="flex flex-col gap-1.5 min-h-0">
+            <div className="relative rounded-lg overflow-hidden border border-white/15 bg-slate-900">
+              <canvas
+                ref={canvasRef}
+                width={420}
+                height={210}
+                onClick={handleMapClick}
+                className="w-full aspect-[2/1] max-h-[245px] block cursor-crosshair"
+                title="Tap anywhere on radar to set autopilot waypoint"
+              />
+              <div className="absolute top-1.5 right-2 text-[10px] font-display text-sky-200/85 bg-slate-950/65 px-1.5 py-0.5 rounded pointer-events-none">
+                TAP TO PIN
+              </div>
+            </div>
+            <div className="flex items-center justify-between text-[10px] text-slate-400 shrink-0 px-0.5">
+              <span className="flex items-center gap-1 truncate">
+                <Navigation className="w-3 h-3 text-amber-300 shrink-0" />
+                Steer or drag throttle to override
+              </span>
+              <span className="font-display tabular-nums shrink-0 ml-2 text-cyan-200/80">
+                {picked ? `${picked.x}, ${picked.z}` : 'FREE'}
+              </span>
+            </div>
           </div>
-        )}
 
-        {/* Quick Preset Chips */}
-        <div className="grid grid-cols-4 gap-1.5">
-          <button
-            type="button"
-            onClick={onSelectSafeHouse}
-            className="py-1.5 px-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-cyan-400/35 text-[10px] font-display font-bold text-cyan-200 cursor-pointer"
-          >
-            SAFE-01
-          </button>
-          <button
-            type="button"
-            onClick={onSelectNearestPad}
-            className="py-1.5 px-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-emerald-400/35 text-[10px] font-display font-bold text-emerald-200 cursor-pointer"
-          >
-            NEAR PAD
-          </button>
-          <button
-            type="button"
-            onClick={onSelectMission}
-            className="py-1.5 px-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-amber-400/35 text-[10px] font-display font-bold text-amber-200 cursor-pointer"
-          >
-            MISSION
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPicked(null);
-              onClearRoute();
-            }}
-            className="py-1.5 px-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-white/15 text-[10px] font-display font-bold text-slate-300 cursor-pointer"
-          >
-            CLEAR
-          </button>
-        </div>
-
-        {/* Interactive Tap-to-Set Radar */}
-        <div className="relative rounded-lg overflow-hidden border border-white/15 bg-slate-900">
-          <canvas
-            ref={canvasRef}
-            width={420}
-            height={176}
-            onClick={handleMapClick}
-            className="w-full h-[156px] sm:h-[176px] block cursor-crosshair"
-            title="Tap anywhere on radar to set autopilot waypoint"
-          />
-          <div className="absolute top-1.5 right-2 text-[10px] font-display text-sky-200/80 pointer-events-none">
-            TAP TO PIN
-          </div>
-        </div>
-
-        {/* Fuzzy-matched Landmark Chips (compact 2-col grid, no scrolling!) */}
-        {matches.length > 0 && (
-          <div className="grid grid-cols-2 gap-1.5">
-            {matches.map((lm) => (
+          {/* Right column: Search, Quick Chips & Landmarks */}
+          <div className="flex flex-col gap-2 min-h-0">
+            <form onSubmit={handleSubmit} className="flex gap-1.5 shrink-0">
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setError(null);
+                }}
+                placeholder="SAFE-01, Solara, or 120, -240"
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/15 focus:border-sky-400 outline-none text-xs text-white placeholder:text-slate-500"
+              />
               <button
-                key={lm.id}
+                type="submit"
+                className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-display text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                GO
+              </button>
+            </form>
+
+            {error && (
+              <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-400/30 rounded-md px-2.5 py-1 shrink-0">
+                {error}
+              </div>
+            )}
+
+            <div className="grid grid-cols-4 gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onSelectSafeHouse}
+                className="py-1.5 px-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-cyan-400/35 text-[10px] font-display font-bold text-cyan-200 cursor-pointer"
+              >
+                SAFE-01
+              </button>
+              <button
+                type="button"
+                onClick={onSelectNearestPad}
+                className="py-1.5 px-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-emerald-400/35 text-[10px] font-display font-bold text-emerald-200 cursor-pointer"
+              >
+                NEAR PAD
+              </button>
+              <button
+                type="button"
+                onClick={onSelectMission}
+                className="py-1.5 px-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-amber-400/35 text-[10px] font-display font-bold text-amber-200 cursor-pointer"
+              >
+                MISSION
+              </button>
+              <button
                 type="button"
                 onClick={() => {
-                  setError(null);
-                  setPicked({ x: lm.x, z: lm.z, name: lm.name });
-                  onSetDestination({
-                    name: lm.name,
-                    x: lm.x,
-                    y: lm.y,
-                    z: lm.z,
-                    isPad: lm.isPad,
-                    district: lm.district,
-                    source: 'preset',
-                  });
+                  setPicked(null);
+                  onClearRoute();
                 }}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-white/10 hover:border-sky-400/40 text-left cursor-pointer"
+                className="py-1.5 px-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-white/15 text-[10px] font-display font-bold text-slate-300 cursor-pointer"
               >
-                <MapPin className={`w-3 h-3 shrink-0 ${lm.isPad ? 'text-emerald-300' : 'text-amber-300'}`} />
-                <div className="min-w-0">
-                  <div className="text-[11px] font-semibold text-white truncate">{lm.name}</div>
-                  <div className="text-[9px] text-slate-400 truncate">{lm.district}</div>
-                </div>
+                CLEAR
               </button>
-            ))}
-          </div>
-        )}
+            </div>
 
-        <div className="flex items-center justify-between pt-0.5 text-[10px] text-slate-400">
-          <span className="flex items-center gap-1">
-            <Navigation className="w-3 h-3 text-amber-300" />
-            Steer or drag 3D throttle anytime to take over
-          </span>
-          <span className="font-display tabular-nums">
-            {picked ? `${picked.x}, ${picked.z}` : 'FREE'}
-          </span>
+            {matches.length > 0 && (
+              <div className="grid grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 flex-1 min-h-[84px]">
+                {matches.map((lm) => (
+                  <button
+                    key={lm.id}
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setPicked({ x: lm.x, z: lm.z, name: lm.name });
+                      onSetDestination({
+                        name: lm.name,
+                        x: lm.x,
+                        y: lm.y,
+                        z: lm.z,
+                        isPad: lm.isPad,
+                        district: lm.district,
+                        source: 'preset',
+                      });
+                    }}
+                    className="flex items-center gap-1.5 px-2 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-white/10 hover:border-sky-400/40 text-left cursor-pointer h-fit"
+                  >
+                    <MapPin className={`w-3 h-3 shrink-0 ${lm.isPad ? 'text-emerald-300' : 'text-amber-300'}`} />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-white truncate">{lm.name}</div>
+                      <div className="text-[9px] text-slate-400 truncate">{lm.district}</div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

@@ -546,6 +546,9 @@ export interface HudSnapshot {
   taxiRideProgress: number;
   taxiDestinationLabel: string;
   watchOpen: boolean;
+  watchUnlocked: boolean;
+  nearWatchPickup: boolean;
+  vexWatchNoteOpen: boolean;
   summonStatus: SummonStatus;
   summonDist: number;
   summonVehicle: VehicleId;
@@ -661,6 +664,7 @@ export interface SaveData {
   comms?: CommsSaveData;
   unlockedDronePayloads?: DronePayloadId[];
   prologueComplete?: boolean;
+  watchUnlocked?: boolean;
   blackjackMissionsCompleted?: number;
   spectreUnlocked?: boolean;
   vehicleCustom?: VehicleCustomConfig;

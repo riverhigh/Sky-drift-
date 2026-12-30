@@ -36,11 +36,11 @@ export function CitySpotModal({
           : HeartPulse;
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3">
-      <div className="w-[min(440px,95vw)] rounded-2xl bg-slate-950/96 border border-white/20 shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-2.5 sm:p-4">
+      <div className="w-[min(700px,95vw)] max-h-[86vh] flex flex-col rounded-2xl bg-slate-950/96 border border-white/20 shadow-2xl overflow-hidden">
         {/* Header */}
         <div
-          className="flex items-center justify-between px-4 py-3 border-b border-white/10"
+          className="flex items-center justify-between px-3.5 py-2.5 border-b border-white/10 shrink-0"
           style={{ background: 'linear-gradient(135deg, rgba(15,23,42,0.95), rgba(30,41,59,0.75))' }}
         >
           <div className="flex items-center gap-2.5 min-w-0">
@@ -79,28 +79,25 @@ export function CitySpotModal({
 
         {/* Body */}
         {spot.kind === 'bank' ? (
-          <div className="p-4 space-y-3.5">
-            <div className="rounded-xl bg-slate-900/90 border border-amber-400/25 p-3.5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-display tracking-wider text-slate-400 uppercase">
-                  Vault Balance
+          <div className="p-3 sm:p-3.5 space-y-2.5 overflow-y-auto">
+            <div className="rounded-xl bg-slate-900/90 border border-amber-400/25 px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div>
+                <span className="text-[10px] font-display tracking-wider text-slate-400 uppercase block">
+                  Vault Balance · +5% / Day Yield
                 </span>
-                <span className="text-[10px] font-display font-bold tracking-wider text-emerald-300 uppercase">
-                  +5% / Day Yield
-                </span>
-              </div>
-              <div className="font-display text-2xl font-bold text-amber-300 tabular-nums">
-                {bankBalance.toLocaleString()} CR
+                <div className="font-display text-xl font-bold text-amber-300 tabular-nums">
+                  {bankBalance.toLocaleString()} CR
+                </div>
               </div>
               {bankInterestAccrued > 0 && (
-                <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                <div className="flex items-center gap-2 shrink-0">
                   <span className="text-xs text-emerald-200">
-                    Yield ready: <strong className="tabular-nums">+{bankInterestAccrued.toLocaleString()} CR</strong>
+                    +<strong className="tabular-nums">{bankInterestAccrued.toLocaleString()} CR</strong>
                   </span>
                   <button
                     type="button"
                     onClick={onClaimInterest}
-                    className="px-2.5 py-1 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-display text-[11px] font-bold cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-display text-[11px] font-bold cursor-pointer"
                   >
                     CLAIM
                   </button>
@@ -108,68 +105,70 @@ export function CitySpotModal({
               )}
             </div>
 
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-display font-bold tracking-wider text-slate-400 uppercase px-0.5">
-                Deposit to Vault
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {[100, 500].map((amt) => (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="space-y-1.5 rounded-xl bg-slate-900/60 border border-white/10 p-2.5">
+                <div className="text-[10px] font-display font-bold tracking-wider text-slate-400 uppercase px-0.5">
+                  Deposit to Vault
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[100, 500].map((amt) => (
+                    <button
+                      key={`dep-${amt}`}
+                      type="button"
+                      disabled={credits < amt}
+                      onClick={() => onBankDeposit(amt)}
+                      className="py-2 rounded-lg bg-slate-900 border border-amber-400/35 hover:border-amber-300 text-xs font-display font-bold text-amber-200 disabled:opacity-40 cursor-pointer"
+                    >
+                      +{amt}
+                    </button>
+                  ))}
                   <button
-                    key={`dep-${amt}`}
                     type="button"
-                    disabled={credits < amt}
-                    onClick={() => onBankDeposit(amt)}
-                    className="py-2 rounded-lg bg-slate-900 border border-amber-400/35 hover:border-amber-300 text-xs font-display font-bold text-amber-200 disabled:opacity-40 cursor-pointer"
+                    disabled={credits <= 0}
+                    onClick={() => onBankDeposit(credits)}
+                    className="py-2 rounded-lg bg-amber-400/20 border border-amber-400/50 hover:bg-amber-400/30 text-xs font-display font-bold text-amber-200 disabled:opacity-40 cursor-pointer"
                   >
-                    +{amt}
+                    MAX
                   </button>
-                ))}
-                <button
-                  type="button"
-                  disabled={credits <= 0}
-                  onClick={() => onBankDeposit(credits)}
-                  className="py-2 rounded-lg bg-amber-400/20 border border-amber-400/50 hover:bg-amber-400/30 text-xs font-display font-bold text-amber-200 disabled:opacity-40 cursor-pointer"
-                >
-                  MAX
-                </button>
+                </div>
               </div>
-            </div>
 
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-display font-bold tracking-wider text-slate-400 uppercase px-0.5">
-                Withdraw to Wallet
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {[100, 500].map((amt) => (
+              <div className="space-y-1.5 rounded-xl bg-slate-900/60 border border-white/10 p-2.5">
+                <div className="text-[10px] font-display font-bold tracking-wider text-slate-400 uppercase px-0.5">
+                  Withdraw to Wallet
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[100, 500].map((amt) => (
+                    <button
+                      key={`wd-${amt}`}
+                      type="button"
+                      disabled={bankBalance < amt}
+                      onClick={() => onBankWithdraw(amt)}
+                      className="py-2 rounded-lg bg-slate-900 border border-sky-400/35 hover:border-sky-300 text-xs font-display font-bold text-sky-200 disabled:opacity-40 cursor-pointer"
+                    >
+                      -{amt}
+                    </button>
+                  ))}
                   <button
-                    key={`wd-${amt}`}
                     type="button"
-                    disabled={bankBalance < amt}
-                    onClick={() => onBankWithdraw(amt)}
-                    className="py-2 rounded-lg bg-slate-900 border border-sky-400/35 hover:border-sky-300 text-xs font-display font-bold text-sky-200 disabled:opacity-40 cursor-pointer"
+                    disabled={bankBalance <= 0}
+                    onClick={() => onBankWithdraw(bankBalance)}
+                    className="py-2 rounded-lg bg-sky-400/20 border border-sky-400/50 hover:bg-sky-400/30 text-xs font-display font-bold text-sky-200 disabled:opacity-40 cursor-pointer"
                   >
-                    -{amt}
+                    ALL
                   </button>
-                ))}
-                <button
-                  type="button"
-                  disabled={bankBalance <= 0}
-                  onClick={() => onBankWithdraw(bankBalance)}
-                  className="py-2 rounded-lg bg-sky-400/20 border border-sky-400/50 hover:bg-sky-400/30 text-xs font-display font-bold text-sky-200 disabled:opacity-40 cursor-pointer"
-                >
-                  ALL
-                </button>
+                </div>
               </div>
             </div>
           </div>
         ) : (
-          <div className="p-3.5 space-y-2 max-h-[60vh] overflow-y-auto">
+          <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 overflow-y-auto">
             {spot.items.map((item) => {
               const affordable = credits >= item.price;
               return (
                 <div
                   key={item.id}
-                  className="flex items-center justify-between gap-3 rounded-xl bg-slate-900/90 border border-white/10 p-3"
+                  className="flex flex-col justify-between gap-2 rounded-xl bg-slate-900/90 border border-white/10 p-2.5"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">

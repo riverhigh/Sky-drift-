@@ -226,21 +226,21 @@ export const WardrobeModal: React.FC<WardrobeModalProps> = ({
   }, []);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70">
-      <div className="w-[min(620px,96vw)] max-h-[88vh] overflow-y-auto rounded-xl bg-slate-950 border border-white/20 p-4 sm:p-5 text-slate-100">
-        <div className="flex items-center justify-between gap-3 mb-3">
+    <div className="fixed inset-0 z-40 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/75">
+      <div className="w-[min(780px,95vw)] max-h-[86vh] overflow-y-auto rounded-xl bg-slate-950 border border-white/20 p-3.5 sm:p-4 text-slate-100">
+        <div className="flex items-center justify-between gap-3 mb-2.5">
           <div>
-            <h2 className="font-display text-lg font-bold text-white leading-tight">
+            <h2 className="font-display text-base font-bold text-white leading-tight">
               Tech Armory & Wardrobe
             </h2>
-            <p className="text-xs text-slate-400 tabular-nums mt-0.5">
+            <p className="text-[11px] text-slate-400 tabular-nums">
               {hud.credits.toLocaleString()} CR · Live 3D Gear Rig
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-lg flex items-center justify-center bg-slate-900 border border-white/10 text-slate-300 hover:text-white cursor-pointer"
+            className="w-7 h-7 rounded-lg flex items-center justify-center bg-slate-900 border border-white/10 text-slate-300 hover:text-white cursor-pointer"
             aria-label="Close wardrobe"
           >
             <X className="w-4 h-4" />
@@ -250,11 +250,11 @@ export const WardrobeModal: React.FC<WardrobeModalProps> = ({
         {/* Live Rotating 3D Preview Stage */}
         <div
           ref={mountRef}
-          className="w-full h-44 sm:h-52 rounded-lg overflow-hidden border border-cyan-400/25 bg-slate-900 mb-3.5"
+          className="w-full h-36 sm:h-40 rounded-lg overflow-hidden border border-cyan-400/25 bg-slate-900 mb-2.5"
         />
 
         {/* Segmented Category Tabs */}
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-900 border border-white/10 mb-3.5">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-900 border border-white/10 mb-2.5">
           <button
             type="button"
             onClick={() => setTab('suits')}

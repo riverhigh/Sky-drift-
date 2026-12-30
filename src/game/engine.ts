@@ -205,6 +205,7 @@ function cloneDefaultSave(): SaveData {
     comms: createDefaultCommsSave(),
     unlockedDronePayloads: ['recon'],
     prologueComplete: false,
+    watchUnlocked: false,
     blackjackMissionsCompleted: 0,
     spectreUnlocked: false,
     vehicleCustom: {
@@ -319,6 +320,7 @@ function parseSaveData(raw: string | null): SaveData | null {
           ) as DronePayloadId[])
         : ['recon'],
       prologueComplete: p.prologueComplete === true,
+      watchUnlocked: p.watchUnlocked === true,
       updatedAt: typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt) ? p.updatedAt : Date.now(),
     };
   } catch {
@@ -496,6 +498,8 @@ export class SkylineEngine {
   private nearFridge = false;
   private nearToilet = false;
   private nearBath = false;
+  private nearWatchPickup = false;
+  private vexWatchNoteOpen = false;
   private toiletTimer = 0;
   private bathTimer = 0;
   private nearHijackCar = false;
@@ -873,12 +877,15 @@ export class SkylineEngine {
 
       this.cockpit = createCockpitRig(this.save.accent, this.save.equippedSuit);
       this.cockpit.setVehicleView(this.save.activeVehicle);
+      this.cockpit.setWatchVisible(Boolean(this.save.watchUnlocked));
       this.shipRig.add(this.cockpit.group);
       this.shipRig.add(this.camera);
 
       this.viewModel = createFirstPersonViewModel(this.save.equippedSuit, this.save.equippedWeapon);
+      this.viewModel.setWatchVisible(Boolean(this.save.watchUnlocked));
       this.viewModel.group.visible = false;
       this.camera.add(this.viewModel.group);
+      this.safeHouse.setWatchPickupVisible(!this.save.watchUnlocked);
       this.recomputeMaxAmmo(true);
 
       // 3D floating hologram phone deck attached to camera (raycastable UV tiles)
@@ -1220,6 +1227,7 @@ export class SkylineEngine {
       else if (code === 'KeyE' && this.nearElevator) this.rideElevator();
       else if (code === 'KeyE' && this.nearToilet) this.useToilet();
       else if (code === 'KeyE' && this.nearBath) this.takeBath();
+      else if (code === 'KeyE' && this.nearWatchPickup) this.pickupVexWatch();
       else if (code === 'KeyE' && this.nearBed) this.restOnBed();
       else if (code === 'KeyE' && this.nearTerminal) this.openDeskPc();
       if (code === 'KeyH') this.toggleHolster();
@@ -1274,9 +1282,10 @@ export class SkylineEngine {
         return;
       }
 
-      // 2. Allow tapping directly on the 3D wristwatch strapped to the left wrist
-      const watchTarget =
-        this.mode === 'onfoot'
+      // 2. Allow tapping directly on the 3D wristwatch strapped to the left wrist (once unlocked)
+      const watchTarget = !this.save.watchUnlocked
+        ? null
+        : this.mode === 'onfoot'
           ? this.viewModel?.getWatchHitMesh()
           : this.cameraMode === 'cockpit'
             ? this.cockpit?.getWatchHitMesh()
@@ -1542,14 +1551,19 @@ export class SkylineEngine {
     this.autopilotDestDist = 0;
     this.autopilotEtaSec = 0;
     this.watchOpen = false;
+    this.vexWatchNoteOpen = false;
+    this.nearWatchPickup = false;
     this.cancelSummon();
     this.summonVehicle = this.save.activeVehicle;
     this.weaponEquipped = this.save.equippedWeapon !== null;
     this.cockpit?.setAccent(this.save.accent);
     this.cockpit?.setSuitTier(this.save.equippedSuit);
     this.cockpit?.setVehicleView(this.save.activeVehicle);
+    this.cockpit?.setWatchVisible(Boolean(this.save.watchUnlocked));
     this.viewModel?.setSuitTier(this.save.equippedSuit);
     this.viewModel?.setWeapon(this.save.equippedWeapon);
+    this.viewModel?.setWatchVisible(Boolean(this.save.watchUnlocked));
+    this.safeHouse?.setWatchPickupVisible(!this.save.watchUnlocked);
     this.recomputeMaxAmmo(true);
     this.safeHouse?.syncOwnedVehicles(this.save.ownedVehicles, this.save.activeVehicle, this.save.accent, this.save.vehicleCustom);
     this.safeHouse?.syncWardrobe(
@@ -2405,10 +2419,35 @@ export class SkylineEngine {
 
   public toggleWatch(): void {
     if (this.mode !== 'playing' && this.mode !== 'onfoot') return;
+    if (!this.save.watchUnlocked) return;
     this.audio.unlock();
     this.watchOpen = !this.watchOpen;
     if (!this.watchOpen) this.draggingHolo = false;
     this.audio.playSwitchClick(this.watchOpen);
+    this.emitHud();
+  }
+
+  public pickupVexWatch(): void {
+    if (this.save.watchUnlocked) return;
+    this.audio.unlock();
+    this.save.watchUnlocked = true;
+    this.nearWatchPickup = false;
+    this.vexWatchNoteOpen = true;
+    this.safeHouse?.setWatchPickupVisible(false);
+    this.viewModel?.setWatchVisible(true);
+    this.cockpit?.setWatchVisible(true);
+    this.persistCurrentSave();
+    this.audio.playSwitchClick(true);
+    this.showBanner('info', "VEX'S HOLO-WATCH", 'Watch equipped — read Vex’s note to get started');
+    this.emitHud();
+  }
+
+  public closeVexWatchNote(openWatch = false): void {
+    this.vexWatchNoteOpen = false;
+    if (openWatch && this.save.watchUnlocked) {
+      this.watchOpen = true;
+      this.audio.playSwitchClick(true);
+    }
     this.emitHud();
   }
 
@@ -3637,6 +3676,7 @@ export class SkylineEngine {
     this.nearFridge = false;
     this.nearToilet = false;
     this.nearBath = false;
+    this.nearWatchPickup = false;
     this.nearElevator = false;
     this.nearHijackCar = false;
     this.nearSpot = null;
@@ -3769,7 +3809,7 @@ export class SkylineEngine {
     this.showBanner(
       'complete',
       skipped ? 'Prologue Skipped' : 'AEGIS SAFE-01 REACHED',
-      `AV-4 Hoverbike unlocked · ${BLACKJACK_SPECTRE_GOAL} Blackjack jobs unlock Spectre V1!`
+      `Grab Vex’s holo-watch on the coffee table · AV-4 Hoverbike on pad`
     );
     this.emitHud();
   }
@@ -5192,6 +5232,9 @@ export class SkylineEngine {
         : null,
       landmarks: this.landmarks,
       watchOpen: this.watchOpen,
+      watchUnlocked: Boolean(this.save.watchUnlocked),
+      nearWatchPickup: this.nearWatchPickup,
+      vexWatchNoteOpen: this.vexWatchNoteOpen,
       summonStatus: this.summonStatus,
       summonDist: Math.round(this.summonDist),
       summonVehicle: this.summonVehicle,
@@ -6341,6 +6384,7 @@ export class SkylineEngine {
       this.nearFridge = shState.nearFridge;
       this.nearToilet = shState.nearToilet;
       this.nearBath = shState.nearBath;
+      this.nearWatchPickup = shState.nearWatchPickup;
       this.nearElevator = shState.nearElevator;
       this.elevatorFloor = shState.elevatorFloor;
       this.elevatorState = shState.elevatorState;

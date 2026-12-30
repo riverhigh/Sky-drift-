@@ -19,6 +19,7 @@ export interface FirstPersonViewModel {
   getMuzzleWorldPos: (out: THREE.Vector3) => THREE.Vector3;
   getWatchHitMesh: () => THREE.Object3D | null;
   getWatchWorldPos: (out: THREE.Vector3) => THREE.Vector3 | null;
+  setWatchVisible: (visible: boolean) => void;
   setSuitTier: (tier: SuitTierId) => void;
   setWeapon: (weaponId: WeaponId | null) => void;
   triggerFire: () => void;
@@ -80,9 +81,13 @@ export function createFirstPersonViewModel(
 
   const watchOpenHW = buildSmartWatchHardware('cyan');
   const watchSprintHW = buildSmartWatchHardware('cyan');
+  let watchVisible = false;
+  watchOpenHW.group.visible = watchVisible;
+  watchSprintHW.group.visible = watchVisible;
 
   const attachWatchToHand = (hand: THREE.Group, hw: ReturnType<typeof buildSmartWatchHardware>) => {
     const anchor = hand.getObjectByName('watchAnchor');
+    hw.group.visible = watchVisible;
     if (anchor) {
       hw.group.position.set(0, 0, 0);
       hw.group.rotation.set(0, 0, 0);
@@ -168,16 +173,23 @@ export function createFirstPersonViewModel(
   };
 
   const getWatchHitMesh = (): THREE.Object3D | null => {
-    if (!group.visible) return null;
+    if (!group.visible || !watchVisible) return null;
     return leftSprintHandMesh?.visible ? watchSprintHW.hitMesh : watchOpenHW.hitMesh;
   };
 
   const getWatchWorldPos: FirstPersonViewModel['getWatchWorldPos'] = (out) => {
-    if (!group.visible) return null;
+    if (!group.visible || !watchVisible) return null;
     const target = leftSprintHandMesh?.visible ? watchSprintHW.hitMesh : watchOpenHW.hitMesh;
     target.updateWorldMatrix(true, false);
     target.getWorldPosition(out);
     return out;
+  };
+
+  const setWatchVisible = (visible: boolean) => {
+    watchVisible = visible;
+    watchOpenHW.group.visible = visible;
+    watchSprintHW.group.visible = visible;
+    if (!visible) watchLift = 0;
   };
 
   const setSuitTier = (tier: SuitTierId) => {
@@ -363,5 +375,16 @@ export function createFirstPersonViewModel(
     disposeObject3D(group);
   };
 
-  return { group, getMuzzleWorldPos, getWatchHitMesh, getWatchWorldPos, setSuitTier, setWeapon, triggerFire, update, dispose };
+  return {
+    group,
+    getMuzzleWorldPos,
+    getWatchHitMesh,
+    getWatchWorldPos,
+    setWatchVisible,
+    setSuitTier,
+    setWeapon,
+    triggerFire,
+    update,
+    dispose,
+  };
 }
