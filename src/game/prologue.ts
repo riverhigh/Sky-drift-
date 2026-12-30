@@ -487,19 +487,19 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
   const disposables: THREE.Texture[] = [];
 
   // Coordinates strictly OUTSIDE the city grid (city ends at z = +774)
-  // Moved further south so there is a satisfying ~340m cinematic drive after Vex picks you up!
+  // Spawn & rendezvous beacon pushed ~600m south so Border Gate 04 is hidden in warm dusk fog on frame 1!
   const borderZ = 792;
   const wallHeight = 100;
   const portalClearHeight = 12.2;
   const HOVER_HEIGHT = 0.65;
 
-  const playerSpawnPos = new THREE.Vector3(0, 2.53, 1152);
-  const rendezvousPos = new THREE.Vector3(2.8, 0.14, 1132);
-  const carParkPos = new THREE.Vector3(-2.4, 0.14, 1132);
-  const carSpawnPos = new THREE.Vector3(-2.4, 0.14, 1222);
+  const playerSpawnPos = new THREE.Vector3(0, 2.53, 1412);
+  const rendezvousPos = new THREE.Vector3(2.8, 0.14, 1392);
+  const carParkPos = new THREE.Vector3(-2.4, 0.14, 1392);
+  const carSpawnPos = new THREE.Vector3(-2.4, 0.14, 1482);
   const carPos = carParkPos.clone();
-  const cratePos = new THREE.Vector3(-2.4, 0.14, 1136.4);
-  const trunkLocalOffset = new THREE.Vector3(-2.4, HOVER_HEIGHT + 0.92, 1134.0);
+  const cratePos = new THREE.Vector3(-2.4, 0.14, 1396.4);
+  const trunkLocalOffset = new THREE.Vector3(-2.4, HOVER_HEIGHT + 0.92, 1394.0);
 
   // Shared cached scratch vectors (ZERO allocations in update/fire loops!)
   const _mid = new THREE.Vector3();
@@ -532,30 +532,33 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
   const amberGlowMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, toneMapped: false });
 
   // ==================================================================
-  // 1. EXTENDED DESERT APPROACH CORRIDOR (z: 792 -> 1492, ~700m long!)
+  // 1. ENDLESS OPEN DESERT EXPANSE & HIGHWAY (z: 792 -> 2600)
   // ==================================================================
   const desertGroup = new THREE.Group();
 
-  const desertFloor = new THREE.Mesh(new THREE.PlaneGeometry(860, 720), sandMat);
+  const desertFloor = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400), sandMat);
   desertFloor.rotation.x = -Math.PI * 0.5;
-  desertFloor.position.set(0, 0.08, 1152);
+  desertFloor.position.set(0, 0.08, 1780);
   desertFloor.receiveShadow = false;
   desertGroup.add(desertFloor);
 
-  const shoulderMesh = new THREE.Mesh(new THREE.PlaneGeometry(34, 680), shoulderMat);
+  const highwayLen = 1820;
+  const highwayMidZ = borderZ + highwayLen * 0.5;
+
+  const shoulderMesh = new THREE.Mesh(new THREE.PlaneGeometry(36, highwayLen), shoulderMat);
   shoulderMesh.rotation.x = -Math.PI * 0.5;
-  shoulderMesh.position.set(0, 0.11, 1132);
+  shoulderMesh.position.set(0, 0.11, highwayMidZ);
   desertGroup.add(shoulderMesh);
 
-  const highwayMesh = new THREE.Mesh(new THREE.PlaneGeometry(24, 680), roadMat);
+  const highwayMesh = new THREE.Mesh(new THREE.PlaneGeometry(24, highwayLen), roadMat);
   highwayMesh.rotation.x = -Math.PI * 0.5;
-  highwayMesh.position.set(0, 0.14, 1132);
+  highwayMesh.position.set(0, 0.14, highwayMidZ);
   desertGroup.add(highwayMesh);
 
   for (const sx of [-11.3, 11.3]) {
-    const edgeLine = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 668), whiteLineMat);
+    const edgeLine = new THREE.Mesh(new THREE.PlaneGeometry(0.32, highwayLen - 16), whiteLineMat);
     edgeLine.rotation.x = -Math.PI * 0.5;
-    edgeLine.position.set(sx, 0.155, 1126);
+    edgeLine.position.set(sx, 0.155, highwayMidZ - 4);
     desertGroup.add(edgeLine);
   }
 
@@ -563,13 +566,13 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
   const dashGeo = new THREE.PlaneGeometry(0.45, 7.5);
   const bollardPostGeo = new THREE.CylinderGeometry(0.14, 0.18, 1.35, 6);
   const bollardCapGeo = new THREE.BoxGeometry(0.34, 0.24, 0.34);
-  for (let z = 810; z <= 1440; z += 22) {
+  for (let z = 810; z <= 2280; z += 26) {
     const dash = new THREE.Mesh(dashGeo, dashMat);
     dash.rotation.x = -Math.PI * 0.5;
     dash.position.set(0, 0.16, z);
     desertGroup.add(dash);
 
-    if ((z - 810) % 44 === 0 || z <= 864) {
+    if ((z - 810) % 52 === 0 || z <= 864) {
       for (const bx of [-13.2, 13.2]) {
         const post = new THREE.Mesh(bollardPostGeo, darkConcreteMat);
         post.position.set(bx, 0.72, z);
@@ -580,18 +583,20 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
     }
   }
 
-  // Low-poly sand dune berms flanking the full 700m corridor
+  // Low-poly sand dune berms flanking the full highway expanse (zero buildings!)
   const duneGeo = new THREE.ConeGeometry(1, 1, 7);
   const duneConfigs = [
-    [-40, 845, 22, 6, 42], [44, 855, 24, 7, 46],
-    [-48, 915, 26, 8, 52], [50, 932, 28, 7.5, 50],
-    [-42, 995, 24, 7, 46], [46, 1015, 26, 8.2, 48],
-    [-52, 1085, 32, 9.5, 58], [54, 1105, 30, 9.0, 56],
-    [-46, 1175, 28, 8.5, 54], [48, 1190, 28, 8.0, 52],
-    [-56, 1265, 34, 10, 62], [58, 1280, 32, 9.5, 60],
-    [-50, 1365, 36, 11, 66], [52, 1380, 34, 10.5, 64],
-    [-112, 960, 54, 14, 96], [118, 980, 56, 14, 98],
-    [-124, 1190, 58, 15, 102], [128, 1210, 60, 16, 106],
+    [-46, 860, 24, 7, 46], [48, 880, 26, 7.5, 48],
+    [-56, 975, 30, 8.5, 56], [58, 995, 32, 9.0, 58],
+    [-50, 1085, 28, 8, 52], [54, 1110, 30, 8.5, 54],
+    [-62, 1210, 34, 10, 62], [60, 1235, 32, 9.5, 60],
+    [-58, 1345, 34, 9.5, 64], [56, 1370, 32, 9.0, 58],
+    [-66, 1485, 38, 11, 68], [64, 1510, 36, 10.5, 66],
+    [-70, 1650, 42, 12, 74], [74, 1680, 44, 13, 78],
+    [-82, 1850, 48, 14, 86], [86, 1880, 50, 14.5, 88],
+    [-128, 1020, 58, 15, 102], [132, 1060, 60, 16, 108],
+    [-138, 1290, 62, 16, 112], [142, 1320, 64, 17, 116],
+    [-148, 1590, 68, 18, 120], [154, 1620, 72, 19, 128],
   ];
   for (const [dx, dz, rx, ry, rz] of duneConfigs) {
     const dune = new THREE.Mesh(duneGeo, duneMat);
@@ -601,12 +606,12 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
     desertGroup.add(dune);
   }
 
-  // Terraced sandstone desert rock mesas
+  // Terraced sandstone desert rock mesas (distant horizon landmarks)
   const mesaCoords = [
-    [-82, 885, 26, 18], [86, 892, 30, 22],
-    [-92, 1030, 34, 26], [96, 1050, 32, 24],
-    [-76, 1185, 30, 21], [80, 1175, 29, 20],
-    [-94, 1325, 36, 28], [98, 1340, 34, 25],
+    [-98, 940, 28, 18], [104, 960, 32, 22],
+    [-112, 1160, 36, 26], [116, 1190, 34, 24],
+    [-96, 1395, 34, 22], [102, 1425, 32, 20],
+    [-122, 1620, 42, 28], [126, 1650, 40, 26],
   ];
   for (const [mx, mz, mw, mh] of mesaCoords) {
     const lower = new THREE.Mesh(new THREE.CylinderGeometry(mw * 0.72, mw, mh * 0.65, 7), rockMat);
@@ -619,10 +624,10 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
   // Lightweight cached roadside boulders & dry scrub tufts
   const boulderGeo = new THREE.DodecahedronGeometry(1, 0);
   const scrubGeo = new THREE.ConeGeometry(0.45, 0.95, 5);
-  for (let i = 0; i < 42; i++) {
+  for (let i = 0; i < 64; i++) {
     const side = i % 2 === 0 ? -1 : 1;
-    const bx = side * (16.5 + ((i * 19) % 38));
-    const bz = 820 + ((i * 37) % 560);
+    const bx = side * (16.5 + ((i * 19) % 44));
+    const bz = 830 + ((i * 41) % 1100);
     const s = 0.65 + ((i * 7) % 10) * 0.16;
     const boulder = new THREE.Mesh(boulderGeo, rockMat);
     boulder.position.set(bx, s * 0.42, bz);
@@ -637,7 +642,7 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
     }
   }
 
-  // Overhead highway distance sign gantries along the longer approach
+  // Overhead highway distance sign gantries along the 600m approach
   const legGeo = new THREE.BoxGeometry(0.75, 11.2, 0.75);
   const beamGeo = new THREE.BoxGeometry(29.0, 0.95, 0.95);
   const boardGeo = new THREE.PlaneGeometry(11.4, 2.7);
@@ -657,14 +662,15 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
     gg.add(legL, legR, beam, board);
     desertGroup.add(gg);
   };
-  addHighwayGantry(1048, 'BORDER GATE · 255M', 'CARGO CHECKPOINT AHEAD');
+  addHighwayGantry(1240, 'BORDER GATE · 445M', 'CARGO CHECKPOINT AHEAD');
+  addHighwayGantry(1090, 'BORDER GATE · 295M', 'MAINTAIN LANE SPEED');
   addHighwayGantry(960, 'CITY BORDER · 165M', 'AIRSPACE LOCKED');
   addHighwayGantry(880, 'CITY BORDER · 85M', 'PREPARE CARGO SCAN');
   addHighwayGantry(826, 'SCAN ZONE · 35M', 'OBEY OFFICER SIGNALS');
 
-  // Desert Staging Outpost Shack near the new rendezvous (zero dynamic PointLight for smooth mobile FPS!)
+  // Desert Staging Outpost Shack near the rendezvous (zero dynamic PointLight for smooth mobile FPS!)
   const shack = new THREE.Group();
-  shack.position.set(20.5, 0.14, 1135);
+  shack.position.set(20.5, 0.14, 1395);
   const shackBody = new THREE.Mesh(new THREE.BoxGeometry(8.5, 3.8, 6.8), concreteMat);
   shackBody.position.y = 1.9;
   const shackRoof = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.45, 7.8), rustySlateMat);
@@ -685,15 +691,67 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
 
   const barrelGeo = new THREE.CylinderGeometry(0.42, 0.42, 1.25, 8);
   const barrelMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.65, metalness: 0.35 });
-  for (const [ox, oz] of [[15.2, 1132.4], [15.8, 1133.5], [14.7, 1133.8]]) {
+  for (const [ox, oz] of [[15.2, 1392.4], [15.8, 1393.5], [14.7, 1393.8]]) {
     const b = new THREE.Mesh(barrelGeo, barrelMat);
     b.position.set(ox, 0.76, oz);
     desertGroup.add(b);
   }
 
+  // ==================================================================
+  // 1B. 200M ENCLOSED FORTIFIED POST-GATE ENTRY CORRIDOR (z: 792 -> 592)
+  // Masks the city reveal cleanly so Tech Pirates ambush in a tense choke point!
+  // ==================================================================
+  const corridorGroup = new THREE.Group();
+  const corrLen = 200;
+  const corrCenterZ = borderZ - corrLen * 0.5; // 692
+  const corrFloor = new THREE.Mesh(new THREE.PlaneGeometry(25.6, corrLen), roadMat);
+  corrFloor.rotation.x = -Math.PI * 0.5;
+  corrFloor.position.set(0, 0.145, corrCenterZ);
+  corridorGroup.add(corrFloor);
+
+  const corrWallGeo = new THREE.BoxGeometry(1.4, 14.5, corrLen);
+  for (const side of [-1, 1]) {
+    const wall = new THREE.Mesh(corrWallGeo, darkConcreteMat);
+    wall.position.set(side * 13.0, 7.25, corrCenterZ);
+    const hazBand = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.2, corrLen), hazardMat);
+    hazBand.position.set(side * 12.22, 1.2, corrCenterZ);
+    corridorGroup.add(wall, hazBand);
+  }
+
+  const corrRoof = new THREE.Mesh(new THREE.BoxGeometry(27.4, 1.6, corrLen), concreteMat);
+  corrRoof.position.set(0, 14.4, corrCenterZ);
+  corridorGroup.add(corrRoof);
+
+  // Structural steel ceiling ribs & recessed LED light strips spaced every 16m
+  const ribGeo = new THREE.BoxGeometry(24.8, 0.65, 1.2);
+  const stripGeo = new THREE.BoxGeometry(8.5, 0.16, 0.45);
+  const pylonGeo = new THREE.BoxGeometry(0.9, 13.8, 1.1);
+  for (let z = borderZ - 12; z >= borderZ - corrLen + 8; z -= 16) {
+    const rib = new THREE.Mesh(ribGeo, steelMat);
+    rib.position.set(0, 13.4, z);
+    const strip = new THREE.Mesh(stripGeo, z % 32 === 0 ? amberGlowMat : cyanTrimMat);
+    strip.position.set(0, 13.0, z);
+    const pL = new THREE.Mesh(pylonGeo, steelMat);
+    pL.position.set(-12.0, 6.9, z);
+    const pR = new THREE.Mesh(pylonGeo, steelMat);
+    pR.position.set(12.0, 6.9, z);
+    corridorGroup.add(rib, strip, pL, pR);
+  }
+
+  // Exit threshold gantry sign visible just as you emerge into the city
+  const exitTex = makeBoardTexture('SKYLINE CITY', 'SECTOR 04 ACCESS', '#22d3ee', '#67e8f9');
+  disposables.push(exitTex);
+  const exitBoard = new THREE.Mesh(
+    new THREE.PlaneGeometry(14.2, 3.2),
+    new THREE.MeshBasicMaterial({ map: exitTex, toneMapped: false })
+  );
+  exitBoard.position.set(0, 11.4, borderZ - corrLen + 1.2);
+  corridorGroup.add(exitBoard);
+  desertGroup.add(corridorGroup);
+
   // Single lightweight directional fill light for warm desert readability (no shadows!)
   const desertFill = new THREE.DirectionalLight(0xffcf99, 1.05);
-  desertFill.position.set(-45, 72, 1220);
+  desertFill.position.set(-45, 72, 1420);
   desertGroup.add(desertFill);
 
   group.add(desertGroup);

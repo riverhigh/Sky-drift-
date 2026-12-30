@@ -595,6 +595,9 @@ export class SkylineEngine {
   private drivingPrologueCar = false;
   private lastProloguePrompt = '';
   private airspaceWarnCooldown = 0;
+  private worldZone: 'desert' | 'city' = 'city';
+  private desertCommsStep = 0;
+  private desertFogColor = new THREE.Color(0x9a6d56);
   private modBayOpen = false;
   private modBayYaw = 0.65;
   private modBayPitch = 0.24;
@@ -1610,6 +1613,7 @@ export class SkylineEngine {
       this.prologuePhase = 'inactive';
       this.drivingPrologueCar = false;
       this.prologue?.setActiveVisible(false);
+      this.setWorldZone('city');
       this.startWakeUp(true);
     }
   }
@@ -1631,6 +1635,7 @@ export class SkylineEngine {
     this.pendingRest = false;
     this.sleepFade = 0;
     this.mode = 'title';
+    this.setWorldZone('city');
     this.cameraMode = 'cockpit';
     this.seat = 'driver';
     this.lookYaw = 0;
@@ -3581,13 +3586,24 @@ export class SkylineEngine {
   // ------------------------------------------------------------------
   // PROLOGUE: HOT CARGO (Rendezvous -> Border Bribe -> 2-Wave Ambush -> Spectre V1)
   // ------------------------------------------------------------------
+  private setWorldZone(zone: 'desert' | 'city'): void {
+    this.worldZone = zone;
+    const showCity = zone === 'city';
+    if (this.city) this.city.root.visible = showCity;
+    if (this.safeHouse) this.safeHouse.group.visible = showCity;
+    if (this.hangarClub) this.hangarClub.group.visible = showCity;
+    if (this.jetpacks) this.jetpacks.group.visible = showCity;
+  }
+
   public startPrologue(): void {
     if (!this.prologue) return;
     this.audio.unlock();
     this.prologuePhase = 'rendezvous_walk';
     this.prologueScanTimer = 0;
+    this.desertCommsStep = 0;
     this.lastProloguePrompt = '';
     this.prologueDialogue = 'VEX (COMMS): Meet me at the beacon on the desert highway. Don’t draw attention.';
+    this.setWorldZone('desert');
     this.drivingPrologueCar = false;
     this.wakeUpActive = false;
     this.wakeUpTimer = 0;
@@ -3648,6 +3664,7 @@ export class SkylineEngine {
     this.lookYaw = 0;
     this.lookPitch = -0.01;
     this.velocity.set(0, 0, 0);
+    this.applyDynamicAtmosphere(0);
     this.syncVehicleVisibility();
     this.showBanner('info', 'PROLOGUE: HOT CARGO', 'Walk to the glowing rendezvous beacon ahead');
     this.emitHud();
@@ -3730,6 +3747,7 @@ export class SkylineEngine {
     this.prologueDialogue = '';
     this.prologue?.clearPirates();
     this.prologue?.setActiveVisible(false);
+    this.setWorldZone('city');
     this.save.prologueComplete = true;
     this.save.activeVehicle = this.save.spectreUnlocked ? this.save.activeVehicle : 'viperx';
     if (!this.save.ownedVehicles.includes('viperx')) this.save.ownedVehicles.unshift('viperx');
@@ -4230,12 +4248,23 @@ export class SkylineEngine {
     const s = sampleDynamicLighting(this.dynamicLighting, this.save.dayTime, this.hazeAmt, this.rainAmt);
     const cloudFade = THREE.MathUtils.clamp((this.position.y - 245) / 60, 0, 1);
 
-    this.fog.color.copy(s.fogColor);
-    this.fog.density = THREE.MathUtils.lerp(s.fogDensity, s.fogDensity * 0.34, cloudFade);
-    if (this.scene.background instanceof THREE.Color) {
-      this.scene.background.copy(s.fogColor);
+    if (this.worldZone === 'desert') {
+      // Warm dusk distance fog hides the towering Border Gate (620m away) on frame 1!
+      this.fog.color.copy(this.desertFogColor);
+      this.fog.density = 0.0044;
+      if (this.scene.background instanceof THREE.Color) {
+        this.scene.background.copy(this.desertFogColor);
+      } else {
+        this.scene.background = this.desertFogColor.clone();
+      }
     } else {
-      this.scene.background = s.fogColor.clone();
+      this.fog.color.copy(s.fogColor);
+      this.fog.density = THREE.MathUtils.lerp(s.fogDensity, s.fogDensity * 0.34, cloudFade);
+      if (this.scene.background instanceof THREE.Color) {
+        this.scene.background.copy(s.fogColor);
+      } else {
+        this.scene.background = s.fogColor.clone();
+      }
     }
 
     this.hemiLight.color.copy(s.hemiSky);
@@ -4833,7 +4862,7 @@ export class SkylineEngine {
     }
 
     const maxBoundX = 920;
-    const maxBoundZ = this.prologuePhase !== 'inactive' ? 1460 : 920;
+    const maxBoundZ = this.prologuePhase !== 'inactive' ? 2250 : 920;
     if (Math.abs(this.position.x) > maxBoundX) {
       this.position.x = Math.sign(this.position.x) * maxBoundX;
       this.velocity.x *= -0.5;
@@ -5474,7 +5503,7 @@ export class SkylineEngine {
             floorY = Math.max(0.28, surf.y);
           }
         } else {
-          const maxOnFootZ = this.prologuePhase !== 'inactive' ? 1440 : 880;
+          const maxOnFootZ = this.prologuePhase !== 'inactive' ? 2100 : 880;
           this.position.x = THREE.MathUtils.clamp(this.position.x, -880, 880);
           this.position.z = THREE.MathUtils.clamp(this.position.z, -880, maxOnFootZ);
           if (this.position.y < 14 && this.position.x >= 54 && this.position.x <= 118 && this.position.z >= 54 && this.position.z <= 114) {
@@ -6277,7 +6306,9 @@ export class SkylineEngine {
     this.applyDynamicAtmosphere(dt);
 
     this.updateShipTransform(dt);
-    this.city?.update(dt, this.elapsed, this.position.y, this.position, this.rainAmt);
+    if (this.worldZone === 'city') {
+      this.city?.update(dt, this.elapsed, this.position.y, this.position, this.rainAmt);
+    }
 
     if (this.city) {
       this.city.skyMesh.position.copy(this.position);
@@ -6901,8 +6932,10 @@ export class SkylineEngine {
           ? this.cockpit?.getWatchWorldPos(this.watchWorldPos)
           : null;
     this.holoDeck?.update(dt, this.elapsed, watchState, liveWatchPos ?? null);
-    this.jetpacks?.update(dt, this.elapsed);
-    this.hangarClub?.update(dt, this.elapsed, this.position, this.clubVentBreached);
+    if (this.worldZone === 'city') {
+      this.jetpacks?.update(dt, this.elapsed);
+      this.hangarClub?.update(dt, this.elapsed, this.position, this.clubVentBreached);
+    }
     if (this.airspaceWarnCooldown > 0) {
       this.airspaceWarnCooldown = Math.max(0, this.airspaceWarnCooldown - dt);
     }
@@ -6940,15 +6973,34 @@ export class SkylineEngine {
           this.lastProloguePrompt = curPrompt;
           this.emitHud();
         }
-      } else if (this.prologuePhase === 'border_drive' && this.mode === 'playing' && this.position.z <= 806.5) {
-        this.velocity.set(0, 0, 0);
-        this.position.z = 805.5;
-        this.prologuePhase = 'border_scan';
-        this.prologueScanTimer = 2.1;
-        this.prologue.setScanState('scanning');
-        this.prologueDialogue = 'BORDER OS: Scanning vehicle cargo bay... hold position.';
-        this.audio.playChime(2);
-        this.emitHud();
+      } else if (this.prologuePhase === 'border_drive' && this.mode === 'playing') {
+        // Multi-beat comms exchange across the long 600m desert highway approach
+        if (this.desertCommsStep === 0 && this.position.z <= 1265) {
+          this.desertCommsStep = 1;
+          this.prologueDialogue = 'VEX: Easy ride out here—no patrol drones past milepost 40. Keep your head down.';
+          this.audio.playChime(1);
+          this.emitHud();
+        } else if (this.desertCommsStep === 1 && this.position.z <= 1110) {
+          this.desertCommsStep = 2;
+          this.prologueDialogue = 'VEX: Cargo’s shielded against standard sweeps, mostly. If the gate flags us, follow my lead.';
+          this.audio.playChime(1);
+          this.emitHud();
+        } else if (this.desertCommsStep === 2 && this.position.z <= 965) {
+          this.desertCommsStep = 3;
+          this.prologueDialogue = 'VEX: Border Gate 04 ahead in the fog. Slowing down for the scanner arch.';
+          this.audio.playChime(2);
+          this.emitHud();
+        }
+        if (this.position.z <= 806.5) {
+          this.velocity.set(0, 0, 0);
+          this.position.z = 805.5;
+          this.prologuePhase = 'border_scan';
+          this.prologueScanTimer = 2.1;
+          this.prologue.setScanState('scanning');
+          this.prologueDialogue = 'BORDER OS: Scanning vehicle cargo bay... hold position.';
+          this.audio.playChime(2);
+          this.emitHud();
+        }
       } else if (this.prologuePhase === 'border_scan') {
         this.velocity.multiplyScalar(Math.exp(-8 * dt));
         this.prologueScanTimer -= dt;
@@ -6960,23 +7012,28 @@ export class SkylineEngine {
           this.emitHud();
         }
       } else if (this.prologuePhase === 'wave1' && this.mode === 'playing') {
+        // Silently swap Desert -> City while inside the enclosed 200m concrete corridor (zero pop-in!)
+        if (this.worldZone === 'desert' && this.position.z <= 750) {
+          this.setWorldZone('city');
+        }
         const res = this.prologue.fireVexTracer(
           _vexMuzzle.set(this.position.x + 1.1, this.position.y + 0.1, this.position.z - 1.2),
           dt
         );
         if (res.killed > 0) this.audio.playExplosion();
-        if (this.prologue.getAlivePirateCount() === 0 || this.position.z < 640) {
+        if (this.prologue.getAlivePirateCount() === 0 || this.position.z < 590) {
+          this.setWorldZone('city');
           this.prologuePhase = 'wave2';
           this.seat = 'passenger';
           this.switches.windowsDown = true;
           this.prologue.spawnWave(2, this.position);
-          this.prologueDialogue = 'VEX: Swap! Take the piece—I’ll drive! Shoot those Wave 2 pirates!';
+          this.prologueDialogue = 'VEX: Exiting the tunnel—swap! Take the piece, I’ll drive!';
           this.audio.playChime(4);
           this.showBanner('fail', 'ROLE SWAP · WAVE 2', 'VEX is driving! Click / Space / FIRE to shoot pirates!');
           this.emitHud();
         }
       } else if (this.prologuePhase === 'wave2' && this.mode === 'playing') {
-        if (this.position.z < 500 || this.prologue.getAlivePirateCount() === 0) {
+        if (this.position.z < 430 || this.prologue.getAlivePirateCount() === 0) {
           this.completePrologue(false);
         }
       }
