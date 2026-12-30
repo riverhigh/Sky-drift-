@@ -29,8 +29,12 @@ export interface HumanoidOptions {
 }
 
 /**
- * Builds an articulated, sculpted humanoid character (no box-body + round-head primitives).
- * Forward faces -Z by default; pass `facePositiveZ: true` to flip.
+ * Shared articulated humanoid character builder.
+ * - Realistic standing total height: ~1.77m at scale 1.0 (1.75m–1.80m target).
+ * - Slim athletic torso/shoulders (zero bulky box/backpack slabs).
+ * - Sculpted oval cranium + tapered jaw, ears, sclera/iris eyes, eyebrows,
+ *   nose bridge, subtle mouth line, and fitted layered hair.
+ * - Forward faces -Z by default; pass `facePositiveZ: true` to flip.
  */
 export function buildSculptedHumanoid(opts: HumanoidOptions): HumanoidRig {
   const { preset, seated = false, scale = 1.0, visorColor, facePositiveZ = false } = opts;
@@ -49,72 +53,76 @@ export function buildSculptedHumanoid(opts: HumanoidOptions): HumanoidRig {
       : preset === 'officer'
         ? 0x1e293b // Dark border enforcement armor
         : 0x3f4c5e;
-  const innerHex = preset === 'vex' ? 0x26292e : 0x0f172a;
-  const pantsHex = preset === 'vex' ? 0x20252c : 0x171d26;
+  const innerHex = preset === 'vex' ? 0x20242a : 0x0f172a;
+  const pantsHex = preset === 'vex' ? 0x1e232a : 0x171d26;
   const bootHex = 0x11151b;
-  const strapHex = preset === 'vex' ? 0xf59e0b : 0x475569; // Vex signature amber chest strap
+  const strapHex = preset === 'vex' ? 0xd97706 : 0x475569; // Subtle amber leather/webbing strap
   const hairHex = preset === 'vex' ? 0x181512 : 0x1e1a18;
   const glowHex = visorColor ?? (preset === 'vex' ? 0x22d3ee : 0x38bdf8);
 
-  const skinMat = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.65, metalness: 0.04 });
-  const jacketMat = new THREE.MeshStandardMaterial({ color: jacketHex, roughness: 0.72, metalness: 0.14 });
-  const innerMat = new THREE.MeshStandardMaterial({ color: innerHex, roughness: 0.8, metalness: 0.12 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsHex, roughness: 0.78, metalness: 0.08 });
-  const bootMat = new THREE.MeshStandardMaterial({ color: bootHex, roughness: 0.55, metalness: 0.25 });
-  const strapMat = new THREE.MeshStandardMaterial({ color: strapHex, roughness: 0.48, metalness: 0.28 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.85, metalness: 0.05 });
-  const metalMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.36, metalness: 0.75 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.65, metalness: 0.02 });
+  const jacketMat = new THREE.MeshStandardMaterial({ color: jacketHex, roughness: 0.74, metalness: 0.10 });
+  const innerMat = new THREE.MeshStandardMaterial({ color: innerHex, roughness: 0.80, metalness: 0.10 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsHex, roughness: 0.80, metalness: 0.06 });
+  const bootMat = new THREE.MeshStandardMaterial({ color: bootHex, roughness: 0.56, metalness: 0.20 });
+  const strapMat = new THREE.MeshStandardMaterial({ color: strapHex, roughness: 0.62, metalness: 0.18 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.86, metalness: 0.04 });
+  const metalMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.36, metalness: 0.72 });
   const glowMat = new THREE.MeshBasicMaterial({ color: glowHex, toneMapped: false });
+  const scleraMat = new THREE.MeshStandardMaterial({ color: 0xeef2f6, roughness: 0.45, metalness: 0.0 });
+  const irisMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.35, metalness: 0.05 });
+  const mouthMat = new THREE.MeshStandardMaterial({ color: 0x7a4e40, roughness: 0.75, metalness: 0.0 });
 
-  // Hip height: seated sits cleanly inside a vehicle tub, standing feet rest at y = 0
-  const hipY = seated ? 0.12 : 0.92;
+  // Hip height: seated drops directly into vehicle cushion; standing feet rest cleanly at y = 0
+  // Standing top-of-head = 0.88 + 0.11 + 0.52 + 0.26 = 1.77m
+  const hipY = seated ? 0.06 : 0.88;
 
-  // Pelvis / hips (tapered rounded form, NOT a slab!)
-  const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.145, 0.15, 10), pantsMat);
-  pelvis.scale.set(1.12, 1.0, 0.76);
+  // Slim contoured pelvis / hips
+  const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.132, 0.126, 0.14, 12), pantsMat);
+  pelvis.scale.set(1.06, 1.0, 0.70);
   pelvis.position.set(0, hipY + 0.02, 0);
   bodyRoot.add(pelvis);
 
-  // Utility belt + buckle
-  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.162, 0.16, 0.055, 12), bootMat);
-  belt.scale.set(1.12, 1.0, 0.78);
-  belt.position.set(0, hipY + 0.085, 0);
-  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.045, 0.03), preset === 'vex' ? strapMat : metalMat);
-  buckle.position.set(0, hipY + 0.085, -0.125);
+  // Slim utility belt + buckle
+  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.138, 0.136, 0.045, 12), bootMat);
+  belt.scale.set(1.06, 1.0, 0.72);
+  belt.position.set(0, hipY + 0.075, 0);
+  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.036, 0.02), preset === 'vex' ? strapMat : metalMat);
+  buckle.position.set(0, hipY + 0.075, -0.102);
   bodyRoot.add(belt, buckle);
 
-  // Articulated legs (thigh + knee + shin + heavy cargo boot)
+  // Articulated legs (thigh + knee + shin + streamlined cargo boot)
   const makeLeg = (side: -1 | 1) => {
     const leg = new THREE.Group();
-    leg.position.set(side * 0.105, hipY, 0);
+    leg.position.set(side * 0.09, hipY, 0);
     const shin = new THREE.Group();
 
-    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.078, 0.28, 5, 10), pantsMat);
-    const knee = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 8), innerMat);
-    const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.29, 5, 10), pantsMat);
-    const bootShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.076, 0.13, 10), bootMat);
-    const bootFoot = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.075, 0.22), bootMat);
-    const bootToe = new THREE.Mesh(new THREE.SphereGeometry(0.056, 8, 8), bootMat);
+    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.26, 5, 10), pantsMat);
+    const knee = new THREE.Mesh(new THREE.SphereGeometry(0.058, 8, 8), innerMat);
+    const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.27, 5, 10), pantsMat);
+    const bootShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.066, 0.12, 10), bootMat);
+    const bootFoot = new THREE.Mesh(new THREE.BoxGeometry(0.098, 0.068, 0.20), bootMat);
+    const bootToe = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), bootMat);
     bootToe.scale.set(1.0, 0.65, 1.1);
 
     if (seated) {
-      // Bent seated thigh going forward (-Z), lower leg tucked down
+      // Bent seated thigh going forward (-Z), lower leg tucked cleanly down into footwell
       thigh.rotation.x = Math.PI * 0.48;
-      thigh.position.set(0, -0.02, -0.18);
-      knee.position.set(0, -0.04, -0.35);
-      shin.position.set(0, -0.04, -0.35);
-      calf.position.set(0, -0.18, 0.02);
-      bootShaft.position.set(0, -0.33, 0.02);
-      bootFoot.position.set(0, -0.39, -0.03);
-      bootToe.position.set(0, -0.40, -0.13);
+      thigh.position.set(0, -0.02, -0.17);
+      knee.position.set(0, -0.04, -0.33);
+      shin.position.set(0, -0.04, -0.33);
+      calf.position.set(0, -0.17, 0.02);
+      bootShaft.position.set(0, -0.31, 0.02);
+      bootFoot.position.set(0, -0.365, -0.03);
+      bootToe.position.set(0, -0.375, -0.12);
     } else {
-      thigh.position.set(0, -0.20, 0);
-      knee.position.set(0, -0.41, -0.01);
-      shin.position.set(0, -0.41, 0);
-      calf.position.set(0, -0.21, 0.01);
-      bootShaft.position.set(0, -0.41, 0.01);
-      bootFoot.position.set(0, -0.47, -0.045);
-      bootToe.position.set(0, -0.48, -0.145);
+      thigh.position.set(0, -0.19, 0);
+      knee.position.set(0, -0.39, -0.01);
+      shin.position.set(0, -0.39, 0);
+      calf.position.set(0, -0.20, 0.01);
+      bootShaft.position.set(0, -0.39, 0.01);
+      bootFoot.position.set(0, -0.445, -0.04);
+      bootToe.position.set(0, -0.455, -0.13);
     }
 
     shin.add(calf, bootShaft, bootFoot, bootToe);
@@ -126,102 +134,109 @@ export function buildSculptedHumanoid(opts: HumanoidOptions): HumanoidRig {
   const rightLeg = makeLeg(1);
   bodyRoot.add(leftLeg.leg, rightLeg.leg);
 
-  // Tapered athletic torso / tactical jacket
+  // Slim athletic torso / tactical jacket (never boxy!)
   const baseTorsoY = hipY + 0.11;
   const torso = new THREE.Group();
   torso.position.set(0, baseTorsoY, 0);
 
-  // Lower torso (tapered waist up to broad chest)
-  const chestMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.205, 0.15, 0.46, 12), jacketMat);
-  chestMesh.scale.set(1.12, 1.0, 0.72);
-  chestMesh.position.set(0, 0.25, 0);
+  const chestMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.168, 0.128, 0.44, 14), jacketMat);
+  chestMesh.scale.set(1.08, 1.0, 0.64);
+  chestMesh.position.set(0, 0.24, 0);
   torso.add(chestMesh);
 
-  // Rounded shoulder yoke
-  const yoke = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.26, 5, 10), jacketMat);
+  // Smooth natural shoulder slope (not wide square shoulders)
+  const yoke = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.23, 5, 12), jacketMat);
   yoke.rotation.z = Math.PI * 0.5;
-  yoke.scale.set(0.86, 1.0, 0.92);
-  yoke.position.set(0, 0.46, 0);
+  yoke.scale.set(0.84, 1.0, 0.86);
+  yoke.position.set(0, 0.44, 0);
   torso.add(yoke);
 
   if (preset === 'vex') {
-    // High cropped tactical jacket collar
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.108, 0.125, 0.11, 10, 1, true), jacketMat);
-    collar.position.set(0, 0.525, 0.005);
-    collar.material = jacketMat.clone();
-    (collar.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+    // Fitted high tactical collar wrapping neatly around neck
+    const collarMat = jacketMat.clone();
+    collarMat.side = THREE.DoubleSide;
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.084, 0.102, 0.085, 12, 1, true), collarMat);
+    collar.position.set(0, 0.50, 0.004);
     torso.add(collar);
 
-    // Inner dark shirt V-opening
-    const shirtFront = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.04), innerMat);
-    shirtFront.position.set(0, 0.31, -0.13);
+    // Inner dark shirt placket along front chest
+    const shirtFront = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.34, 0.018), innerMat);
+    shirtFront.position.set(0, 0.29, -0.105);
     torso.add(shirtFront);
 
-    // Signature amber diagonal chest/shoulder strap + metal buckle
-    const diagStrap = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.54, 0.28), strapMat);
-    diagStrap.position.set(0.01, 0.29, -0.005);
-    diagStrap.rotation.z = -0.44;
-    const strapBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.055, 0.04), metalMat);
-    strapBuckle.position.set(-0.04, 0.32, -0.145);
-    // Small glowing amber chest transceiver pip
-    const pip = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.025, 0.02), new THREE.MeshBasicMaterial({ color: 0xfbbf24, toneMapped: false }));
-    pip.position.set(0.10, 0.39, -0.145);
-    // Cropped jacket hem
-    const hem = new THREE.Mesh(new THREE.CylinderGeometry(0.162, 0.156, 0.045, 12), innerMat);
-    hem.scale.set(1.12, 1.0, 0.74);
-    hem.position.set(0, 0.04, 0);
-    torso.add(diagStrap, strapBuckle, pip, hem);
+    // Slim contoured diagonal amber webbing strap (NO thick box slab protruding off back/shoulder!)
+    const frontStrap = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.44, 0.012), strapMat);
+    frontStrap.position.set(0.01, 0.27, -0.112);
+    frontStrap.rotation.z = -0.46;
+    const backStrap = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.44, 0.012), strapMat);
+    backStrap.position.set(0.01, 0.27, 0.106);
+    backStrap.rotation.z = -0.46;
+    const shoulderBridge = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.014, 0.175), strapMat);
+    shoulderBridge.position.set(0.115, 0.468, -0.004);
+    shoulderBridge.rotation.z = -0.18;
+    const strapBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.038, 0.02), metalMat);
+    strapBuckle.position.set(-0.028, 0.31, -0.12);
+    const pip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.028, 0.016, 0.012),
+      new THREE.MeshBasicMaterial({ color: 0xfbbf24, toneMapped: false })
+    );
+    pip.position.set(0.08, 0.37, -0.118);
+    // Cropped fitted hem
+    const hem = new THREE.Mesh(new THREE.CylinderGeometry(0.136, 0.132, 0.036, 14), innerMat);
+    hem.scale.set(1.08, 1.0, 0.66);
+    hem.position.set(0, 0.03, 0);
+    torso.add(frontStrap, backStrap, shoulderBridge, strapBuckle, pip, hem);
   } else if (preset === 'officer') {
-    // Armored ballistic chest plate + shoulder pads + glowing badge
-    const vest = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.34, 0.23), innerMat);
-    vest.position.set(0, 0.30, -0.015);
-    const chestPlate = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.20, 0.05), metalMat);
-    chestPlate.position.set(0, 0.35, -0.135);
-    const badge = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.032, 0.02), glowMat);
-    badge.position.set(-0.09, 0.39, -0.162);
-    const radio = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.10, 0.04), bootMat);
-    radio.position.set(0.14, 0.43, -0.11);
-    const padGeo = new THREE.SphereGeometry(0.095, 10, 8);
+    // Sleek contoured ballistic vest + compact badge & radio
+    const vest = new THREE.Mesh(new THREE.CylinderGeometry(0.172, 0.145, 0.31, 12), innerMat);
+    vest.scale.set(1.04, 1.0, 0.68);
+    vest.position.set(0, 0.28, -0.006);
+    const chestPlate = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.022), metalMat);
+    chestPlate.position.set(0, 0.33, -0.116);
+    const badge = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.024, 0.014), glowMat);
+    badge.position.set(-0.072, 0.365, -0.13);
+    const radio = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.082, 0.026), bootMat);
+    radio.position.set(0.11, 0.40, -0.095);
+    const padGeo = new THREE.SphereGeometry(0.068, 10, 8);
     const padL = new THREE.Mesh(padGeo, innerMat);
-    padL.scale.set(1.0, 0.65, 1.1);
-    padL.position.set(-0.24, 0.47, 0);
+    padL.scale.set(0.95, 0.56, 1.05);
+    padL.position.set(-0.20, 0.445, 0);
     const padR = padL.clone();
-    padR.position.x = 0.24;
+    padR.position.x = 0.20;
     torso.add(vest, chestPlate, badge, radio, padL, padR);
   }
   bodyRoot.add(torso);
 
-  // Sculpted articulated arms (upper arm + elbow + forearm + hand)
+  // Slim sculpted articulated arms (upper arm + elbow + forearm + hand)
   const makeArm = (side: -1 | 1) => {
     const arm = new THREE.Group();
-    arm.position.set(side * 0.245, 0.44, 0);
-    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.22, 4, 8), jacketMat);
-    upper.position.set(0, -0.14, 0);
-    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), innerMat);
-    elbow.position.set(0, -0.27, 0);
+    arm.position.set(side * 0.205, 0.42, 0);
+    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.046, 0.21, 4, 10), jacketMat);
+    upper.position.set(0, -0.13, 0);
+    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), innerMat);
+    elbow.position.set(0, -0.255, 0);
 
     const forearm = new THREE.Group();
-    forearm.position.set(0, -0.27, 0);
-    const lower = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.20, 4, 8), jacketMat);
-    lower.position.set(0, -0.13, 0);
-    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.044, 0.045, 8), innerMat);
-    cuff.position.set(0, -0.23, 0);
+    forearm.position.set(0, -0.255, 0);
+    const lower = new THREE.Mesh(new THREE.CapsuleGeometry(0.040, 0.19, 4, 10), jacketMat);
+    lower.position.set(0, -0.125, 0);
+    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.040, 0.036, 0.038, 8), innerMat);
+    cuff.position.set(0, -0.22, 0);
     const hand = new THREE.Mesh(
-      new THREE.SphereGeometry(0.044, 8, 8),
+      new THREE.SphereGeometry(0.038, 8, 8),
       preset === 'officer' ? bootMat : skinMat
     );
-    hand.scale.set(0.88, 1.15, 0.72);
-    hand.position.set(0, -0.285, -0.005);
+    hand.scale.set(0.84, 1.12, 0.68);
+    hand.position.set(0, -0.27, -0.004);
     forearm.add(lower, cuff, hand);
     arm.add(upper, elbow, forearm);
 
     if (seated) {
-      // Arms naturally reaching forward toward the steering wheel (-Z)
       arm.rotation.set(0.72, side * 0.14, side * -0.12);
       forearm.rotation.set(0.72, side * -0.24, 0);
     } else {
-      arm.rotation.z = side * -0.08;
-      forearm.rotation.x = 0.18;
+      arm.rotation.z = side * -0.07;
+      forearm.rotation.x = 0.16;
     }
 
     torso.add(arm);
@@ -231,63 +246,111 @@ export function buildSculptedHumanoid(opts: HumanoidOptions): HumanoidRig {
   const leftArm = makeArm(-1);
   const rightArm = makeArm(1);
 
-  // Sculpted neck + jawline head + hair / helmet
+  // Sculpted neck + tapered oval head + subtle ears + crisp facial features
   const head = new THREE.Group();
-  head.position.set(0, 0.54, -0.01);
+  head.position.set(0, 0.52, -0.01);
 
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.068, 0.12, 10), skinMat);
-  neck.position.set(0, 0.025, 0.01);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.050, 0.058, 0.105, 12), skinMat);
+  neck.position.set(0, 0.025, 0.008);
   head.add(neck);
 
-  // Cranium + tapered jawline/chin for a human silhouette (not a ball!)
-  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.108, 14, 12), skinMat);
-  cranium.scale.set(0.90, 1.02, 0.96);
-  cranium.position.set(0, 0.148, 0);
-  const jaw = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.058, 0.10, 10), skinMat);
-  jaw.scale.set(0.92, 1.0, 0.94);
-  jaw.position.set(0, 0.085, -0.016);
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.044, 5), skinMat);
-  nose.rotation.x = -Math.PI * 0.42;
-  nose.position.set(0, 0.128, -0.108);
-  head.add(cranium, jaw, nose);
+  // Smooth oval cranium + tapered jaw/chin (natural human proportions)
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.104, 18, 16), skinMat);
+  cranium.scale.set(0.89, 1.04, 0.96);
+  cranium.position.set(0, 0.152, 0);
+  const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.082, 14, 12), skinMat);
+  jaw.scale.set(0.86, 1.04, 0.92);
+  jaw.position.set(0, 0.095, -0.016);
+  const chin = new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 8), skinMat);
+  chin.scale.set(1.1, 0.72, 0.92);
+  chin.position.set(0, 0.048, -0.055);
+  // Subtle left & right ears
+  const earGeo = new THREE.SphereGeometry(0.024, 8, 8);
+  const earL = new THREE.Mesh(earGeo, skinMat);
+  earL.scale.set(0.45, 1.2, 0.78);
+  earL.position.set(-0.092, 0.132, 0.004);
+  const earR = earL.clone();
+  earR.position.x = 0.092;
+  head.add(cranium, jaw, chin, earL, earR);
 
   if (preset === 'officer') {
-    // Full tactical riot helmet with glowing visor slit
-    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.134, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.68), innerMat);
-    helmet.position.set(0, 0.165, 0.008);
-    const chinGuard = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.065, 0.10), innerMat);
-    chinGuard.position.set(0, 0.095, -0.075);
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.205, 0.056, 0.08), glowMat);
-    visor.position.set(0, 0.155, -0.095);
-    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.022, 0.06), metalMat);
-    brim.position.set(0, 0.195, -0.115);
+    // Sleek tactical riot helmet with glowing visor slit
+    const helmet = new THREE.Mesh(
+      new THREE.SphereGeometry(0.122, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.68),
+      innerMat
+    );
+    helmet.scale.set(0.94, 1.02, 1.0);
+    helmet.position.set(0, 0.158, 0.006);
+    const chinGuard = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.056, 0.09), innerMat);
+    chinGuard.position.set(0, 0.086, -0.068);
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.184, 0.046, 0.07), glowMat);
+    visor.position.set(0, 0.148, -0.088);
+    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.194, 0.018, 0.05), metalMat);
+    brim.position.set(0, 0.182, -0.105);
     head.add(helmet, chinGuard, visor, brim);
   } else {
-    // Sculpted short dark hair cap + swept crown
-    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.123, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.54), hairMat);
-    hairCap.scale.set(0.94, 1.02, 1.02);
-    hairCap.position.set(0, 0.172, 0.015);
-    const hairBack = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.11, 0.09), hairMat);
-    hairBack.position.set(0, 0.135, 0.085);
-    const hairFringe = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.045, 0.08), hairMat);
-    hairFringe.position.set(0.01, 0.235, -0.065);
-    hairFringe.rotation.x = 0.25;
-    hairFringe.rotation.z = -0.08;
-    head.add(hairCap, hairBack, hairFringe);
+    // Crisp sculpted nose bridge, understated mouth, eyebrows, and eyes (sclera + dark iris)
+    const noseBridge = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.046, 6), skinMat);
+    noseBridge.scale.set(0.85, 1.0, 0.85);
+    noseBridge.rotation.x = -Math.PI * 0.42;
+    noseBridge.position.set(0, 0.122, -0.098);
+    const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.007, 0.010), mouthMat);
+    mouth.position.set(0, 0.082, -0.084);
+    head.add(noseBridge, mouth);
+
+    // Eyes & eyebrows (facing -Z: left eye is -X, right eye is +X)
+    const addNaturalEye = (ex: number, tilt: number) => {
+      const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.0145, 10, 8), scleraMat);
+      sclera.scale.set(1.18, 0.68, 0.45);
+      sclera.position.set(ex, 0.146, -0.091);
+      const iris = new THREE.Mesh(new THREE.SphereGeometry(0.0082, 8, 8), irisMat);
+      iris.scale.set(1.0, 1.0, 0.45);
+      iris.position.set(ex, 0.146, -0.096);
+      const brow = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.008, 0.012), hairMat);
+      brow.position.set(ex, 0.168, -0.090);
+      brow.rotation.z = tilt;
+      head.add(sclera, iris, brow);
+    };
 
     if (preset === 'vex') {
-      // VEX's iconic glowing cyan cybernetic lens/visor over his LEFT eye (+X facing -Z? wait: facing -Z, left eye is -X!)
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.048, 0.04), metalMat);
-      frame.position.set(-0.048, 0.152, -0.105);
-      const lens = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.028, 0.025), glowMat);
-      lens.position.set(-0.048, 0.152, -0.12);
-      const templeBand = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.022, 0.13), metalMat);
-      templeBand.position.set(-0.108, 0.156, -0.045);
-      // Natural right eye
-      const rightEye = new THREE.Mesh(new THREE.SphereGeometry(0.013, 6, 6), hairMat);
-      rightEye.position.set(0.045, 0.152, -0.106);
-      head.add(frame, lens, templeBand, rightEye);
+      // Natural right eye (+X) + subtle brow on both sides
+      addNaturalEye(0.038, 0.07);
+      const browL = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.008, 0.012), hairMat);
+      browL.position.set(-0.038, 0.168, -0.090);
+      browL.rotation.z = -0.08;
+      // Compact glowing cyan cybernetic lens/visor over Vex's LEFT eye (-X)
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.034, 0.022), metalMat);
+      frame.position.set(-0.039, 0.146, -0.092);
+      const lens = new THREE.Mesh(new THREE.BoxGeometry(0.040, 0.016, 0.014), glowMat);
+      lens.position.set(-0.039, 0.146, -0.100);
+      const templeBand = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.014, 0.098), metalMat);
+      templeBand.position.set(-0.088, 0.149, -0.044);
+      head.add(browL, frame, lens, templeBand);
+    } else {
+      addNaturalEye(-0.038, -0.06);
+      addNaturalEye(0.038, 0.06);
     }
+
+    // Fitted layered sculpted hair cap (no boxy slab hair!)
+    const hairCap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.111, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      hairMat
+    );
+    hairCap.scale.set(0.92, 1.04, 1.00);
+    hairCap.position.set(0, 0.164, 0.008);
+    const hairCrown = new THREE.Mesh(new THREE.SphereGeometry(0.082, 12, 10), hairMat);
+    hairCrown.scale.set(1.02, 0.52, 1.18);
+    hairCrown.position.set(0.008, 0.242, -0.012);
+    hairCrown.rotation.x = 0.18;
+    const hairNape = new THREE.Mesh(new THREE.SphereGeometry(0.090, 12, 10), hairMat);
+    hairNape.scale.set(0.92, 0.88, 0.62);
+    hairNape.position.set(0, 0.132, 0.064);
+    const sideBurnL = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), hairMat);
+    sideBurnL.scale.set(0.45, 1.65, 0.85);
+    sideBurnL.position.set(-0.088, 0.146, -0.012);
+    const sideBurnR = sideBurnL.clone();
+    sideBurnR.position.x = 0.088;
+    head.add(hairCap, hairCrown, hairNape, sideBurnL, sideBurnR);
   }
 
   torso.add(head);
@@ -319,12 +382,12 @@ export function animateHumanoid(
   walkSpeed = 0,
   seated = false
 ): void {
-  const breath = Math.sin(elapsed * 2.1) * 0.008;
+  const breath = Math.sin(elapsed * 2.1) * 0.006;
   rig.torso.position.y = rig.baseTorsoY + breath;
 
   if (seated) {
     rig.head.rotation.y = Math.sin(elapsed * 0.9) * 0.08;
-    rig.head.rotation.x = Math.sin(elapsed * 1.4) * 0.025;
+    rig.head.rotation.x = Math.sin(elapsed * 1.4) * 0.022;
     return;
   }
 

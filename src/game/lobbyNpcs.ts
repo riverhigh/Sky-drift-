@@ -137,37 +137,76 @@ function createStylizedHuman(opts: BuildCharacterOpts) {
     torso.add(bag);
   }
 
-  // Head pivot
+  // Head pivot with sculpted oval face, ears, eyes, brows, nose bridge, mouth & layered hair
   const head = new THREE.Group();
   head.position.set(0, 0.52, 0);
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.066, 0.10, 8), skinMat);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.050, 0.058, 0.10, 10), skinMat);
   neck.position.set(0, 0.02, 0);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.128, 14, 12), skinMat);
-  skull.scale.set(0.92, 1.08, 0.96);
-  skull.position.set(0, 0.16, 0);
-  head.add(neck, skull);
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.108, 16, 14), skinMat);
+  skull.scale.set(0.90, 1.04, 0.96);
+  skull.position.set(0, 0.15, 0);
+  const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.082, 12, 10), skinMat);
+  jaw.scale.set(0.86, 1.02, 0.92);
+  jaw.position.set(0, 0.094, 0.014);
+  const earGeo = new THREE.SphereGeometry(0.022, 8, 8);
+  const earL = new THREE.Mesh(earGeo, skinMat);
+  earL.scale.set(0.45, 1.2, 0.78);
+  earL.position.set(-0.094, 0.132, -0.004);
+  const earR = earL.clone();
+  earR.position.x = 0.094;
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.044, 6), skinMat);
+  nose.rotation.x = Math.PI * 0.42;
+  nose.position.set(0, 0.125, 0.098);
+  const mouth = new THREE.Mesh(
+    new THREE.BoxGeometry(0.042, 0.007, 0.010),
+    new THREE.MeshStandardMaterial({ color: 0x7c4f42, roughness: 0.75 })
+  );
+  mouth.position.set(0, 0.084, 0.086);
+  head.add(neck, skull, jaw, earL, earR, nose, mouth);
 
-  // Hair cap
-  const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.134, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
-  hairCap.scale.set(0.96, 1.08, 1.02);
-  hairCap.position.set(0, 0.175, -0.01);
+  // Subtle sclera/iris eyes + eyebrows (facing +Z in lobbyNpcs)
+  const scleraMat = new THREE.MeshStandardMaterial({ color: 0xeef2f6, roughness: 0.45 });
+  const irisMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.35 });
+  for (const side of [-1, 1] as const) {
+    const sc = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 8), scleraMat);
+    sc.scale.set(1.16, 0.68, 0.45);
+    sc.position.set(side * 0.038, 0.148, 0.092);
+    const ir = new THREE.Mesh(new THREE.SphereGeometry(0.008, 8, 8), irisMat);
+    ir.scale.set(1.0, 1.0, 0.45);
+    ir.position.set(side * 0.038, 0.148, 0.097);
+    const br = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.008, 0.010), hairMat);
+    br.position.set(side * 0.038, 0.170, 0.091);
+    br.rotation.z = side * -0.06;
+    head.add(sc, ir, br);
+  }
+
+  // Fitted layered hair cap
+  const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat);
+  hairCap.scale.set(0.93, 1.04, 1.00);
+  hairCap.position.set(0, 0.164, -0.008);
   head.add(hairCap);
   if (opts.hairStyle === 'bob') {
-    const backHair = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.20, 0.12), hairMat);
-    backHair.position.set(0, 0.12, -0.085);
+    const backHair = new THREE.Mesh(new THREE.SphereGeometry(0.105, 12, 10), hairMat);
+    backHair.scale.set(0.96, 1.02, 0.66);
+    backHair.position.set(0, 0.115, -0.064);
     head.add(backHair);
   } else if (opts.hairStyle === 'bun') {
-    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), hairMat);
-    bun.position.set(0, 0.24, -0.11);
+    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.056, 10, 8), hairMat);
+    bun.position.set(0, 0.228, -0.096);
     head.add(bun);
+  } else {
+    const crown = new THREE.Mesh(new THREE.SphereGeometry(0.082, 12, 8), hairMat);
+    crown.scale.set(1.0, 0.5, 1.15);
+    crown.position.set(0, 0.238, 0.01);
+    head.add(crown);
   }
 
   if (opts.hasGlasses || opts.role === 'security') {
     const glasses = new THREE.Mesh(
-      new THREE.BoxGeometry(0.19, 0.044, 0.06),
-      new THREE.MeshStandardMaterial({ color: 0x0b101b, roughness: 0.14, metalness: 0.85 })
+      new THREE.BoxGeometry(0.168, 0.036, 0.04),
+      new THREE.MeshStandardMaterial({ color: 0x0b101b, roughness: 0.16, metalness: 0.85 })
     );
-    glasses.position.set(0, 0.165, 0.108);
+    glasses.position.set(0, 0.148, 0.096);
     head.add(glasses);
   }
   torso.add(head);
