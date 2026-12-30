@@ -26,6 +26,7 @@ export interface LobbyNpcSystem {
   group: THREE.Group;
   update: (dt: number, elapsed: number) => void;
   hasWalkerNear: (x: number, z: number, radius: number) => boolean;
+  getNpcPositions: () => { id: string; role: LobbyNpcRole; pos: THREE.Vector3 }[];
   dispose: () => void;
 }
 
@@ -623,5 +624,12 @@ export function buildLobbyNpcs(groundY: number): LobbyNpcSystem {
     });
   };
 
-  return { group, update, hasWalkerNear, dispose };
+  const getNpcPositions = () =>
+    entries.map((e, i) => ({
+      id: `lobby_npc_${i}`,
+      role: e.role,
+      pos: e.group.position.clone().add(new THREE.Vector3(0, 1.0, 0)),
+    }));
+
+  return { group, update, hasWalkerNear, getNpcPositions, dispose };
 }

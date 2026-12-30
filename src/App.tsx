@@ -203,15 +203,25 @@ const INITIAL_HUD: HudSnapshot = {
   activeClubJob: null,
   drone: {
     active: false,
+    fromVehicle: false,
     battery: 100,
     signal: 100,
     payload: 'recon',
+    unlockedPayloads: ['recon'],
     thermalOn: false,
     altitudeM: 0,
     distanceM: 0,
     drillProgress: 0,
     taggedCount: 0,
     statusHint: '',
+  },
+  scanSummary: {
+    active: false,
+    source: 'watch',
+    radius: 45,
+    counts: { enemies: 0, civs: 0, cameras: 0, loot: 0 },
+    remainingSec: 0,
+    cooldownSec: 0,
   },
 };
 
@@ -894,6 +904,28 @@ export default function App() {
                       <span>{hud.roofFocused ? 'FLY VIEW' : 'ROOF'}</span>
                     </button>
                   )}
+                  {isDriver && (
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.deployMiniDrone()}
+                      className="flex items-center gap-1 px-2 py-1 rounded-md border bg-slate-950/85 border-fuchsia-400/45 text-fuchsia-200 hover:bg-slate-900 text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap"
+                      aria-label="Launch FPV Drone out Window"
+                    >
+                      <Radio className="w-3 h-3" />
+                      <span>DRONE</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Active Pulse-Scan Headcount Readout (synced with car, watch & drone!) */}
+              {hud.scanSummary.active && (
+                <div className="mt-1 inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2.5 py-0.5 rounded bg-slate-950/88 border border-cyan-400/50 text-[10px] font-display font-bold tracking-wider tabular-nums">
+                  <span className="text-rose-400">E:{hud.scanSummary.counts.enemies}</span>
+                  <span className="text-cyan-300">C:{hud.scanSummary.counts.civs}</span>
+                  <span className="text-amber-300">CAM:{hud.scanSummary.counts.cameras}</span>
+                  <span className="text-emerald-300">L:{hud.scanSummary.counts.loot}</span>
+                  <span className="text-slate-400">{Math.ceil(hud.scanSummary.remainingSec)}s</span>
                 </div>
               )}
 
@@ -1358,8 +1390,11 @@ export default function App() {
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-300/90 truncate">{job.subtitle}</div>
-                          <div className="text-[10px] font-display font-bold text-amber-300 mt-0.5 tabular-nums">
-                            PAYOUT: +{job.rewardHotCr} HOT CR
+                          <div className="flex flex-wrap items-center gap-2 text-[10px] font-display font-bold mt-0.5 tabular-nums">
+                            <span className="text-amber-300">PAYOUT: +{job.rewardHotCr} HOT CR</span>
+                            {job.unlocksTech && (
+                              <span className="text-cyan-300">· {job.unlocksTech}</span>
+                            )}
                           </div>
                         </div>
                         <button
@@ -1612,6 +1647,15 @@ export default function App() {
                 />
               )}
 
+              {/* Subtle always-on FPV scanline layer */}
+              <div
+                className="fixed inset-0 pointer-events-none opacity-25"
+                style={{
+                  backgroundImage:
+                    'repeating-linear-gradient(0deg, rgba(34,211,238,0.12) 0px, rgba(34,211,238,0.12) 1px, transparent 1px, transparent 3px)',
+                }}
+              />
+
               {/* Center FPV Crosshair */}
               <div className="fixed inset-0 flex items-center justify-center pointer-events-none">
                 <div className="relative w-12 h-12 rounded-full border border-cyan-300/65 flex items-center justify-center">
@@ -1633,8 +1677,11 @@ export default function App() {
                 </span>
                 <span className="text-slate-200">ALT {hud.drone.altitudeM}m</span>
                 <span className="text-slate-200">DIST {hud.drone.distanceM}m</span>
-                {hud.drone.taggedCount > 0 && (
-                  <span className="text-amber-300 font-bold">TAG {hud.drone.taggedCount}</span>
+                <span className="text-fuchsia-300 font-bold">
+                  {DRONE_PAYLOADS.find((p) => p.id === hud.drone.payload)?.label ?? 'SCAN'}
+                </span>
+                {hud.drone.fromVehicle && (
+                  <span className="text-amber-300">WIN-LINK</span>
                 )}
               </div>
 
@@ -1656,6 +1703,7 @@ export default function App() {
                 <div className="flex flex-wrap items-center justify-center gap-1.5">
                   {DRONE_PAYLOADS.map((p, idx) => {
                     const active = hud.drone.payload === p.id;
+                    const unlocked = hud.drone.unlockedPayloads.includes(p.id);
                     return (
                       <button
                         key={p.id}
@@ -1664,11 +1712,14 @@ export default function App() {
                         className={`font-display px-2.5 py-1.5 rounded-md border text-[10px] font-bold tracking-wider cursor-pointer ${
                           active
                             ? 'text-slate-950 border-white'
-                            : 'bg-slate-950/88 text-slate-200 border-white/20 hover:bg-slate-900'
+                            : unlocked
+                              ? 'bg-slate-950/88 text-slate-200 border-white/20 hover:bg-slate-900'
+                              : 'bg-slate-950/60 text-slate-500 border-white/10'
                         }`}
                         style={active ? { backgroundColor: p.accent } : undefined}
+                        title={unlocked ? p.shortDesc : `Unlock via Blackjack: ${p.unlockJobTitle}`}
                       >
-                        {idx + 1} {p.label}
+                        {idx + 1} {p.label}{!unlocked ? ' · LOCK' : ''}
                       </button>
                     );
                   })}
@@ -1727,7 +1778,7 @@ export default function App() {
                     onClick={() => engineRef.current?.recallMiniDrone()}
                     className="font-display px-3 py-1.5 rounded-md bg-rose-500 hover:bg-rose-400 text-white font-bold text-[10px] tracking-wider cursor-pointer"
                   >
-                    RECALL [V]
+                    RETURN [X]
                   </button>
                 </div>
               </div>
@@ -2224,7 +2275,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Clean, Compact, Zero-Scroll 5-Button Bottom Icon Bar */}
+          {/* Clean, Compact, Zero-Scroll 5-Button Bottom Icon Bar (hidden during FPV Drone feed) */}
+          {hud.mode !== 'drone' && (
           <div className="fixed bottom-2.5 left-1/2 -translate-x-1/2 z-20 w-[min(420px,95vw)] rounded-xl bg-slate-950/90 border border-white/15 grid grid-cols-5 gap-1 p-1">
             <button
               type="button"
@@ -2305,6 +2357,7 @@ export default function App() {
               <span>Menu</span>
             </button>
           </div>
+          )}
         </>
       )}
       <OfflineIndicator />

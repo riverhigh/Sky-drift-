@@ -99,6 +99,13 @@ import {
   type DronePayloadId,
   type MiniDroneSystem,
 } from './miniDrone';
+import {
+  createPulseScanSystem,
+  type PulseScanSystem,
+  type ScanSource,
+  type ScanSummary,
+  type ScanTarget,
+} from './pulseScan';
 import type { CitySpotInfo, CitySpotItem } from './citySpots';
 import {
   BAG_SIZE,
@@ -173,6 +180,7 @@ function cloneDefaultSave(): SaveData {
     bagSlots: createDefaultBag(),
     fridgeSlots: createDefaultFridge(),
     comms: createDefaultCommsSave(),
+    unlockedDronePayloads: ['recon'],
     updatedAt: Date.now(),
   };
 }
@@ -242,6 +250,14 @@ function parseSaveData(raw: string | null): SaveData | null {
       hotCredits: typeof p.hotCredits === 'number' && Number.isFinite(p.hotCredits) ? Math.max(0, Math.floor(p.hotCredits)) : 0,
       launderQueue: typeof p.launderQueue === 'number' && Number.isFinite(p.launderQueue) ? Math.max(0, Math.floor(p.launderQueue)) : 0,
       comms: normalizeCommsSave(p.comms),
+      unlockedDronePayloads: Array.isArray(p.unlockedDronePayloads)
+        ? (Array.from(
+            new Set([
+              'recon',
+              ...p.unlockedDronePayloads.filter((x) => x === 'recon' || x === 'drill' || x === 'dart' || x === 'smoke'),
+            ])
+          ) as DronePayloadId[])
+        : ['recon'],
       updatedAt: typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt) ? p.updatedAt : Date.now(),
     };
   } catch {
@@ -497,8 +513,9 @@ export class SkylineEngine {
     targetMesh: THREE.Group | null;
   } | null = null;
 
-  // Deployable FPV Mini-Drone (mode === 'drone')
+  // Deployable FPV Mini-Drone (mode === 'drone') & shared Pulse-Scan Engine
   private miniDrone: MiniDroneSystem | null = null;
+  private pulseScan: PulseScanSystem | null = null;
   private droneAnchorPos = new THREE.Vector3();
   private droneAnchorYaw = 0;
   private dronePrevMode: 'onfoot' | 'playing' = 'onfoot';
@@ -764,6 +781,7 @@ export class SkylineEngine {
       this.city.landingPads.push(this.hangarClub.padInfo);
       this.city.minimapBuildings.push({ x: -74, z: 74, w: 56, d: 52 });
       this.miniDrone = createMiniDroneSystem(this.scene);
+      this.pulseScan = createPulseScanSystem(this.scene);
 
       this.cockpit = createCockpitRig(this.save.accent, this.save.equippedSuit);
       this.cockpit.setVehicleView(this.save.activeVehicle);
@@ -1091,7 +1109,7 @@ export class SkylineEngine {
       if ((code === 'Space' && !this.jetpackActive) || code === 'KeyC' || code === 'ControlLeft') this.fireWeapon();
       if (code === 'KeyM') this.toggleMute();
     } else if (this.mode === 'drone') {
-      if (code === 'KeyV' || code === 'Escape') this.recallMiniDrone();
+      if (code === 'KeyV' || code === 'KeyX' || code === 'Escape') this.recallMiniDrone();
       if (code === 'Digit1') this.setDronePayload('recon');
       if (code === 'Digit2') this.setDronePayload('drill');
       if (code === 'Digit3') this.setDronePayload('dart');
@@ -2158,9 +2176,19 @@ export class SkylineEngine {
       this.showBanner('info', next ? 'Stealth Mode On' : 'Stealth Mode Off', next ? 'Cockpit dimmed to tactical green' : 'Standard cockpit lighting');
     } else if (id === 'scanner') {
       if (next) {
-        this.missions?.triggerSonarPulse(this.position);
-        this.audio.playChime(2);
-        this.showBanner('info', 'Sonar Pulse Sent', 'Highlighting nearby shards and pads');
+        if (this.mode === 'playing' && this.seat !== 'driver') {
+          this.switches.scanner = false;
+          this.showBanner('info', 'Driver Only', 'Switch to driver seat to fire vehicle pulse-scan');
+          this.emitHud();
+          return;
+        }
+        const summary = this.runPulseScan(this.position, 160, 'vehicle');
+        this.audio.playChime(3);
+        this.showBanner(
+          'info',
+          'Vehicle Pulse-Scan (160m)',
+          `E:${summary.counts.enemies} · C:${summary.counts.civs} · CAM:${summary.counts.cameras} · L:${summary.counts.loot}`
+        );
         window.setTimeout(() => {
           this.switches.scanner = false;
           this.emitHud();
@@ -2299,6 +2327,21 @@ export class SkylineEngine {
         break;
       case 'callContact':
         this.callContact(action.contactId);
+        break;
+      case 'runScan': {
+        const sc = this.runPulseScan(this.position, 45, 'watch');
+        this.audio.playChime(2);
+        this.showBanner(
+          'info',
+          'Watch Pulse-Scan (45m)',
+          `E:${sc.counts.enemies} · C:${sc.counts.civs} · CAM:${sc.counts.cameras} · L:${sc.counts.loot}`
+        );
+        break;
+      }
+      case 'deployDrone':
+        this.watchOpen = false;
+        this.draggingHolo = false;
+        this.deployMiniDrone();
         break;
       case 'swipePage':
       case 'gotoPage':
@@ -2653,6 +2696,8 @@ export class SkylineEngine {
     const comms = this.save.comms ?? createDefaultCommsSave();
     ws.commsMessages = comms.messages;
     ws.commsUnread = countUnreadMessages(comms.messages);
+    ws.scan = this.pulseScan?.getSummary(performance.now());
+    ws.droneActive = this.mode === 'drone';
     return ws;
   }
 
@@ -3313,23 +3358,106 @@ export class SkylineEngine {
     this.emitHud();
   }
 
+  private getUnlockedDronePayloads(): DronePayloadId[] {
+    const base = this.save.unlockedDronePayloads ?? ['recon'];
+    return Array.from(new Set(['recon', ...base])) as DronePayloadId[];
+  }
+
+  private collectScanTargets(): ScanTarget[] {
+    const out: ScanTarget[] = [];
+    if (this.hangarClub) out.push(...this.hangarClub.getScanTargets());
+    if (this.safeHouse) {
+      for (const n of this.safeHouse.getLobbyNpcPositions()) {
+        out.push({
+          id: n.id,
+          kind: n.role === 'security' ? 'enemy' : 'civ',
+          position: n.pos,
+          label: n.role.toUpperCase(),
+        });
+      }
+    }
+    if (this.interceptors) {
+      this.interceptors.units.forEach((u, idx) => {
+        if (u.active) {
+          out.push({ id: `interceptor_${idx}`, kind: 'enemy', position: u.pos.clone(), label: 'INTERCEPTOR' });
+        }
+      });
+    }
+    if (this.missions) {
+      this.missions.getRemainingShardPositions().forEach((sp, idx) => {
+        out.push({ id: `shard_${idx}`, kind: 'loot', position: sp.clone(), label: 'SHARD' });
+      });
+      if (this.missions.getTargetWorldPos(_targetWorld)) {
+        out.push({ id: 'mission_target', kind: 'loot', position: _targetWorld.clone(), label: 'OBJECTIVE' });
+      }
+    }
+    if (this.activeClubJob) {
+      out.push({
+        id: 'club_job_target',
+        kind: 'loot',
+        position: this.activeClubJob.targetPos.clone(),
+        label: this.activeClubJob.title,
+      });
+    }
+    return out;
+  }
+
+  public runPulseScan(origin: THREE.Vector3, radius: number, source: ScanSource): ScanSummary {
+    const now = performance.now();
+    if (!this.pulseScan) {
+      return {
+        active: false,
+        source,
+        radius,
+        counts: { enemies: 0, civs: 0, cameras: 0, loot: 0 },
+        remainingSec: 0,
+        cooldownSec: 0,
+      };
+    }
+    const candidates = this.collectScanTargets();
+    const fired = this.pulseScan.triggerScan(origin, radius, source, candidates, now);
+    if (fired && source === 'vehicle') {
+      this.missions?.triggerSonarPulse(origin);
+    }
+    this.emitHud();
+    return this.pulseScan.getSummary(now);
+  }
+
   // ------------------------------------------------------------------
-  // Deployable FPV Mini-Drone (mode === 'drone')
+  // Deployable FPV Mini-Drone (mode === 'drone') — On Foot OR Car Window!
   // ------------------------------------------------------------------
   public deployMiniDrone(): void {
     if (!this.miniDrone || this.mode === 'drone' || this.mode === 'title' || this.mode === 'taxiRide') return;
     this.audio.unlock();
-    this.dronePrevMode = this.mode === 'playing' ? 'playing' : 'onfoot';
+    const fromCar = this.mode === 'playing';
+    if (fromCar && !this.switches.windowsDown && this.save.activeVehicle !== 'viperx') {
+      this.switches.windowsDown = true;
+    }
+    this.dronePrevMode = fromCar ? 'playing' : 'onfoot';
     this.droneAnchorPos.copy(this.position);
     this.droneAnchorYaw = this.yaw;
-    const spawnPos = this.position.clone().add(new THREE.Vector3(-Math.sin(this.yaw) * 1.4, 0.2, -Math.cos(this.yaw) * 1.4));
+
+    // If launching from a car, spawn neatly right outside the driver's open window
+    const fwd = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    const left = new THREE.Vector3(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
+    const spawnPos = fromCar
+      ? this.position.clone().addScaledVector(left, 2.3).addScaledVector(fwd, 0.8).add(new THREE.Vector3(0, 0.4, 0))
+      : this.position.clone().addScaledVector(fwd, 1.4).add(new THREE.Vector3(0, 0.2, 0));
+
     this.miniDrone.spawnAt(spawnPos, this.yaw);
+    if (!this.getUnlockedDronePayloads().includes(this.miniDrone.payload)) {
+      this.miniDrone.setPayload('recon');
+    }
     this.mode = 'drone';
     this.watchOpen = false;
     this.draggingHolo = false;
     this.syncVehicleVisibility();
     this.audio.playChime(3);
-    this.showBanner('info', 'Mini-Drone Deployed', '[V] Recall · [1-4] Payload · [T] Thermal · [F] Use Tool');
+    this.showBanner(
+      'info',
+      fromCar ? 'Window Drone Launched' : 'Mini-Drone Deployed',
+      '[X/V] Return · [1-4] Tool · [T] Thermal · [F] Use'
+    );
     this.emitHud();
   }
 
@@ -3350,7 +3478,22 @@ export class SkylineEngine {
   }
 
   public setDronePayload(p: DronePayloadId): void {
-    this.miniDrone?.setPayload(p);
+    if (!this.miniDrone) return;
+    const unlocked = this.getUnlockedDronePayloads();
+    if (!unlocked.includes(p)) {
+      const hint =
+        p === 'drill'
+          ? 'Complete TECH HEIST for Blackjack'
+          : p === 'dart'
+            ? 'Complete HOT CAR BOOST for Blackjack'
+            : 'Complete BIKE SNATCH for Blackjack';
+      this.miniDrone.statusHint = `LOCKED · ${hint.toUpperCase()}`;
+      this.audio.playSwitchClick(false);
+      this.showBanner('info', 'Module Locked', hint);
+      this.emitHud();
+      return;
+    }
+    this.miniDrone.setPayload(p);
     this.audio.playSwitchClick(true);
     this.emitHud();
   }
@@ -3365,17 +3508,28 @@ export class SkylineEngine {
     if (!this.miniDrone || this.mode !== 'drone') return;
     const d = this.miniDrone;
     if (d.payload === 'recon') {
-      d.taggedCount += 1;
-      d.statusHint = `TARGET TAGGED (#${d.taggedCount})`;
+      const sc = this.runPulseScan(d.position, 65, 'drone');
+      d.taggedCount = sc.counts.enemies + sc.counts.civs + sc.counts.cameras + sc.counts.loot;
+      d.statusHint = `SILENT SCAN · E:${sc.counts.enemies} C:${sc.counts.civs} CAM:${sc.counts.cameras} L:${sc.counts.loot}`;
       this.audio.playChime(4);
     } else if (d.payload === 'smoke') {
       d.spawnSmokeCloud(d.position.clone());
-      d.statusHint = 'SMOKE CLOUD DEPLOYED';
+      const knocked = this.hangarClub?.incapacitateGuardNear(d.position, 10.5, 25) ?? false;
+      const watched = this.hangarClub?.isAnyCameraWatching(d.position, 18) ?? false;
+      if (watched) {
+        this.addHeat(1, 'Knockout gas spotted on security camera');
+      }
+      d.statusHint = knocked ? 'GAS CLOUD · TARGET DOWN!' : 'KNOCKOUT GAS DEPLOYED';
       this.audio.playCloudWhoosh();
     } else if (d.payload === 'dart') {
-      d.statusHint = 'MICRO-DART FIRED';
+      const camOff = this.hangarClub?.disableCameraNear(d.position, 18, 28) ?? false;
+      const guardDown = this.hangarClub?.incapacitateGuardNear(d.position, 14, 20) ?? false;
+      d.statusHint = camOff
+        ? 'CAMERA DISABLED (28s)'
+        : guardDown
+          ? 'GUARD STUNNED'
+          : 'STUN DART FIRED';
       this.audio.playLaser(false);
-      // Quietly progress Drone Hijack contract if within dart range!
       if (this.activeClubJob && this.activeClubJob.id === 'drone_hijack' && this.activeClubJob.phase === 'pickup') {
         if (d.position.distanceTo(this.activeClubJob.targetPos) < 26) {
           this.advanceClubJobToDeliver();
@@ -3386,6 +3540,10 @@ export class SkylineEngine {
       if (this.hangarClub && d.position.distanceTo(this.hangarClub.ventPos) < 5.5 && !this.clubVentBreached) {
         d.drillProgress = Math.min(1, d.drillProgress + 0.36);
         d.statusHint = `DRILLING VENT ${Math.round(d.drillProgress * 100)}%`;
+        const watched = this.hangarClub.isAnyCameraWatching(d.position, 22);
+        if (watched && d.drillProgress >= 0.72) {
+          this.addHeat(1, 'Vent breach detected by club camera');
+        }
         if (d.drillProgress >= 1) {
           this.clubVentBreached = true;
           d.statusHint = 'VENT BREACHED — FLY INSIDE!';
@@ -3744,6 +3902,9 @@ export class SkylineEngine {
     }
     if (this.interceptors && this.heatLevel > 0) {
       blips.push(...this.interceptors.getMinimapBlips());
+    }
+    if (this.pulseScan) {
+      blips.push(...this.pulseScan.getTaggedMinimapBlips(performance.now()));
     }
     return {
       playerX: this.position.x,
@@ -4366,9 +4527,11 @@ export class SkylineEngine {
       drone: this.miniDrone
         ? {
             active: this.mode === 'drone',
+            fromVehicle: this.dronePrevMode === 'playing',
             battery: Math.round(this.miniDrone.battery),
             signal: Math.round(this.miniDrone.signal),
             payload: this.miniDrone.payload,
+            unlockedPayloads: this.getUnlockedDronePayloads(),
             thermalOn: this.miniDrone.thermalOn,
             altitudeM: Math.round(this.miniDrone.position.y),
             distanceM: Math.round(this.miniDrone.position.distanceTo(this.droneAnchorPos)),
@@ -4378,15 +4541,27 @@ export class SkylineEngine {
           }
         : {
             active: false,
+            fromVehicle: false,
             battery: 100,
             signal: 100,
             payload: 'recon',
+            unlockedPayloads: this.getUnlockedDronePayloads(),
             thermalOn: false,
             altitudeM: 0,
             distanceM: 0,
             drillProgress: 0,
             taggedCount: 0,
             statusHint: '',
+          },
+      scanSummary: this.pulseScan
+        ? this.pulseScan.getSummary(performance.now())
+        : {
+            active: false,
+            source: 'watch',
+            radius: 45,
+            counts: { enemies: 0, civs: 0, cameras: 0, loot: 0 },
+            remainingSec: 0,
+            cooldownSec: 0,
           },
       ...this.deskPc.getSnapshot(),
     });
@@ -5886,6 +6061,7 @@ export class SkylineEngine {
     this.jetpacks?.update(dt, this.elapsed);
     this.hangarClub?.update(dt, this.elapsed, this.position, this.clubVentBreached);
     this.miniDrone?.updateVisuals(dt, this.elapsed);
+    this.pulseScan?.update(dt, performance.now(), this.collectScanTargets());
 
     // Update active Blackjack theft contract (tech heist, car boost, bike snatch, drone hijack)
     if (this.activeClubJob) {
@@ -5932,10 +6108,28 @@ export class SkylineEngine {
             bonusCleanCr: 0,
             ttl: 28,
           };
+          const unlocked = new Set<DronePayloadId>(this.getUnlockedDronePayloads());
+          let unlockNote = '';
+          if (job.id === 'tech_heist' && !unlocked.has('drill')) {
+            unlocked.add('drill');
+            unlockNote = ' · DRILL unlocked!';
+          } else if (job.id === 'car_boost' && !unlocked.has('dart')) {
+            unlocked.add('dart');
+            unlockNote = ' · STUN unlocked!';
+          } else if (job.id === 'bike_snatch' && !unlocked.has('smoke')) {
+            unlocked.add('smoke');
+            unlockNote = ' · GAS unlocked!';
+          } else if (job.id === 'drone_hijack') {
+            unlocked.add('drill');
+            unlocked.add('dart');
+            unlocked.add('smoke');
+            unlockNote = ' · All drone tech unlocked!';
+          }
+          this.save.unlockedDronePayloads = Array.from(unlocked);
           this.persistCurrentSave();
           this.audio.playMissionComplete();
           this.audio.playIncomingCall();
-          this.showBanner('complete', `${title} COMPLETE`, `+${rew} HOT CR wired · Blackjack is calling!`, rew);
+          this.showBanner('complete', `${title} COMPLETE`, `+${rew} HOT CR wired${unlockNote}`, rew);
           this.emitHud();
         }
       }
@@ -6027,6 +6221,8 @@ export class SkylineEngine {
     this.hangarClub = null;
     this.miniDrone?.dispose();
     this.miniDrone = null;
+    this.pulseScan?.dispose();
+    this.pulseScan = null;
     this.city?.dispose();
     this.textures?.dispose();
     this.composer?.dispose();

@@ -6,21 +6,24 @@ export interface DronePayloadSpec {
   id: DronePayloadId;
   label: string;
   shortDesc: string;
+  unlockJobTitle?: string;
   accent: string;
 }
 
 export const DRONE_PAYLOADS: DronePayloadSpec[] = [
-  { id: 'recon', label: 'RECON', shortDesc: 'Tag targets & thermal', accent: '#22d3ee' },
-  { id: 'drill', label: 'DRILL', shortDesc: 'Breach locked vents', accent: '#fbbf24' },
-  { id: 'dart', label: 'DART', shortDesc: 'Stun drone / camera', accent: '#fb7185' },
-  { id: 'smoke', label: 'SMOKE', shortDesc: 'Release gas cloud', accent: '#cbd5e1' },
+  { id: 'recon', label: 'SCAN', shortDesc: 'Silent pulse scan & thermal', accent: '#22d3ee' },
+  { id: 'drill', label: 'DRILL', shortDesc: 'Breach locked vents', unlockJobTitle: 'TECH HEIST', accent: '#fbbf24' },
+  { id: 'dart', label: 'STUN', shortDesc: 'Disable camera / stun guard', unlockJobTitle: 'HOT CAR BOOST', accent: '#fb7185' },
+  { id: 'smoke', label: 'GAS', shortDesc: 'Knockout gas cloud', unlockJobTitle: 'BIKE SNATCH', accent: '#cbd5e1' },
 ];
 
 export interface DroneHudState {
   active: boolean;
+  fromVehicle?: boolean;
   battery: number; // 0..100
   signal: number; // 0..100
   payload: DronePayloadId;
+  unlockedPayloads: DronePayloadId[];
   thermalOn: boolean;
   altitudeM: number;
   distanceM: number;

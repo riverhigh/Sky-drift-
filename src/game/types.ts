@@ -5,7 +5,8 @@ import type { InventorySlot } from './inventory';
 import type { JetpackStallInfo } from './jetpack';
 import type { ActiveCallState, CommsSaveData, IncomingCallState } from './comms';
 import type { BlackjackJobId } from './hangarClub';
-import type { DroneHudState } from './miniDrone';
+import type { DroneHudState, DronePayloadId } from './miniDrone';
+import type { ScanSummary } from './pulseScan';
 
 export type TimeOfDay = 'dusk' | 'sunset' | 'day';
 
@@ -324,7 +325,17 @@ export interface MinimapBuilding {
 export interface MinimapBlip {
   x: number;
   z: number;
-  kind: 'safehouse' | 'target' | 'shard' | 'taxi' | 'pad' | 'interceptor';
+  kind:
+    | 'safehouse'
+    | 'target'
+    | 'shard'
+    | 'taxi'
+    | 'pad'
+    | 'interceptor'
+    | 'scan_enemy'
+    | 'scan_civ'
+    | 'scan_camera'
+    | 'scan_loot';
   color: string;
 }
 
@@ -509,6 +520,7 @@ export interface HudSnapshot {
     rewardHotCr: number;
   } | null;
   drone: DroneHudState;
+  scanSummary: ScanSummary;
 }
 
 export interface SaveSlotMeta {
@@ -556,6 +568,7 @@ export interface SaveData {
   hotCredits?: number;
   launderQueue?: number;
   comms?: CommsSaveData;
+  unlockedDronePayloads?: DronePayloadId[];
 }
 
 export interface TouchInputState {

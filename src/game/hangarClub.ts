@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { BuildingCollider, LandingPadInfo } from './types';
+import type { ScanTarget } from './pulseScan';
 
 export type BlackjackJobId = 'tech_heist' | 'car_boost' | 'bike_snatch' | 'drone_hijack';
 
@@ -9,6 +10,7 @@ export interface BlackjackJobSpec {
   subtitle: string;
   rewardHotCr: number;
   heatSpike: number;
+  unlocksTech?: string;
   accent: string;
 }
 
@@ -19,6 +21,7 @@ export const BLACKJACK_JOBS: BlackjackJobSpec[] = [
     subtitle: 'Steal prototype drive · return to Blackjack',
     rewardHotCr: 280,
     heatSpike: 1,
+    unlocksTech: 'UNLOCKS DRILL',
     accent: '#22d3ee',
   },
   {
@@ -27,6 +30,7 @@ export const BLACKJACK_JOBS: BlackjackJobSpec[] = [
     subtitle: 'Steal Phantom-GT · fly to Hangar roof bay',
     rewardHotCr: 340,
     heatSpike: 2,
+    unlocksTech: 'UNLOCKS STUN',
     accent: '#fb7185',
   },
   {
@@ -35,6 +39,7 @@ export const BLACKJACK_JOBS: BlackjackJobSpec[] = [
     subtitle: 'Steal Viper-X bike · deliver to Hangar bay',
     rewardHotCr: 260,
     heatSpike: 1,
+    unlocksTech: 'UNLOCKS GAS',
     accent: '#fbbf24',
   },
   {
@@ -43,6 +48,7 @@ export const BLACKJACK_JOBS: BlackjackJobSpec[] = [
     subtitle: 'Disable cargo drone · bring core to club',
     rewardHotCr: 320,
     heatSpike: 2,
+    unlocksTech: 'ALL DRONE TECH',
     accent: '#c084fc',
   },
 ];
@@ -64,6 +70,10 @@ export interface HangarClubRig {
   getFloorHeight: (x: number, z: number, footY: number) => number;
   isNearBlackjack: (pos: THREE.Vector3) => boolean;
   isNearElevator: (pos: THREE.Vector3) => 'ground' | 'roof' | null;
+  disableCameraNear: (pos: THREE.Vector3, radius: number, durationSec?: number) => boolean;
+  incapacitateGuardNear: (pos: THREE.Vector3, radius: number, durationSec?: number) => boolean;
+  isAnyCameraWatching: (pos: THREE.Vector3, radius: number) => boolean;
+  getScanTargets: () => ScanTarget[];
   update: (dt: number, elapsed: number, playerPos: THREE.Vector3, ventBreached: boolean) => void;
   dispose: () => void;
 }
@@ -272,6 +282,58 @@ export function buildHangarClub(scene: THREE.Scene): HangarClubRig {
   bouncer.add(bTorso, bHead, bVisor);
   group.add(bouncer);
 
+  // Inside VIP Patrol Guard NPC (can be stunned by STUN dart or knocked out by GAS!)
+  const guardState = {
+    pos: new THREE.Vector3(cx - 10, groundY, cz - 8),
+    downTimer: 0,
+  };
+  const guardGroup = new THREE.Group();
+  guardGroup.position.copy(guardState.pos);
+  const gTorso = new THREE.Mesh(new THREE.CapsuleGeometry(0.23, 0.52, 4, 8), suitDark);
+  gTorso.position.y = 1.24;
+  const gHead = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), skinMat);
+  gHead.position.y = 1.82;
+  const gVisorMat = new THREE.MeshBasicMaterial({ color: 0xef4444, toneMapped: false });
+  const gVisor = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.05, 0.06), gVisorMat);
+  gVisor.position.set(0, 1.83, 0.12);
+  guardGroup.add(gTorso, gHead, gVisor);
+  group.add(guardGroup);
+
+  // 2 Security Cameras (east vent interior + VIP lounge) targetable by SCAN and disabled by STUN
+  interface ClubCam {
+    id: string;
+    pivot: THREE.Group;
+    ledMat: THREE.MeshBasicMaterial;
+    worldPos: THREE.Vector3;
+    disabledTimer: number;
+    baseYaw: number;
+  }
+  const cameras: ClubCam[] = [];
+  const camDefs = [
+    { id: 'club_cam_vent', x: maxX - 2.4, y: groundY + 5.6, z: cz + 4.8, yaw: -Math.PI * 0.72 },
+    { id: 'club_cam_vip', x: cx + 10.5, y: groundY + 6.4, z: 58.2, yaw: -Math.PI * 0.35 },
+  ];
+  const camBodyMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.38, metalness: 0.8 });
+  for (const cd of camDefs) {
+    const pivot = new THREE.Group();
+    pivot.position.set(cd.x, cd.y, cd.z);
+    pivot.rotation.y = cd.yaw;
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.22, 0.56), camBodyMat);
+    const ledMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, toneMapped: false });
+    const led = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), ledMat);
+    led.position.set(0, -0.02, 0.29);
+    pivot.add(housing, led);
+    group.add(pivot);
+    cameras.push({
+      id: cd.id,
+      pivot,
+      ledMat,
+      worldPos: new THREE.Vector3(cd.x, cd.y, cd.z),
+      disabledTimer: 0,
+      baseYaw: cd.yaw,
+    });
+  }
+
   // ==================================================================
   // BLACKJACK NPC (VIP Booth / Back-Room Counter)
   // ==================================================================
@@ -427,6 +489,49 @@ export function buildHangarClub(scene: THREE.Scene): HangarClubRig {
     return null;
   };
 
+  const disableCameraNear = (pos: THREE.Vector3, radius: number, durationSec = 25): boolean => {
+    let hit = false;
+    for (const c of cameras) {
+      if (c.worldPos.distanceTo(pos) <= radius) {
+        c.disabledTimer = Math.max(c.disabledTimer, durationSec);
+        hit = true;
+      }
+    }
+    return hit;
+  };
+
+  const incapacitateGuardNear = (pos: THREE.Vector3, radius: number, durationSec = 22): boolean => {
+    let hit = false;
+    if (guardState.pos.distanceTo(pos) <= radius) {
+      guardState.downTimer = Math.max(guardState.downTimer, durationSec);
+      hit = true;
+    }
+    if (bouncer.position.distanceTo(pos) <= radius) {
+      bouncer.rotation.z = Math.PI * 0.48;
+      hit = true;
+    }
+    return hit;
+  };
+
+  const isAnyCameraWatching = (pos: THREE.Vector3, radius: number): boolean => {
+    for (const c of cameras) {
+      if (c.disabledTimer <= 0 && c.worldPos.distanceTo(pos) <= radius) return true;
+    }
+    return false;
+  };
+
+  const getScanTargets = (): ScanTarget[] => {
+    const out: ScanTarget[] = [
+      { id: 'club_blackjack', kind: 'civ', position: blackjackPos.clone().add(new THREE.Vector3(0, 1.1, 0)), label: 'BLACKJACK' },
+      { id: 'club_bouncer', kind: 'enemy', position: bouncer.position.clone().add(new THREE.Vector3(0, 1.1, 0)), label: 'BOUNCER' },
+      { id: 'club_guard', kind: 'enemy', position: guardState.pos.clone().add(new THREE.Vector3(0, 1.1, 0)), label: 'VIP GUARD' },
+    ];
+    for (const c of cameras) {
+      out.push({ id: c.id, kind: 'camera', position: c.worldPos.clone(), label: c.disabledTimer > 0 ? 'CAM OFF' : 'CAMERA' });
+    }
+    return out;
+  };
+
   let doorOpen = 0;
   const update = (dt: number, elapsed: number, playerPos: THREE.Vector3, ventBreached: boolean) => {
     // Smooth automatic sliding entrance doors
@@ -442,6 +547,29 @@ export function buildHangarClub(scene: THREE.Scene): HangarClubRig {
     const targetOp = playerPos.y < 9 && distBj < 11 ? 1 : 0;
     bjSpriteMat.opacity = THREE.MathUtils.damp(bjSpriteMat.opacity, targetOp, 8, dt);
 
+    // Patrol / stunned guard visual state
+    if (guardState.downTimer > 0) {
+      guardState.downTimer = Math.max(0, guardState.downTimer - dt);
+      guardGroup.rotation.x = THREE.MathUtils.damp(guardGroup.rotation.x, Math.PI * 0.46, 8, dt);
+      gVisorMat.color.setHex(0x475569);
+    } else {
+      guardGroup.rotation.x = THREE.MathUtils.damp(guardGroup.rotation.x, 0, 6, dt);
+      guardState.pos.x = cx - 10 + Math.sin(elapsed * 0.42) * 5.2;
+      guardGroup.position.copy(guardState.pos);
+      gVisorMat.color.setHex(0xef4444);
+    }
+
+    // Security camera sweep & LED status
+    for (const c of cameras) {
+      if (c.disabledTimer > 0) {
+        c.disabledTimer = Math.max(0, c.disabledTimer - dt);
+        c.ledMat.color.setHex(0x334155);
+      } else {
+        c.pivot.rotation.y = c.baseYaw + Math.sin(elapsed * 0.85) * 0.42;
+        c.ledMat.color.setHex(0xfbbf24);
+      }
+    }
+
     // Drone vent grate visual state (turns invisible/open when breached with Mini-Drill!)
     ventGrate.visible = !ventBreached;
   };
@@ -449,6 +577,8 @@ export function buildHangarClub(scene: THREE.Scene): HangarClubRig {
   const dispose = () => {
     signTex.dispose();
     bjLabelTex.dispose();
+    gVisorMat.dispose();
+    for (const c of cameras) c.ledMat.dispose();
     scene.remove(group);
   };
 
@@ -469,6 +599,10 @@ export function buildHangarClub(scene: THREE.Scene): HangarClubRig {
     getFloorHeight,
     isNearBlackjack,
     isNearElevator,
+    disableCameraNear,
+    incapacitateGuardNear,
+    isAnyCameraWatching,
+    getScanTargets,
     update,
     dispose,
   };

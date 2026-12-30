@@ -12,6 +12,7 @@ import type {
 } from './types';
 import { ACCENT_PRESETS, SUIT_TIERS, VEHICLE_SPECS, WEAPON_SPECS } from './types';
 import { COMMS_CONTACTS, countUnreadMessages, type CommsContactId, type CommsMessage } from './comms';
+import type { ScanSummary } from './pulseScan';
 
 export type WatchAction =
   | { type: 'openWatch' }
@@ -36,6 +37,9 @@ export type WatchAction =
   | { type: 'rechargeAmmo' }
   | { type: 'swipePage'; dir: -1 | 1 }
   | { type: 'gotoPage'; page: 0 | 1 | 2 }
+  | { type: 'openScan' }
+  | { type: 'runScan' }
+  | { type: 'deployDrone' }
   | { type: 'close' };
 
 export interface HoloWatchState {
@@ -78,6 +82,8 @@ export interface HoloWatchState {
   heatState?: 'clear' | 'searching' | 'pursuit';
   commsMessages?: CommsMessage[];
   commsUnread?: number;
+  scan?: ScanSummary;
+  droneActive?: boolean;
 }
 
 interface HitRect {
@@ -417,7 +423,7 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
   const _upY = new THREE.Vector3();
 
   let hitRects: HitRect[] = [];
-  let subView: 'home' | 'summon' | 'missions' | 'messages' | 'contacts' = 'home';
+  let subView: 'home' | 'summon' | 'missions' | 'messages' | 'contacts' | 'scan' = 'home';
   let activeMsgFilter: CommsContactId | null = null;
   let activePage: 0 | 1 | 2 = 0; // 0 = APPS, 1 = WORLD, 2 = STATS
   let slideOffset = 0; // subtle visual slide feedback when swiping
@@ -616,17 +622,43 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
         !state.onFoot && state.summonStatus === 'idle'
       );
 
-      // 3. MISSIONS (compact wide hero tile leaving clean room for COMMS row)
+      // 3. Row 2: MISSIONS (left) + SCAN (top-right) & DRONE (bottom-right)
       drawTile(
         gx0,
         312,
-        448,
+        212,
         88,
         'MISSIONS',
-        'UNDERGROUND & JOBS',
+        'JOBS & HEISTS',
         '#fbbf24',
         'rgba(15, 23, 42, 0.72)',
         { type: 'openMissions' }
+      );
+      const scanCounts = state.scan?.counts;
+      const scanSub = state.scan?.active && scanCounts
+        ? `E:${scanCounts.enemies} C:${scanCounts.civs} L:${scanCounts.loot}`
+        : '45m X-RAY PULSE';
+      drawTile(
+        gx1,
+        312,
+        212,
+        42,
+        'SCAN',
+        scanSub,
+        state.scan?.active ? '#34d399' : '#22d3ee',
+        state.scan?.active ? 'rgba(52, 211, 153, 0.18)' : 'rgba(15, 23, 42, 0.76)',
+        { type: 'openScan' }
+      );
+      drawTile(
+        gx1,
+        358,
+        212,
+        42,
+        state.droneActive ? 'DRONE LIVE' : 'DRONE',
+        state.onFoot ? 'FPV RECON' : 'LAUNCH WINDOW',
+        '#c084fc',
+        state.droneActive ? 'rgba(192, 132, 252, 0.2)' : 'rgba(15, 23, 42, 0.76)',
+        { type: 'deployDrone' }
       );
 
       // 4. COMMS row: MESSAGES (with unread badge!) & CONTACTS
@@ -1103,6 +1135,61 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
 
       drawTile(32, 526, 216, 74, 'MESSAGES', 'OPEN INBOX', '#38bdf8', 'rgba(15, 23, 42, 0.85)', { type: 'openMessages' });
       drawTile(264, 526, 216, 74, 'BACK', 'HOME DECK', '#94a3b8', 'rgba(30, 41, 59, 0.85)', { type: 'openWatch' });
+    } else if (subView === 'scan') {
+      const sc = state.scan;
+      const counts = sc?.counts ?? { enemies: 0, civs: 0, cameras: 0, loot: 0 };
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#22d3ee';
+      ctx.font = '700 16px Oxanium, system-ui, sans-serif';
+      ctx.fillText('TACTICAL PULSE-SCAN (45m)', 36, 156);
+
+      // Compact live headcount grid card
+      roundRectPath(32, 178, 448, 176, 16);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+      ctx.fill();
+      ctx.strokeStyle = sc?.active ? '#34d399' : '#22d3ee';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      const cells = [
+        { label: 'ENEMIES', val: counts.enemies, col: '#ef4444', x: 56, y: 212 },
+        { label: 'CIVS', val: counts.civs, col: '#22d3ee', x: 268, y: 212 },
+        { label: 'CAMERAS', val: counts.cameras, col: '#fbbf24', x: 56, y: 288 },
+        { label: 'LOOT', val: counts.loot, col: '#34d399', x: 268, y: 288 },
+      ];
+      for (const cell of cells) {
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '700 14px Oxanium, system-ui, sans-serif';
+        ctx.fillText(cell.label, cell.x, cell.y);
+        ctx.fillStyle = cell.col;
+        ctx.font = '700 32px Oxanium, system-ui, sans-serif';
+        ctx.fillText(String(cell.val), cell.x + 128, cell.y + 4);
+      }
+
+      const statusText = sc?.cooldownSec && sc.cooldownSec > 0.1
+        ? `COOLING DOWN · ${sc.cooldownSec.toFixed(1)}s`
+        : sc?.active
+          ? `TAGS ACTIVE · ${Math.ceil(sc.remainingSec)}s`
+          : 'READY TO PULSE THROUGH WALLS';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = sc?.active ? '#34d399' : '#cbd5e1';
+      ctx.font = '700 14px Oxanium, system-ui, sans-serif';
+      ctx.fillText(statusText, 256, 382);
+
+      drawTile(
+        32,
+        406,
+        448,
+        104,
+        sc?.cooldownSec && sc.cooldownSec > 0.1 ? 'RECHARGING...' : 'PULSE SCAN',
+        'TAG ENEMIES, CIVS, CAMERAS & LOOT',
+        sc?.cooldownSec && sc.cooldownSec > 0.1 ? '#64748b' : '#22d3ee',
+        'rgba(34, 211, 238, 0.18)',
+        { type: 'runScan' }
+      );
+      drawTile(32, 526, 216, 74, 'DEPLOY DRONE', 'FPV SCOUT', '#c084fc', 'rgba(15, 23, 42, 0.85)', { type: 'deployDrone' });
+      drawTile(264, 526, 216, 74, 'BACK', 'HOME DECK', '#94a3b8', 'rgba(30, 41, 59, 0.85)', { type: 'openWatch' });
     } else if (subView === 'messages') {
       ctx.textAlign = 'left';
       ctx.fillStyle = '#94a3b8';
@@ -1238,6 +1325,12 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
           lastSig = '';
           lastRedraw = -10;
           return { type: 'markCommsRead', contactId: r.action.contactId };
+        }
+        if (r.action.type === 'openScan') {
+          subView = 'scan';
+          lastSig = '';
+          lastRedraw = -10;
+          return { type: 'runScan' };
         }
         if (r.action.type === 'openWatch') {
           subView = 'home';

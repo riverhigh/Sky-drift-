@@ -56,6 +56,7 @@ export interface SafeHouseRig {
   syncFridgeItems: (count: number) => void;
   setToiletActive: (active: boolean) => void;
   setBathActive: (active: boolean) => void;
+  getLobbyNpcPositions: () => { id: string; role: string; pos: THREE.Vector3 }[];
   update: (
     dt: number,
     elapsed: number,
@@ -2726,6 +2727,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
       pcSecScreenMat.map = tex;
       pcSecScreenMat.needsUpdate = true;
     },
+    getLobbyNpcPositions: () => lobbyNpcs.getNpcPositions(),
     syncPcVisualState: (pcState: PcState) => {
       const hex = pcState === 'on' ? 0x34d399 : pcState === 'booting' ? 0x38bdf8 : 0xf59e0b;
       pcPowerMat.color.setHex(hex);

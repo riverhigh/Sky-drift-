@@ -161,6 +161,40 @@ export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone }) => {
               ctx.strokeStyle = '#38bdf8';
               ctx.lineWidth = 1.2;
               ctx.stroke();
+            } else if (blip.kind === 'scan_enemy') {
+              ctx.save();
+              ctx.translate(dx, dz);
+              ctx.rotate(Math.PI * 0.25);
+              ctx.fillStyle = blip.color;
+              ctx.fillRect(-3.2, -3.2, 6.4, 6.4);
+              ctx.strokeStyle = '#fff';
+              ctx.lineWidth = 0.8;
+              ctx.strokeRect(-3.2, -3.2, 6.4, 6.4);
+              ctx.restore();
+            } else if (blip.kind === 'scan_civ') {
+              ctx.beginPath();
+              ctx.arc(dx, dz, 3.0, 0, Math.PI * 2);
+              ctx.fillStyle = blip.color;
+              ctx.fill();
+              ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+              ctx.lineWidth = 0.8;
+              ctx.stroke();
+            } else if (blip.kind === 'scan_camera') {
+              ctx.beginPath();
+              ctx.moveTo(dx, dz - 3.6);
+              ctx.lineTo(dx + 3.4, dz + 2.8);
+              ctx.lineTo(dx - 3.4, dz + 2.8);
+              ctx.closePath();
+              ctx.fillStyle = blip.color;
+              ctx.fill();
+            } else if (blip.kind === 'scan_loot') {
+              ctx.beginPath();
+              ctx.arc(dx, dz, 3.4, 0, Math.PI * 2);
+              ctx.fillStyle = blip.color;
+              ctx.fill();
+              ctx.strokeStyle = '#ecfdf5';
+              ctx.lineWidth = 1;
+              ctx.stroke();
             }
           }
 
