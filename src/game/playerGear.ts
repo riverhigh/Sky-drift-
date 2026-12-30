@@ -551,6 +551,32 @@ export function buildTechModuleMesh(id: TechModuleId): THREE.Group {
     spire.position.set(0, 0.08, 0.05);
     spire.rotation.x = -0.45;
     grp.add(base, dish, ring, spire);
+  } else if (id === 'fpvDrone') {
+    // Compact quad-rotor FPV Mini-Drone hardware preview
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.06, 0.22), housingMat);
+    const lens = new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 10), glowMat);
+    lens.position.set(0, -0.005, -0.115);
+    const topLed = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.015, 0.04), glowMat);
+    topLed.position.set(0, 0.038, 0);
+    grp.add(body, lens, topLed);
+    const armGeo = new THREE.BoxGeometry(0.32, 0.02, 0.024);
+    const arm1 = new THREE.Mesh(armGeo, trimMat);
+    arm1.rotation.y = Math.PI * 0.25;
+    const arm2 = new THREE.Mesh(armGeo, trimMat);
+    arm2.rotation.y = -Math.PI * 0.25;
+    grp.add(arm1, arm2);
+    const ringGeo = new THREE.TorusGeometry(0.062, 0.009, 6, 16);
+    for (const [rx, rz] of [
+      [-0.125, -0.125],
+      [0.125, -0.125],
+      [-0.125, 0.125],
+      [0.125, 0.125],
+    ]) {
+      const r = new THREE.Mesh(ringGeo, glowMat);
+      r.rotation.x = Math.PI * 0.5;
+      r.position.set(rx, 0.018, rz);
+      grp.add(r);
+    }
   } else {
     // Extended Battery dual power cell rack
     const frame = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, 0.14), housingMat);

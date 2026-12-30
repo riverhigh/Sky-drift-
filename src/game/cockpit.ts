@@ -1138,10 +1138,10 @@ export function createCockpitRig(
   prologueWheelVisuals.add(prRim, prStripe, prHub, prCap, prSpokeL, prSpokeR, prSpokeBot);
   carWheel.add(prologueWheelVisuals);
 
-  // Sculpted VEX driver sitting in the left driver seat when player rides as passenger!
-  const vexDriverRig = buildSculptedHumanoid({ preset: 'vex', seated: true, scale: 0.96 });
+  // Sculpted VEX driver sitting snugly in the left driver seat with clean ceiling clearance!
+  const vexDriverRig = buildSculptedHumanoid({ preset: 'vex', seated: true, scale: 0.78 });
   const vexDriverFigure = vexDriverRig.group;
-  vexDriverFigure.position.set(-0.46, -0.34, -0.10);
+  vexDriverFigure.position.set(-0.46, -0.39, -0.05);
   vexDriverFigure.visible = false;
   carGroup.add(vexDriverFigure);
 
@@ -2953,10 +2953,10 @@ export function createCockpitRig(
         }
 
         // Smooth left-arm mode transition: 'yoke' (gripping left horn) <-> 'watch' (raised viewing pose)
-        const leftArmMode: 'yoke' | 'watch' = watchState?.open ? 'watch' : 'yoke';
+        const leftArmMode: 'yoke' | 'watch' = watchVisible && watchState?.open ? 'watch' : 'yoke';
         leftWatchBlend = THREE.MathUtils.damp(leftWatchBlend, leftArmMode === 'watch' ? 1 : 0, 8.5, dt);
-        leftGripMesh.visible = leftWatchBlend < 0.45;
-        leftWatchMesh.visible = leftWatchBlend >= 0.45;
+        leftGripMesh.visible = !watchVisible || leftWatchBlend < 0.45;
+        leftWatchMesh.visible = watchVisible && leftWatchBlend >= 0.45;
 
         // Update world matrices once so yoke socket matches exact wheel rotation/tilt
         carGroup.updateMatrixWorld(true);

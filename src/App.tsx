@@ -230,6 +230,7 @@ const INITIAL_HUD: HudSnapshot = {
     taggedCount: 0,
     statusHint: '',
   },
+  droneOwned: false,
   scanSummary: {
     active: false,
     source: 'watch',
@@ -960,7 +961,7 @@ export default function App() {
                       <span>{hud.roofFocused ? 'FLY VIEW' : 'ROOF'}</span>
                     </button>
                   )}
-                  {isDriver && (
+                  {isDriver && hud.droneOwned && (
                     <button
                       type="button"
                       onClick={() => engineRef.current?.deployMiniDrone()}
@@ -1867,15 +1868,17 @@ export default function App() {
                 </button>
               </div>
               <div className="flex flex-col items-end gap-1.5 pointer-events-auto">
-              <button
-                type="button"
-                onClick={() => engineRef.current?.deployMiniDrone()}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border bg-slate-950/85 border-fuchsia-400/45 text-fuchsia-200 hover:bg-slate-900 text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap"
-                aria-label="Deploy FPV Mini-Drone"
-              >
-                <Radio className="w-3 h-3" />
-                <span>DRONE [V]</span>
-              </button>
+              {hud.droneOwned && (
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.deployMiniDrone()}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border bg-slate-950/85 border-fuchsia-400/45 text-fuchsia-200 hover:bg-slate-900 text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap"
+                  aria-label="Deploy FPV Mini-Drone"
+                >
+                  <Radio className="w-3 h-3" />
+                  <span>DRONE [V]</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

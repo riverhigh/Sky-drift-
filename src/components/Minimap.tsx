@@ -9,9 +9,10 @@ interface MinimapProps {
 
 /**
  * Lightweight HTML5 2D Canvas tactical radar minimap.
- * Rotates with player heading, shows building footprints, Safe House diamond,
- * active mission target, energy shards, Aero-Taxis, and a vertical altitude bar.
- * Tap/click opens the full interactive City Map (falls back to zoom toggle if no handler).
+ * Strictly ICON-ONLY (no text labels) so it stays crisp during driving & combat.
+ * Rotates with player heading, shows building footprints, color-coded landmark icons,
+ * highlighted active GPS waypoint pin, energy shards, Aero-Taxis, and vertical altitude bar.
+ * Tap/click opens the full interactive City Map with icons + labels.
  */
 export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone, onOpenMap }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -19,7 +20,7 @@ export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone, onOpenM
 
   useEffect(() => {
     let raf = 0;
-    const render = () => {
+    const render = (now: number) => {
       const canvas = canvasRef.current;
       const data = getData();
       if (canvas && data) {
@@ -32,6 +33,7 @@ export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone, onOpenM
           const cy = h * 0.5;
           const range = zoomedOut ? 880 : 480;
           const scale = r / range;
+          const pulse = 0.5 + 0.5 * Math.sin(now * 0.007);
 
           ctx.clearRect(0, 0, w, h);
 
@@ -107,45 +109,136 @@ export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone, onOpenM
             ctx.fillRect(dx - bw * 0.5, dz - bd * 0.5, bw, bd);
           }
 
-          // Blips (shards, taxis, Safe House, active target)
+          // Icon-only blips (NO text labels on corner minimap!)
           for (let i = 0; i < data.blips.length; i++) {
             const blip = data.blips[i];
             let dx = (blip.x - data.playerX) * scale;
             let dz = (blip.z - data.playerZ) * scale;
             const d = Math.hypot(dx, dz);
 
-            // Clamp important markers cleanly to radar rim
-            if (d > r - 5) {
-              if (blip.kind === 'target' || blip.kind === 'safehouse') {
-                dx = (dx / d) * (r - 5);
-                dz = (dz / d) * (r - 5);
+            // Clamp key bearing markers cleanly to radar rim
+            const shouldClamp =
+              blip.kind === 'target' ||
+              blip.kind === 'safehouse' ||
+              blip.kind === 'rendezvous';
+            if (d > r - 6) {
+              if (shouldClamp) {
+                dx = (dx / d) * (r - 6);
+                dz = (dz / d) * (r - 6);
               } else {
                 continue;
               }
             }
 
             if (blip.kind === 'safehouse') {
+              // Cyan shield/home diamond
+              ctx.save();
+              ctx.translate(dx, dz);
+              ctx.rotate(-data.headingRad);
+              ctx.beginPath();
+              ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+              ctx.fill();
+              ctx.strokeStyle = '#22d3ee';
+              ctx.lineWidth = 1.3;
+              ctx.stroke();
+              ctx.fillStyle = '#22d3ee';
+              ctx.beginPath();
+              ctx.moveTo(-2.8, 0.4);
+              ctx.lineTo(0, -2.6);
+              ctx.lineTo(2.8, 0.4);
+              ctx.lineTo(2.2, 2.8);
+              ctx.lineTo(-2.2, 2.8);
+              ctx.closePath();
+              ctx.fill();
+              ctx.restore();
+            } else if (blip.kind === 'modbay') {
+              // Amber hex wrench badge
+              ctx.save();
+              ctx.translate(dx, dz);
+              ctx.rotate(-data.headingRad);
+              ctx.beginPath();
+              ctx.arc(0, 0, 4.6, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+              ctx.fill();
+              ctx.strokeStyle = '#f59e0b';
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
+              ctx.fillStyle = '#f59e0b';
+              ctx.fillRect(-1.4, -2.2, 2.8, 4.4);
+              ctx.restore();
+            } else if (blip.kind === 'club') {
+              // Magenta club circle badge
               ctx.save();
               ctx.translate(dx, dz);
               ctx.beginPath();
-              ctx.arc(0, 0, 8, 0, Math.PI * 2);
-              ctx.fillStyle = 'rgba(34, 211, 238, 0.25)';
+              ctx.arc(0, 0, 4.8, 0, Math.PI * 2);
+              ctx.fillStyle = '#e879f9';
               ctx.fill();
-              ctx.rotate(Math.PI * 0.25);
-              ctx.fillStyle = '#22d3ee';
-              ctx.fillRect(-4.5, -4.5, 9, 9);
-              ctx.strokeStyle = '#ffffff';
+              ctx.strokeStyle = '#0f172a';
               ctx.lineWidth = 1;
-              ctx.strokeRect(-4.5, -4.5, 9, 9);
+              ctx.stroke();
+              ctx.restore();
+            } else if (blip.kind === 'border') {
+              // Red/green barrier bar icon
+              ctx.save();
+              ctx.translate(dx, dz);
+              ctx.fillStyle = blip.color;
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 0.8;
+              ctx.fillRect(-5.5, -2.2, 11, 4.4);
+              ctx.strokeRect(-5.5, -2.2, 11, 4.4);
+              ctx.restore();
+            } else if (blip.kind === 'jetpack') {
+              // Teal triangle icon
+              ctx.save();
+              ctx.translate(dx, dz);
+              ctx.rotate(-data.headingRad);
+              ctx.beginPath();
+              ctx.moveTo(0, -3.6);
+              ctx.lineTo(3.2, 2.8);
+              ctx.lineTo(-3.2, 2.8);
+              ctx.closePath();
+              ctx.fillStyle = '#2dd4bf';
+              ctx.fill();
+              ctx.restore();
+            } else if (blip.kind === 'rendezvous') {
+              // Yellow pulsing beacon
+              ctx.save();
+              ctx.translate(dx, dz);
+              ctx.beginPath();
+              ctx.arc(0, 0, 4.5 + pulse * 1.8, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(250, 204, 21, 0.28)';
+              ctx.fill();
+              ctx.beginPath();
+              ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
+              ctx.fillStyle = '#facc15';
+              ctx.fill();
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 0.9;
+              ctx.stroke();
               ctx.restore();
             } else if (blip.kind === 'target') {
+              // Gold 4-point mission star
+              ctx.save();
+              ctx.translate(dx, dz);
+              ctx.rotate(-data.headingRad);
               ctx.beginPath();
-              ctx.arc(dx, dz, 4.2, 0, Math.PI * 2);
+              for (let k = 0; k < 8; k++) {
+                const a = (Math.PI / 4) * k - Math.PI / 2;
+                const rr = k % 2 === 0 ? 5.2 : 2.1;
+                const sx = Math.cos(a) * rr;
+                const sy = Math.sin(a) * rr;
+                if (k === 0) ctx.moveTo(sx, sy);
+                else ctx.lineTo(sx, sy);
+              }
+              ctx.closePath();
               ctx.fillStyle = blip.color;
               ctx.fill();
               ctx.strokeStyle = '#ffffff';
-              ctx.lineWidth = 1;
+              ctx.lineWidth = 0.8;
               ctx.stroke();
+              ctx.restore();
             } else if (blip.kind === 'shard') {
               ctx.beginPath();
               ctx.arc(dx, dz, 2.3, 0, Math.PI * 2);
@@ -199,15 +292,18 @@ export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone, onOpenM
             }
           }
 
-          // Autopilot locked route line & target pin
+          // Active Autopilot / Selected Waypoint Pin + dashed route line
           if (data.autopilotTarget) {
             const adx = (data.autopilotTarget.x - data.playerX) * scale;
             const adz = (data.autopilotTarget.z - data.playerZ) * scale;
             const ad = Math.hypot(adx, adz);
             const clx = ad > r - 6 ? (adx / ad) * (r - 6) : adx;
             const clz = ad > r - 6 ? (adz / ad) * (r - 6) : adz;
+            const pinCol = data.autopilotTarget.color ?? '#fbbf24';
+
             ctx.save();
-            ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+            ctx.strokeStyle = pinCol;
+            ctx.globalAlpha = 0.88;
             ctx.lineWidth = 1.6;
             ctx.setLineDash([4, 3]);
             ctx.beginPath();
@@ -216,9 +312,16 @@ export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone, onOpenM
             ctx.stroke();
             ctx.restore();
 
+            // Pulsing halo ring matching selected pin on Main Map
             ctx.beginPath();
-            ctx.arc(clx, clz, 4.5, 0, Math.PI * 2);
-            ctx.fillStyle = '#fbbf24';
+            ctx.arc(clx, clz, 6.2 + pulse * 2.2, 0, Math.PI * 2);
+            ctx.strokeStyle = pinCol;
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.arc(clx, clz, 3.6, 0, Math.PI * 2);
+            ctx.fillStyle = pinCol;
             ctx.fill();
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = 1;
@@ -271,7 +374,6 @@ export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone, onOpenM
           ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
           ctx.fillRect(barX, barTop, 5, barH);
 
-          // Cloud layer band marker (~225-275m)
           const cTop = barTop + barH * (1 - 275 / data.maxAltitude);
           const cBot = barTop + barH * (1 - 225 / data.maxAltitude);
           ctx.fillStyle = 'rgba(226, 232, 240, 0.32)';

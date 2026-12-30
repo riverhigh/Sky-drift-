@@ -230,7 +230,7 @@ export function createFirstPersonViewModel(
 
     const activeEquipped = equipped && currentWeapon !== null;
     equipProgress = THREE.MathUtils.damp(equipProgress, activeEquipped ? 1 : 0, 10.0, dt);
-    watchLift = THREE.MathUtils.damp(watchLift, watchState.open ? 1 : 0, 10.5, dt);
+    watchLift = THREE.MathUtils.damp(watchLift, watchVisible && watchState.open ? 1 : 0, 10.5, dt);
     recoilKick = THREE.MathUtils.damp(recoilKick, 0, 14, dt);
     flashTimer = Math.max(0, flashTimer - dt);
 

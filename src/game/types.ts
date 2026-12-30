@@ -117,7 +117,7 @@ export const WEAPON_SPECS: WeaponSpec[] = [
   },
 ];
 
-export type TechModuleId = 'overdriveCore' | 'enhancedRadar' | 'extendedBattery';
+export type TechModuleId = 'overdriveCore' | 'enhancedRadar' | 'extendedBattery' | 'fpvDrone';
 
 export interface TechModuleSpec {
   id: TechModuleId;
@@ -128,6 +128,13 @@ export interface TechModuleSpec {
 }
 
 export const TECH_MODULES: TechModuleSpec[] = [
+  {
+    id: 'fpvDrone',
+    name: 'FPV Mini-Drone',
+    tagline: 'Unlocks deployable scout drone [V] with recon, thermal & pulse-scan.',
+    cost: 450,
+    accentHex: 0xc084fc,
+  },
   {
     id: 'overdriveCore',
     name: 'Overdrive Boost Core',
@@ -412,7 +419,12 @@ export interface MinimapBlip {
     | 'scan_enemy'
     | 'scan_civ'
     | 'scan_camera'
-    | 'scan_loot';
+    | 'scan_loot'
+    | 'modbay'
+    | 'club'
+    | 'border'
+    | 'jetpack'
+    | 'rendezvous';
   color: string;
 }
 
@@ -425,15 +437,29 @@ export interface MinimapData {
   roadCoords?: number[];
   buildings: MinimapBuilding[];
   blips: MinimapBlip[];
-  autopilotTarget?: { x: number; z: number; name: string } | null;
+  autopilotTarget?: { x: number; z: number; name: string; color?: string } | null;
   summonCarPos?: { x: number; z: number } | null;
+  borderZ?: number;
+  borderOpen?: boolean;
+  prologueActive?: boolean;
+  worldZone?: 'desert' | 'city';
   mapPoints?: {
     x: number;
     z: number;
     y?: number;
     label: string;
     subtitle?: string;
-    kind: 'safehouse' | 'club' | 'spot' | 'jetpack' | 'pad' | 'boost' | 'border' | 'mission';
+    kind:
+      | 'safehouse'
+      | 'modbay'
+      | 'club'
+      | 'spot'
+      | 'jetpack'
+      | 'pad'
+      | 'boost'
+      | 'border'
+      | 'rendezvous'
+      | 'mission';
     color: string;
   }[];
 }
@@ -613,6 +639,7 @@ export interface HudSnapshot {
     rewardHotCr: number;
   } | null;
   drone: DroneHudState;
+  droneOwned: boolean;
   scanSummary: ScanSummary;
   prologue: PrologueHudState;
 }

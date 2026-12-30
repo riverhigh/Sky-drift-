@@ -240,15 +240,15 @@ export function buildSculptedHumanoid(opts: HumanoidOptions): HumanoidRig {
   head.add(neck);
 
   // Cranium + tapered jawline/chin for a human silhouette (not a ball!)
-  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.118, 14, 12), skinMat);
-  cranium.scale.set(0.92, 1.06, 0.98);
-  cranium.position.set(0, 0.155, 0);
-  const jaw = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.062, 0.11, 10), skinMat);
-  jaw.scale.set(0.94, 1.0, 0.96);
-  jaw.position.set(0, 0.09, -0.018);
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.048, 5), skinMat);
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.108, 14, 12), skinMat);
+  cranium.scale.set(0.90, 1.02, 0.96);
+  cranium.position.set(0, 0.148, 0);
+  const jaw = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.058, 0.10, 10), skinMat);
+  jaw.scale.set(0.92, 1.0, 0.94);
+  jaw.position.set(0, 0.085, -0.016);
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.044, 5), skinMat);
   nose.rotation.x = -Math.PI * 0.42;
-  nose.position.set(0, 0.135, -0.118);
+  nose.position.set(0, 0.128, -0.108);
   head.add(cranium, jaw, nose);
 
   if (preset === 'officer') {

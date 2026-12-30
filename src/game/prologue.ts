@@ -445,9 +445,9 @@ function buildSculptedHoverCoupe(
     groundGlowDiscs.push(disc);
   }
 
-  // Sculpted VEX sitting visibly inside the left driver seat!
-  const vexRig = buildSculptedHumanoid({ preset: 'vex', seated: true, scale: 0.92 });
-  vexRig.group.position.set(-0.44, 0.72, 0.02);
+  // Sculpted VEX sitting visibly inside the left driver seat (head safely below roofCap y=1.34!)
+  const vexRig = buildSculptedHumanoid({ preset: 'vex', seated: true, scale: 0.74 });
+  vexRig.group.position.set(-0.44, 0.46, 0.04);
   bodyBob.add(vexRig.group);
 
   return {
@@ -981,7 +981,7 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
   booth.add(boothWin);
 
   // Sculpted Lead Border Officer (walks up to the car window during cargo scan!) + Support Officer on left lane
-  const leadOfficerRig = buildSculptedHumanoid({ preset: 'officer', scale: 1.06, visorColor: 0x38bdf8 });
+  const leadOfficerRig = buildSculptedHumanoid({ preset: 'officer', scale: 0.90, visorColor: 0x38bdf8 });
   const leadOfficer = leadOfficerRig.group;
   const leadOfficerHomeX = 9.4;
   const leadOfficerCarX = 2.65;
@@ -989,7 +989,7 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
   leadOfficer.position.set(leadOfficerX, 0.14, 13.5);
   leadOfficer.rotation.y = Math.PI * 0.5; // Facing west (-X) toward the lane
 
-  const supportOfficerRig = buildSculptedHumanoid({ preset: 'officer', scale: 1.04, visorColor: 0xf59e0b });
+  const supportOfficerRig = buildSculptedHumanoid({ preset: 'officer', scale: 0.88, visorColor: 0xf59e0b });
   const supportOfficer = supportOfficerRig.group;
   supportOfficer.position.set(-9.6, 0.14, 12.8);
   supportOfficer.rotation.y = -Math.PI * 0.62; // Facing toward approaching vehicles

@@ -1796,17 +1796,18 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
       wardrobeDisplayGroup.add(pip);
     });
 
+    const techStep = TECH_MODULES.length > 3 ? 0.44 : 0.56;
     TECH_MODULES.forEach((mod, idx) => {
       const owned = ownedTechModules.includes(mod.id);
       if (owned) {
         const mesh = buildTechModuleMesh(mod.id);
-        mesh.scale.setScalar(1.18);
-        mesh.position.set(bayOffsetsX[2], 1.24 + idx * 0.56, 0.16);
+        mesh.scale.setScalar(TECH_MODULES.length > 3 ? 1.02 : 1.18);
+        mesh.position.set(bayOffsetsX[2], 1.18 + idx * techStep, 0.16);
         wardrobeDisplayGroup.add(mesh);
         wardrobeSpinItems.push(mesh);
       } else {
-        const slotPad = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 0.05, 12), trussMat);
-        slotPad.position.set(bayOffsetsX[2], 1.12 + idx * 0.56, 0.16);
+        const slotPad = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.22, 0.05, 12), trussMat);
+        slotPad.position.set(bayOffsetsX[2], 1.08 + idx * techStep, 0.16);
         wardrobeDisplayGroup.add(slotPad);
       }
     });

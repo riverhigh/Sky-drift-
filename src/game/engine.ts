@@ -273,7 +273,11 @@ function parseSaveData(raw: string | null): SaveData | null {
 
     const ownedTechModules: TechModuleId[] = Array.isArray(p.ownedTechModules)
       ? (p.ownedTechModules.filter(
-          (m) => m === 'overdriveCore' || m === 'enhancedRadar' || m === 'extendedBattery'
+          (m) =>
+            m === 'overdriveCore' ||
+            m === 'enhancedRadar' ||
+            m === 'extendedBattery' ||
+            m === 'fpvDrone'
         ) as TechModuleId[])
       : [];
 
@@ -1271,7 +1275,7 @@ export class SkylineEngine {
       _raycaster.setFromCamera(_pointerNdc, this.camera);
 
       // 1. Intercept taps & horizontal swipes on the open 3D Holographic Smartwatch-Phone deck FIRST
-      if (this.watchOpen && this.holoDeck) {
+      if (this.save.watchUnlocked && this.watchOpen && this.holoDeck) {
         if (this.holoDeck.hitTestPanel(_raycaster)) {
           this.draggingHolo = true;
           this.holoDownX = e.clientX;
@@ -1424,7 +1428,7 @@ export class SkylineEngine {
         this.audio.playSwitchClick(true);
         return;
       }
-      if (Math.hypot(dx, dy) < 12 && this.watchOpen && this.holoDeck) {
+      if (Math.hypot(dx, dy) < 12 && this.save.watchUnlocked && this.watchOpen && this.holoDeck) {
         const rect = this.renderer?.domElement.getBoundingClientRect();
         if (rect) {
           _pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1610,8 +1614,15 @@ export class SkylineEngine {
     this.activeSlot = slot;
     this.save = cloneDefaultSave();
     this.save.prologueComplete = false;
+    this.save.watchUnlocked = false;
+    this.save.ownedTechModules = [];
+    this.watchOpen = false;
+    this.vexWatchNoteOpen = false;
     this.persistCurrentSave();
     this.applyLoadedSaveState();
+    this.cockpit?.setWatchVisible(false);
+    this.viewModel?.setWatchVisible(false);
+    this.safeHouse?.setWatchPickupVisible(true);
     this.startPrologue();
   }
 
@@ -2464,6 +2475,7 @@ export class SkylineEngine {
     this.audio.unlock();
     switch (action.type) {
       case 'openWatch':
+        if (!this.save.watchUnlocked) return;
         this.watchOpen = true;
         break;
       case 'close':
@@ -2562,7 +2574,7 @@ export class SkylineEngine {
   public setAutopilotDestination(dest: AutopilotDestination): void {
     this.audio.unlock();
     const clampedX = THREE.MathUtils.clamp(dest.x, -800, 800);
-    const clampedZ = THREE.MathUtils.clamp(dest.z, -800, 800);
+    const clampedZ = THREE.MathUtils.clamp(dest.z, -800, 1600);
     const clampedY = dest.y !== undefined ? THREE.MathUtils.clamp(dest.y, 18, 440) : 155;
     this.autopilotDest = { ...dest, x: clampedX, y: clampedY, z: clampedZ };
     this.autopilotLabel = dest.name;
@@ -2859,7 +2871,7 @@ export class SkylineEngine {
 
   private buildWatchState(): HoloWatchState {
     const ws = this.watchStateCache;
-    ws.open = this.watchOpen;
+    ws.open = Boolean(this.save.watchUnlocked && this.watchOpen);
     ws.onFoot = this.mode === 'onfoot';
     ws.clockLabel = formatGameClock(this.save.dayTime);
     ws.phaseLabel = getDayPhaseLabel(this.save.dayTime);
@@ -3688,6 +3700,9 @@ export class SkylineEngine {
     this.mode = 'onfoot';
     this.seat = 'driver';
     this.watchOpen = false;
+    this.vexWatchNoteOpen = false;
+    this.cockpit?.setWatchVisible(Boolean(this.save.watchUnlocked));
+    this.viewModel?.setWatchVisible(Boolean(this.save.watchUnlocked));
     this.switches.autopilot = false;
     this.switches.stealth = false;
     this.switches.scanner = false;
@@ -3885,8 +3900,18 @@ export class SkylineEngine {
   // ------------------------------------------------------------------
   // Deployable FPV Mini-Drone (mode === 'drone') — On Foot OR Car Window!
   // ------------------------------------------------------------------
+  public hasOwnedDrone(): boolean {
+    return this.save.ownedTechModules.includes('fpvDrone');
+  }
+
   public deployMiniDrone(): void {
     if (!this.miniDrone || this.mode === 'drone' || this.mode === 'title' || this.mode === 'taxiRide') return;
+    if (!this.hasOwnedDrone()) {
+      this.audio.playSwitchClick(false);
+      this.showBanner('info', 'Drone Not Owned', 'Buy FPV Mini-Drone in Wardrobe → TECH (450 CR)');
+      this.emitHud();
+      return;
+    }
     this.audio.unlock();
     const fromCar = this.mode === 'playing';
     if (fromCar && !this.switches.windowsDown && this.save.activeVehicle !== 'viperx') {
@@ -4447,22 +4472,77 @@ export class SkylineEngine {
 
   public getMinimapData(): MinimapData {
     const blips: MinimapBlip[] = [];
+    const borderZ = this.prologue?.borderZ ?? 850;
+    const prologueActive = this.prologuePhase !== 'inactive';
+    const borderOpen = !prologueActive || Boolean(this.prologue?.borderCleared());
+    const borderColor = borderOpen ? '#22c55e' : '#ef4444';
+    const modBayPos = this.safeHouse
+      ? { x: 62, z: 67, y: Math.round(this.safeHouse.roofY + 2) }
+      : null;
+
     if (this.safeHouse) {
       blips.push({
         x: this.safeHouse.padCenter.x,
         z: this.safeHouse.padCenter.z,
         kind: 'safehouse',
-        color: '#34d399',
+        color: '#22d3ee',
+      });
+    }
+    if (modBayPos) {
+      blips.push({
+        x: modBayPos.x,
+        z: modBayPos.z,
+        kind: 'modbay',
+        color: '#f59e0b',
+      });
+    }
+    if (this.hangarClub) {
+      blips.push({
+        x: this.hangarClub.padCenter.x,
+        z: this.hangarClub.padCenter.z,
+        kind: 'club',
+        color: '#e879f9',
+      });
+    }
+    blips.push({
+      x: 0,
+      z: borderZ,
+      kind: 'border',
+      color: borderColor,
+    });
+    if (prologueActive && this.prologue) {
+      blips.push({
+        x: this.prologue.rendezvousPos.x,
+        z: this.prologue.rendezvousPos.z,
+        kind: 'rendezvous',
+        color: '#facc15',
+      });
+    }
+    if (this.jetpacks) {
+      for (const st of this.jetpacks.stalls) {
+        blips.push({
+          x: st.position.x,
+          z: st.position.z,
+          kind: 'jetpack',
+          color: '#2dd4bf',
+        });
+      }
+    }
+    if (this.activeClubJob) {
+      blips.push({
+        x: this.activeClubJob.targetPos.x,
+        z: this.activeClubJob.targetPos.z,
+        kind: 'target',
+        color: '#fbbf24',
       });
     }
     if (this.missions) {
       if (this.missions.getTargetWorldPos(_targetWorld)) {
-        const tc = this.missions.getTargetColor();
         blips.push({
           x: _targetWorld.x,
           z: _targetWorld.z,
           kind: 'target',
-          color: tc === 'gold' ? '#fbbf24' : tc === 'emerald' ? '#34d399' : '#38bdf8',
+          color: '#fbbf24',
         });
       }
       for (const sp of this.missions.getRemainingShardPositions()) {
@@ -4485,6 +4565,7 @@ export class SkylineEngine {
     if (this.pulseScan) {
       blips.push(...this.pulseScan.getTaggedMinimapBlips(performance.now()));
     }
+
     const mapPoints: NonNullable<MinimapData['mapPoints']> = [];
     if (this.safeHouse) {
       mapPoints.push({
@@ -4497,26 +4578,48 @@ export class SkylineEngine {
         color: '#22d3ee',
       });
     }
+    if (modBayPos) {
+      mapPoints.push({
+        x: modBayPos.x,
+        z: modBayPos.z,
+        y: modBayPos.y,
+        label: 'MOD BAY',
+        subtitle: '3D Mechanic · Paint · Tech',
+        kind: 'modbay',
+        color: '#f59e0b',
+      });
+    }
     if (this.hangarClub) {
       mapPoints.push({
         x: this.hangarClub.padCenter.x,
         z: this.hangarClub.padCenter.z,
         y: Math.round(this.hangarClub.padCenter.y + 2),
         label: 'THE HANGAR CLUB',
-        subtitle: 'Blackjack · Theft Contracts',
+        subtitle: 'Club · Blackjack · Roof Hangar',
         kind: 'club',
         color: '#e879f9',
       });
     }
     mapPoints.push({
       x: 0,
-      z: 356,
-      y: 6,
+      z: borderZ,
+      y: 8,
       label: 'BORDER GATE 04',
-      subtitle: 'South Highway Checkpoint',
+      subtitle: borderOpen ? 'Gate Open · Desert Crossing' : 'Checkpoint Locked · Scan Required',
       kind: 'border',
-      color: '#fb923c',
+      color: borderColor,
     });
+    if (prologueActive && this.prologue) {
+      mapPoints.push({
+        x: this.prologue.rendezvousPos.x,
+        z: this.prologue.rendezvousPos.z,
+        y: 6,
+        label: 'DESERT RENDEZVOUS',
+        subtitle: 'Prologue Beacon · Meet Vex',
+        kind: 'rendezvous',
+        color: '#facc15',
+      });
+    }
     if (this.city) {
       for (const pad of this.city.landingPads) {
         if (pad.isSafeHouse || pad.name === 'THE HANGAR CLUB') continue;
@@ -4548,8 +4651,8 @@ export class SkylineEngine {
           x: st.position.x,
           z: st.position.z,
           y: Math.round(st.position.y + 2),
-          label: st.label,
-          subtitle: `Jetpack · ${st.costCr} CR`,
+          label: st.label.toUpperCase().includes('JET') ? st.label : `JET-RENT · ${st.label}`,
+          subtitle: `Jetpack Kiosk · ${st.costCr} CR`,
           kind: 'jetpack',
           color: '#2dd4bf',
         });
@@ -4557,28 +4660,43 @@ export class SkylineEngine {
     }
     if (this.activeClubJob) {
       const isBoost = this.activeClubJob.id === 'car_boost' || this.activeClubJob.id === 'bike_snatch';
+      const shortTitle =
+        this.activeClubJob.title.length > 20
+          ? `${this.activeClubJob.title.slice(0, 19).trim()}…`
+          : this.activeClubJob.title;
       mapPoints.push({
         x: this.activeClubJob.targetPos.x,
         z: this.activeClubJob.targetPos.z,
         y: Math.round(this.activeClubJob.targetPos.y + 2),
-        label: this.activeClubJob.phase === 'pickup' ? `${this.activeClubJob.title} (TARGET)` : 'DROP-OFF BAY',
-        subtitle: this.activeClubJob.phase === 'pickup' && isBoost ? 'Secured Lot · Boost Vehicle' : 'Contract Objective',
+        label: this.activeClubJob.phase === 'pickup' ? shortTitle.toUpperCase() : 'DROP-OFF BAY',
+        subtitle: this.activeClubJob.phase === 'pickup' && isBoost ? 'Blackjack Contract · Boost' : 'Blackjack Contract',
         kind: isBoost && this.activeClubJob.phase === 'pickup' ? 'boost' : 'mission',
-        color: '#f43f5e',
+        color: '#fbbf24',
       });
     }
     if (this.missions && this.missions.getTargetWorldPos(_targetWorld)) {
       _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      const hudLabel = this.missions.getHudState(this.position, _forward).label;
+      const shortLabel = hudLabel.length > 22 ? `${hudLabel.slice(0, 21).trim()}…` : hudLabel;
       mapPoints.push({
         x: _targetWorld.x,
         z: _targetWorld.z,
         y: Math.round(_targetWorld.y + 2),
-        label: 'ACTIVE OBJECTIVE',
-        subtitle: this.missions.getHudState(this.position, _forward).label,
+        label: shortLabel ? shortLabel.toUpperCase() : 'ACTIVE MISSION',
+        subtitle: hudLabel || 'Active Mission Objective',
         kind: 'mission',
         color: '#fbbf24',
       });
     }
+
+    let autopilotColor: string | undefined;
+    if (this.autopilotDest) {
+      const matched = mapPoints.find(
+        (pt) => Math.hypot(pt.x - this.autopilotDest!.x, pt.z - this.autopilotDest!.z) < 6
+      );
+      autopilotColor = matched?.color ?? '#fbbf24';
+    }
+
     return {
       playerX: this.position.x,
       playerZ: this.position.z,
@@ -4589,8 +4707,17 @@ export class SkylineEngine {
       roadCoords: this.city?.roadCoords ?? [],
       blips,
       mapPoints,
+      borderZ,
+      borderOpen,
+      prologueActive,
+      worldZone: this.worldZone,
       autopilotTarget: this.autopilotDest
-        ? { x: this.autopilotDest.x, z: this.autopilotDest.z, name: this.autopilotDest.name }
+        ? {
+            x: this.autopilotDest.x,
+            z: this.autopilotDest.z,
+            name: this.autopilotDest.name,
+            color: autopilotColor,
+          }
         : null,
       summonCarPos:
         this.summonStatus === 'inbound' || this.summonStatus === 'landing'
@@ -5233,7 +5360,7 @@ export class SkylineEngine {
         ? { x: this.autopilotDest.x, y: this.autopilotDest.y ?? 155, z: this.autopilotDest.z }
         : null,
       landmarks: this.landmarks,
-      watchOpen: this.watchOpen,
+      watchOpen: Boolean(this.save.watchUnlocked && this.watchOpen),
       watchUnlocked: Boolean(this.save.watchUnlocked),
       nearWatchPickup: this.nearWatchPickup,
       vexWatchNoteOpen: this.vexWatchNoteOpen,
@@ -5352,6 +5479,7 @@ export class SkylineEngine {
             taggedCount: 0,
             statusHint: '',
           },
+      droneOwned: this.hasOwnedDrone(),
       scanSummary: this.pulseScan
         ? this.pulseScan.getSummary(performance.now())
         : {
@@ -5742,17 +5870,22 @@ export class SkylineEngine {
         this.seat = 'passenger';
         const stopZ = (this.prologue?.borderZ ?? 850) + 13.0;
         const remZ = Math.max(0, this.position.z - stopZ);
-        // Smooth 30–60 km/h (~9.4–16.5 m/s) highway cruise, tapering gently to 0 under the scanner arch
-        const targetSpeedMs = remZ > 45 ? 16.2 : remZ > 2.5 ? THREE.MathUtils.clamp(remZ * 0.38, 3.2, 16.2) : 0;
+        // Brisk ~109 km/h (34 m/s) open-desert highway run, braking smoothly within 95m of Border Gate 04
+        const targetSpeedMs =
+          remZ > 95
+            ? 34.0
+            : remZ > 2.5
+              ? THREE.MathUtils.clamp(remZ * 0.36, 4.0, 34.0)
+              : 0;
         const curFwdSpeed = Math.max(0, -this.velocity.z);
         throttleInput =
           targetSpeedMs <= 0.1
             ? 0
             : curFwdSpeed < targetSpeedMs - 0.8
-              ? THREE.MathUtils.clamp((targetSpeedMs - curFwdSpeed) * 0.16, 0.14, 0.58)
+              ? THREE.MathUtils.clamp((targetSpeedMs - curFwdSpeed) * 0.22, 0.28, 0.94)
               : curFwdSpeed > targetSpeedMs + 1.2
-                ? -THREE.MathUtils.clamp((curFwdSpeed - targetSpeedMs) * 0.14, 0.10, 0.42)
-                : 0.14;
+                ? -THREE.MathUtils.clamp((curFwdSpeed - targetSpeedMs) * 0.18, 0.18, 0.78)
+                : 0.34;
         steerInput = 0;
         verticalInput = 0;
         this.throttleSetting = 0;
@@ -6989,7 +7122,7 @@ export class SkylineEngine {
         : this.cameraMode === 'cockpit'
           ? this.cockpit?.getWatchWorldPos(this.watchWorldPos)
           : null;
-    this.holoDeck?.update(dt, this.elapsed, watchState, liveWatchPos ?? null);
+    this.holoDeck?.update(dt, this.elapsed, watchState, this.save.watchUnlocked ? (liveWatchPos ?? null) : null);
     if (this.worldZone === 'city') {
       this.jetpacks?.update(dt, this.elapsed);
       this.hangarClub?.update(dt, this.elapsed, this.position, this.clubVentBreached);
