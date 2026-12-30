@@ -4,15 +4,16 @@ import type { MinimapData } from '../game/types';
 interface MinimapProps {
   getData: () => MinimapData | null;
   altitudeZone: string;
+  onOpenMap?: () => void;
 }
 
 /**
  * Lightweight HTML5 2D Canvas tactical radar minimap.
  * Rotates with player heading, shows building footprints, Safe House diamond,
  * active mission target, energy shards, Aero-Taxis, and a vertical altitude bar.
- * Tap/click toggles radar zoom range (480m / 880m).
+ * Tap/click opens the full interactive City Map (falls back to zoom toggle if no handler).
  */
-export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone }) => {
+export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone, onOpenMap }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [zoomedOut, setZoomedOut] = useState(false);
 
@@ -291,19 +292,19 @@ export const Minimap: React.FC<MinimapProps> = ({ getData, altitudeZone }) => {
   return (
     <button
       type="button"
-      onClick={() => setZoomedOut((z) => !z)}
+      onClick={() => (onOpenMap ? onOpenMap() : setZoomedOut((z) => !z))}
       className="flex flex-col items-center pointer-events-auto cursor-pointer group"
-      title="Tap to toggle radar range"
-      aria-label="Toggle radar zoom"
+      title={onOpenMap ? 'Open City Map [M]' : 'Tap to toggle radar range'}
+      aria-label={onOpenMap ? 'Open City Map' : 'Toggle radar zoom'}
     >
       <canvas
         ref={canvasRef}
         width={116}
         height={102}
-        className="w-[92px] h-[82px] sm:w-[116px] sm:h-[102px] block"
+        className="w-[92px] h-[82px] sm:w-[116px] sm:h-[102px] block transition-transform group-hover:scale-105"
       />
-      <span className="text-[10px] font-display text-white/75 tracking-wide -mt-0.5 whitespace-nowrap">
-        {altitudeZone} · {zoomedOut ? '880m' : '480m'}
+      <span className="text-[10px] font-display text-white/80 tracking-wide -mt-0.5 whitespace-nowrap group-hover:text-sky-300">
+        {altitudeZone} · {onOpenMap ? 'MAP [M]' : zoomedOut ? '880m' : '480m'}
       </span>
     </button>
   );

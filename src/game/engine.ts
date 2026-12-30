@@ -538,6 +538,7 @@ export class SkylineEngine {
   private prologueDialogue = '';
   private drivingPrologueCar = false;
   private groundBlend = 0; // 0 = full flight, 1 = ground cruise
+  private clubBoostActiveVehicle: VehicleId | null = null;
 
   // Player flight / on-foot state
   private shipRig = new THREE.Group();
@@ -788,7 +789,7 @@ export class SkylineEngine {
         ? normalizeGrid(this.save.fridgeSlots, FRIDGE_SIZE, true)
         : createDefaultFridge();
       this.safeHouse.syncFridgeItems(countGridItems(this.fridgeSlots));
-      this.city.colliders.push(this.safeHouse.collider);
+      this.city.colliders.push(...this.safeHouse.colliders);
       this.city.landingPads.push(this.safeHouse.padInfo);
       this.city.minimapBuildings.push({ x: 88, z: 83, w: 94, d: 72 });
       this.jetpacks = buildJetpackSystem(this.scene);
@@ -799,6 +800,8 @@ export class SkylineEngine {
       this.miniDrone = createMiniDroneSystem(this.scene);
       this.pulseScan = createPulseScanSystem(this.scene);
       this.prologue = createPrologueSystem(this.scene);
+      this.prologue.setActiveVisible(false);
+      this.city.colliders.push(this.prologue.gateCollider);
 
       this.cockpit = createCockpitRig(this.save.accent, this.save.equippedSuit);
       this.cockpit.setVehicleView(this.save.activeVehicle);
@@ -1906,31 +1909,37 @@ export class SkylineEngine {
   }
 
   public hijackStreetCar(): void {
-    if (!this.nearHijackCar || this.hijackCarIndex < 0 || !this.city) return;
+    // Random civilian/street car hijacking is disabled — only secured mission boost targets can be stolen!
+    if (!this.activeClubJob || this.activeClubJob.phase !== 'pickup') return;
+    const isBoost = this.activeClubJob.id === 'car_boost' || this.activeClubJob.id === 'bike_snatch';
+    if (!isBoost || !this.nearHijackCar) return;
+
     this.audio.unlock();
-    const taken = this.city.hijackGroundCar(this.hijackCarIndex);
-    if (!taken) return;
+    const stolenVehicle: VehicleId = this.activeClubJob.id === 'bike_snatch' ? 'viperx' : 'phantomgt';
+    this.clubBoostActiveVehicle = stolenVehicle;
     this.nearHijackCar = false;
     this.hijackCarIndex = -1;
-    // Switch player into driving the stolen hovercar directly on the street!
-    const vehicleMap: Record<0 | 1 | 2, VehicleId> = { 0: 'spectre', 1: 'phantomgt', 2: 'spectre' };
-    const stolenVehicle = vehicleMap[taken.archetype];
+    this.hijackCarLabel = '';
+
+    const tp = this.activeClubJob.targetPos;
     this.mode = 'playing';
     this.seat = 'driver';
-    this.position.set(taken.pos.x, Math.max(2.6, taken.pos.y + 1.4), taken.pos.z);
-    this.yaw = taken.yaw;
+    this.cameraMode = 'cockpit';
+    this.position.set(tp.x, Math.max(3.2, tp.y + 1.8), tp.z);
+    this.yaw = Math.atan2(-(tp.x - -68), -(tp.z - 74));
     this.pitch = 0;
     this.roll = 0;
-    this.velocity.set(-Math.sin(this.yaw) * 14, 0, -Math.cos(this.yaw) * 14);
+    this.velocity.set(0, 0, 0);
     this.autoLanded = false;
     this.landedOnSafeHouse = false;
     this.switches.ignition = true;
+    this.switches.hoverLock = true;
     this.cockpit?.setVehicleView(stolenVehicle);
-    this.rebuildParkedVehicle();
+    this.syncVehicleVisibility();
     if (this.parkedVehicleMesh) this.parkedVehicleMesh.visible = false;
     this.audio.playHijackAlarm();
     this.audio.playIgnitionOn();
-    this.addHeat(2, `Hijacked ${this.hijackCarLabel || 'Hovercar'}!`);
+    this.advanceClubJobToDeliver();
     this.emitHud();
   }
 
@@ -3370,12 +3379,48 @@ export class SkylineEngine {
     beam.position.y = 32;
     g.add(beacon, beam);
 
-    if (jobId === 'car_boost') {
-      const car = buildExteriorVehicleMesh('phantomgt', colHex);
-      g.add(car);
-    } else if (jobId === 'bike_snatch') {
-      const bike = buildExteriorVehicleMesh('viperx', colHex);
-      g.add(bike);
+    if (jobId === 'car_boost' || jobId === 'bike_snatch') {
+      const targetVeh = buildExteriorVehicleMesh(jobId === 'bike_snatch' ? 'viperx' : 'phantomgt', colHex);
+      g.add(targetVeh);
+
+      // Secured Restricted Compound: perimeter concrete pad, 4 strobe bollards & laser fence beams
+      const padMat = new THREE.MeshStandardMaterial({ color: 0x1e2430, roughness: 0.78, metalness: 0.2 });
+      const postMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.75 });
+      const laserMat = new THREE.MeshBasicMaterial({
+        color: 0xf43f5e,
+        transparent: true,
+        opacity: 0.72,
+        toneMapped: false,
+      });
+      const capMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, toneMapped: false });
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.16, 11.6), padMat);
+      pad.position.y = -0.92;
+      g.add(pad);
+
+      const corners: [number, number][] = [
+        [-5.4, -5.4],
+        [5.4, -5.4],
+        [5.4, 5.4],
+        [-5.4, 5.4],
+      ];
+      corners.forEach(([cx, cz]) => {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 2.3, 10), postMat);
+        post.position.set(cx, 0.25, cz);
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), capMat);
+        cap.position.set(cx, 1.48, cz);
+        g.add(post, cap);
+      });
+      for (const railY of [0.1, 0.85]) {
+        const beamN = new THREE.Mesh(new THREE.BoxGeometry(10.8, 0.055, 0.055), laserMat);
+        beamN.position.set(0, railY, -5.4);
+        const beamS = beamN.clone();
+        beamS.position.z = 5.4;
+        const beamW = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, 10.8), laserMat);
+        beamW.position.set(-5.4, railY, 0);
+        const beamE = beamW.clone();
+        beamE.position.x = 5.4;
+        g.add(beamN, beamS, beamW, beamE);
+      }
     } else if (jobId === 'drone_hijack') {
       const core = new THREE.Mesh(
         new THREE.OctahedronGeometry(1.1, 0),
@@ -3415,6 +3460,10 @@ export class SkylineEngine {
   public cancelClubJob(): void {
     this.clearClubJobMesh();
     this.activeClubJob = null;
+    if (this.clubBoostActiveVehicle) {
+      this.clubBoostActiveVehicle = null;
+      this.cockpit?.setVehicleView(this.save.activeVehicle);
+    }
     this.audio.playSwitchClick(false);
     this.emitHud();
   }
@@ -3445,7 +3494,7 @@ export class SkylineEngine {
     this.prologue.setCrateStowed(false);
     this.prologue.setScanState('idle');
     this.prologue.clearPirates();
-    this.position.set(-2.2, 2.53, 417.5);
+    this.position.set(-2.2, 2.53, 655.0);
     this.landedSurfaceY = 0.28;
     this.yaw = -0.78;
     this.pitch = 0;
@@ -3474,7 +3523,7 @@ export class SkylineEngine {
       this.mode = 'playing';
       this.seat = 'driver';
       this.cameraMode = 'cockpit';
-      this.position.set(0, 1.45, 412);
+      this.position.set(0, 1.45, 648);
       this.yaw = 0;
       this.pitch = 0;
       this.roll = 0;
@@ -3487,6 +3536,7 @@ export class SkylineEngine {
       this.switches.scanner = false;
       this.switches.hoverLock = false;
       this.prologueDialogue = 'VEX: Drive into Border Gate 04 ahead. Keep it smooth.';
+      this.cockpit?.setVehicleView('prologue');
       this.syncVehicleVisibility();
       this.audio.playIgnitionOn();
       this.showBanner('info', 'Border Gate Ahead', 'Drive north (W) into the 3D scanner arch');
@@ -3500,9 +3550,10 @@ export class SkylineEngine {
       this.prologue.setScanState('cleared');
       this.prologuePhase = 'wave1';
       this.prologue.spawnWave(1, this.position);
-      this.prologueDialogue = 'VEX: Clear! Wait—Tech Pirates on the highway! Drive, I got the passenger gun!';
-      this.audio.playMissionComplete();
-      this.showBanner('fail', 'AMBUSH: WAVE 1', 'Drive north manually while VEX returns fire!');
+      this.prologueDialogue = 'VEX: Gate is rising! Tech Pirates on the highway—drive, I got the passenger gun!';
+      this.audio.playIgnitionOn();
+      this.audio.playChime(3);
+      this.showBanner('fail', 'GATE OPENING · AMBUSH', 'Drive under the blast gate while VEX returns fire!');
       this.emitHud();
     }
   }
@@ -3521,6 +3572,7 @@ export class SkylineEngine {
     this.save.prologueComplete = true;
     this.save.activeVehicle = 'spectre';
     if (!this.save.ownedVehicles.includes('spectre')) this.save.ownedVehicles.push('spectre');
+    this.cockpit?.setVehicleView('spectre');
     this.switches.autopilot = false;
     this.switches.hoverLock = true;
     this.switches.windowsDown = false;
@@ -4089,6 +4141,100 @@ export class SkylineEngine {
     if (this.pulseScan) {
       blips.push(...this.pulseScan.getTaggedMinimapBlips(performance.now()));
     }
+    const mapPoints: NonNullable<MinimapData['mapPoints']> = [];
+    if (this.safeHouse) {
+      mapPoints.push({
+        x: this.safeHouse.padCenter.x,
+        z: this.safeHouse.padCenter.z,
+        y: Math.round(this.safeHouse.roofY + 2),
+        label: 'AEGIS SAFE-01',
+        subtitle: 'Safe House · Garage · PC',
+        kind: 'safehouse',
+        color: '#22d3ee',
+      });
+    }
+    if (this.hangarClub) {
+      mapPoints.push({
+        x: this.hangarClub.padCenter.x,
+        z: this.hangarClub.padCenter.z,
+        y: Math.round(this.hangarClub.padCenter.y + 2),
+        label: 'THE HANGAR CLUB',
+        subtitle: 'Blackjack · Theft Contracts',
+        kind: 'club',
+        color: '#e879f9',
+      });
+    }
+    mapPoints.push({
+      x: 0,
+      z: 356,
+      y: 6,
+      label: 'BORDER GATE 04',
+      subtitle: 'South Highway Checkpoint',
+      kind: 'border',
+      color: '#fb923c',
+    });
+    if (this.city) {
+      for (const pad of this.city.landingPads) {
+        if (pad.isSafeHouse || pad.name === 'THE HANGAR CLUB') continue;
+        mapPoints.push({
+          x: pad.position.x,
+          z: pad.position.z,
+          y: Math.round(pad.position.y + 2),
+          label: pad.name,
+          subtitle: 'Landing Pad',
+          kind: 'pad',
+          color: '#38bdf8',
+        });
+      }
+      for (const sp of this.city.spots) {
+        mapPoints.push({
+          x: sp.position.x,
+          z: sp.position.z,
+          y: Math.round(sp.position.y + 2),
+          label: sp.name,
+          subtitle: sp.kind.toUpperCase(),
+          kind: 'spot',
+          color: sp.accentCss,
+        });
+      }
+    }
+    if (this.jetpacks) {
+      for (const st of this.jetpacks.stalls) {
+        mapPoints.push({
+          x: st.position.x,
+          z: st.position.z,
+          y: Math.round(st.position.y + 2),
+          label: st.label,
+          subtitle: `Jetpack · ${st.costCr} CR`,
+          kind: 'jetpack',
+          color: '#2dd4bf',
+        });
+      }
+    }
+    if (this.activeClubJob) {
+      const isBoost = this.activeClubJob.id === 'car_boost' || this.activeClubJob.id === 'bike_snatch';
+      mapPoints.push({
+        x: this.activeClubJob.targetPos.x,
+        z: this.activeClubJob.targetPos.z,
+        y: Math.round(this.activeClubJob.targetPos.y + 2),
+        label: this.activeClubJob.phase === 'pickup' ? `${this.activeClubJob.title} (TARGET)` : 'DROP-OFF BAY',
+        subtitle: this.activeClubJob.phase === 'pickup' && isBoost ? 'Secured Lot · Boost Vehicle' : 'Contract Objective',
+        kind: isBoost && this.activeClubJob.phase === 'pickup' ? 'boost' : 'mission',
+        color: '#f43f5e',
+      });
+    }
+    if (this.missions && this.missions.getTargetWorldPos(_targetWorld)) {
+      _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      mapPoints.push({
+        x: _targetWorld.x,
+        z: _targetWorld.z,
+        y: Math.round(_targetWorld.y + 2),
+        label: 'ACTIVE OBJECTIVE',
+        subtitle: this.missions.getHudState(this.position, _forward).label,
+        kind: 'mission',
+        color: '#fbbf24',
+      });
+    }
     return {
       playerX: this.position.x,
       playerZ: this.position.z,
@@ -4098,6 +4244,7 @@ export class SkylineEngine {
       buildings: this.city?.minimapBuildings ?? [],
       roadCoords: this.city?.roadCoords ?? [],
       blips,
+      mapPoints,
       autopilotTarget: this.autopilotDest
         ? { x: this.autopilotDest.x, z: this.autopilotDest.z, name: this.autopilotDest.name }
         : null,
@@ -5543,8 +5690,12 @@ export class SkylineEngine {
         (overdrive ? 1.22 : 1);
 
       _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-      this.velocity.x += _forward.x * (throttleInput * accel + diveAccel) * dt;
-      this.velocity.z += _forward.z * (throttleInput * accel + diveAccel) * dt;
+      const fwdVelNow = this.velocity.x * _forward.x + this.velocity.z * _forward.z;
+      // Active air-brake thrust when pulling back while moving forward (makes slowing down to land crisp & responsive!)
+      const isActiveBraking = throttleInput < -0.08 && fwdVelNow > 1.5;
+      const thrustMult = isActiveBraking ? 2.15 : 1.0;
+      this.velocity.x += _forward.x * (throttleInput * accel * thrustMult + diveAccel) * dt;
+      this.velocity.z += _forward.z * (throttleInput * accel * thrustMult + diveAccel) * dt;
 
       // Active Ground-Only PROLOGUE_CAR lock vs Spectre V1 Ground-Effect Flare & Flight
       if (this.drivingPrologueCar) {
@@ -5600,8 +5751,21 @@ export class SkylineEngine {
         }
       }
 
-      const hDamp = Math.exp(-(!this.switches.ignition ? 0.28 : this.drivingPrologueCar ? 2.4 : this.switches.hoverLock ? 2.2 : 1.48) * dt);
-      const vDamp = Math.exp(-(!this.switches.ignition ? 0.16 : verticalInput < 0 ? 2.0 : this.switches.hoverLock ? 4.2 : 2.0) * dt);
+      // Strong landing-approach damping when off-throttle, braking, low AGL, or near safe house pad
+      const lowApproachAssist = !this.drivingPrologueCar && (aglNow < 28 || this.approachingSafeHouse);
+      const baseHDamp = !this.switches.ignition
+        ? 0.28
+        : this.drivingPrologueCar
+          ? 2.8
+          : isActiveBraking
+            ? 4.6
+            : Math.abs(throttleInput) < 0.08
+              ? (lowApproachAssist ? 4.1 : 2.9)
+              : this.switches.hoverLock
+                ? 2.4
+                : 1.65;
+      const hDamp = Math.exp(-baseHDamp * dt);
+      const vDamp = Math.exp(-(!this.switches.ignition ? 0.16 : verticalInput < 0 ? 2.4 : this.switches.hoverLock ? 4.6 : 2.3) * dt);
       this.velocity.x *= hDamp;
       this.velocity.z *= hDamp;
       this.velocity.y *= this.drivingPrologueCar ? 0 : vDamp;
@@ -5681,11 +5845,11 @@ export class SkylineEngine {
           this.autoLanded = false;
           this.hoverAltitude = this.position.y;
         }
-        // Only run downward surface scan when flying slow enough to land (super fast!)
-        if (speedKmhNow < 42) {
+        // Generous landing scan & soft magnetic pad centering when slow enough to land
+        if (speedKmhNow < 82) {
           const surf = this.sampleGroundSurface(this.position.x, this.position.z, this.position.y);
           const clearance = this.position.y - surf.y - landingOffset;
-          if (clearance >= -1.2 && clearance <= 2.65 && speedKmhNow < 25) {
+          if (clearance >= -1.2 && clearance <= 3.6 && speedKmhNow < 38) {
             if (!this.autoLanded) {
               this.autoLanded = true;
               this.landedSurfaceY = surf.y;
@@ -5698,8 +5862,13 @@ export class SkylineEngine {
               this.showBanner('info', `Landed · ${surf.name}`, 'Press EXIT VEHICLE [E] to step out and explore');
             }
             this.canLandPad = surf.name;
-          } else if (clearance >= -1.2 && clearance <= 6.2 && speedKmhNow < 38) {
+          } else if (clearance >= -1.2 && clearance <= 10.5 && speedKmhNow < 76) {
             this.canLandPad = surf.name;
+            // Subtle magnetic settle over pads when slowing down & off-throttle
+            if (surf.isSafeHouse && this.safeHouse && Math.abs(throttleInput) < 0.08) {
+              this.position.x = THREE.MathUtils.damp(this.position.x, this.safeHouse.padCenter.x, 1.8, dt);
+              this.position.z = THREE.MathUtils.damp(this.position.z, this.safeHouse.padCenter.z, 1.8, dt);
+            }
           } else {
             this.canLandPad = null;
           }
@@ -5808,20 +5977,21 @@ export class SkylineEngine {
       }
     }
 
-    // Street hover-car hijack proximity check when on foot at street level
-    if (this.mode === 'onfoot' && this.position.y < 14 && this.city) {
-      const nearest = this.city.findNearestGroundCar(this.position, 7.2);
-      if (nearest) {
-        this.nearHijackCar = true;
-        this.hijackCarIndex = nearest.index;
-        this.hijackCarLabel = nearest.label;
-      } else {
-        this.nearHijackCar = false;
-        this.hijackCarIndex = -1;
-      }
+    // Only allow boosting active mission vehicles inside secured locations (no random civilian car hijacking!)
+    if (
+      this.mode === 'onfoot' &&
+      this.activeClubJob &&
+      this.activeClubJob.phase === 'pickup' &&
+      (this.activeClubJob.id === 'car_boost' || this.activeClubJob.id === 'bike_snatch') &&
+      this.position.distanceTo(this.activeClubJob.targetPos) < 9.5
+    ) {
+      this.nearHijackCar = true;
+      this.hijackCarIndex = 999;
+      this.hijackCarLabel = this.activeClubJob.id === 'bike_snatch' ? 'SECURED VIPER-X' : 'SECURED PHANTOM-GT';
     } else {
       this.nearHijackCar = false;
       this.hijackCarIndex = -1;
+      this.hijackCarLabel = '';
     }
 
     // Update Crypto Laundering timer (faster when Desk PC is powered on)
@@ -6264,6 +6434,7 @@ export class SkylineEngine {
       elapsed: this.elapsed,
       steerInput,
       throttleInput,
+      verticalInput,
       speedKmh: this.velocity.length() * 3.2,
       altitudeM: this.position.y,
       headingDeg: cockpitHeading,
@@ -6441,6 +6612,10 @@ export class SkylineEngine {
           const title = job.title;
           this.clearClubJobMesh();
           this.activeClubJob = null;
+          if (this.clubBoostActiveVehicle) {
+            this.clubBoostActiveVehicle = null;
+            this.cockpit?.setVehicleView(this.save.activeVehicle);
+          }
           this.hotCredits += rew;
           this.save.missionsCompleted += 1;
           this.save.streak += 1;

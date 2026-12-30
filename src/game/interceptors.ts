@@ -5,6 +5,7 @@ export interface InterceptorUnit {
   mesh: THREE.Group;
   redMat: THREE.MeshBasicMaterial;
   blueMat: THREE.MeshBasicMaterial;
+  beaconLeft: THREE.PointLight | null;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   yaw: number;
@@ -85,49 +86,347 @@ function hasClearSightline(
   return true;
 }
 
-function buildInterceptorMesh(
-  hullMat: THREE.MeshStandardMaterial,
-  canopyMat: THREE.MeshStandardMaterial,
+function createPoliceLiveryTexture(unitIndex: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  // Crisp tactical white door panel with obsidian border
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 512, 128);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(6, 10, 500, 108);
+
+  // Diagonal blue/red pursuit stripes
+  ctx.fillStyle = '#0284c7';
+  ctx.fillRect(6, 86, 500, 18);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(6, 104, 500, 10);
+
+  // Bold police side badge & unit callsign
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '800 50px Oxanium, system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('AEGIS PD', 32, 50);
+
+  ctx.fillStyle = '#0369a1';
+  ctx.font = '700 28px Oxanium, system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText(`INT-0${unitIndex + 1}`, 478, 52);
+
+  // Subtle star/shield emblem
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath();
+  ctx.moveTo(318, 28);
+  ctx.lineTo(340, 36);
+  ctx.lineTo(336, 62);
+  ctx.lineTo(318, 74);
+  ctx.lineTo(300, 62);
+  ctx.lineTo(296, 36);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#38bdf8';
+  ctx.beginPath();
+  ctx.arc(318, 48, 6, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildSideExtrude(
+  shape: THREE.Shape,
+  width: number,
+  bevelThickness = 0.08,
+  bevelSize = 0.06,
+  bevelSegments = 4,
+  curveSegments = 18
+): THREE.ExtrudeGeometry {
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: width,
+    bevelEnabled: true,
+    bevelThickness,
+    bevelSize,
+    bevelSegments,
+    curveSegments,
+  });
+  geo.translate(0, 0, -width * 0.5);
+  geo.rotateY(Math.PI * 0.5);
+  return geo;
+}
+
+function taperChassis(
+  geo: THREE.BufferGeometry,
+  frontZ: number,
+  rearZ: number,
+  noseTaper: number,
+  tailTaper: number,
+  haunchZ: number,
+  haunchFlare: number
+): void {
+  const pos = geo.attributes.position;
+  const span = Math.max(0.001, rearZ - frontZ);
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const norm = THREE.MathUtils.clamp((z - frontZ) / span, 0, 1);
+    let s = 1.0;
+    if (norm < 0.36) {
+      const u = 1 - norm / 0.36;
+      s *= THREE.MathUtils.lerp(1.0, noseTaper, u * u);
+    }
+    if (norm > 0.78) {
+      const u = (norm - 0.78) / 0.22;
+      s *= THREE.MathUtils.lerp(1.0, tailTaper, u * u);
+    }
+    const dz = (z - haunchZ) / 0.9;
+    s += Math.exp(-dz * dz) * haunchFlare;
+    if (y > 0.65) {
+      s *= 1 - THREE.MathUtils.clamp((y - 0.65) / 0.7, 0, 1) * 0.12;
+    }
+    x *= s;
+    pos.setX(i, x);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+}
+
+/**
+ * Sculpted aerodynamic AEGIS PD Interceptor hover-cruiser:
+ * - Beveled wedge fuselage with flared rear haunches & recessed hover-turbine arches
+ * - High-contrast obsidian & tactical white police livery panels ("AEGIS PD · INT-0X")
+ * - Heavy-duty front push-bar bull bumper & razor LED headlight visor
+ * - Dark tinted panoramic canopy with glowing blue tactical HUD silhouette inside
+ * - Sculpted aerodynamic rooftop lightbar wing with alternating red/blue strobe pods
+ * - Split rear pursuit wing, diffuser fins & twin glowing afterburner cones
+ */
+function buildSculptedInterceptorMesh(
+  hullMat: THREE.MeshPhysicalMaterial,
+  whiteMat: THREE.MeshPhysicalMaterial,
+  darkTrimMat: THREE.MeshStandardMaterial,
+  metalMat: THREE.MeshStandardMaterial,
+  canopyMat: THREE.MeshPhysicalMaterial,
+  liveryTex: THREE.CanvasTexture,
   redMat: THREE.MeshBasicMaterial,
   blueMat: THREE.MeshBasicMaterial
 ): THREE.Group {
   const g = new THREE.Group();
+  const cyanGlowMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false });
+  const tailRedMat = new THREE.MeshBasicMaterial({ color: 0xef4444, toneMapped: false });
+  const liveryMat = new THREE.MeshStandardMaterial({
+    map: liveryTex,
+    roughness: 0.34,
+    metalness: 0.45,
+  });
 
-  // Sleek tapered wedge fuselage
-  const hull = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.92, 6.2), hullMat);
-  g.add(hull);
+  // 1. Primary sculpted wedge fuselage (+X in Shape maps to -Z front)
+  const bodyShape = new THREE.Shape();
+  bodyShape.moveTo(-2.78, 0.56); // rear diffuser edge
+  bodyShape.lineTo(-2.62, 1.02); // raised tail deck
+  bodyShape.quadraticCurveTo(-2.1, 1.24, -1.35, 1.26); // rear haunch crest
+  bodyShape.quadraticCurveTo(-0.3, 1.2, 0.55, 1.06); // beltline toward hood
+  bodyShape.quadraticCurveTo(1.55, 1.02, 2.38, 0.78); // aggressive sloped cruiser hood
+  bodyShape.quadraticCurveTo(2.85, 0.62, 2.88, 0.42); // blunt tactical nose
+  bodyShape.lineTo(2.45, 0.3); // under-chin splitter
+  bodyShape.quadraticCurveTo(1.2, 0.28, -1.7, 0.28); // flat ground-effect belly
+  bodyShape.lineTo(-2.75, 0.4); // rear diffuser kick-up
+  bodyShape.closePath();
 
-  // Sloped nose cone
-  const nose = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.62, 2.2), hullMat);
-  nose.position.set(0, -0.06, -3.5);
-  nose.rotation.x = 0.12;
-  g.add(nose);
+  const bodyGeo = buildSideExtrude(bodyShape, 2.02, 0.14, 0.09, 4, 22);
+  taperChassis(bodyGeo, -2.92, 2.84, 0.76, 0.85, 1.48, 0.14);
+  const bodyMesh = new THREE.Mesh(bodyGeo, hullMat);
+  g.add(bodyMesh);
 
-  // Dark recessed cockpit canopy
-  const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.56, 2.6), canopyMat);
-  canopy.position.set(0, 0.55, -0.6);
+  // Tactical white hood center cap & roof contrast panels (classic police cruiser silhouette!)
+  const hoodCap = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.08, 1.72), whiteMat);
+  hoodCap.position.set(0, 0.99, -1.62);
+  hoodCap.rotation.x = 0.14;
+  const roofCap = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.09, 1.42), whiteMat);
+  roofCap.position.set(0, 1.66, 0.18);
+  g.add(hoodCap, roofCap);
+
+  // 2. Muscular sculpted side fenders & arched hover-nacelle cutouts
+  const fenderShape = new THREE.Shape();
+  fenderShape.moveTo(-2.72, 0.52);
+  fenderShape.quadraticCurveTo(-2.55, 1.18, -1.72, 1.32);
+  fenderShape.quadraticCurveTo(-1.02, 1.34, -0.45, 1.08);
+  fenderShape.quadraticCurveTo(0.28, 0.96, 0.92, 1.08);
+  fenderShape.quadraticCurveTo(1.58, 1.24, 2.22, 1.0);
+  fenderShape.quadraticCurveTo(2.74, 0.82, 2.78, 0.5);
+  fenderShape.lineTo(2.26, 0.42);
+  fenderShape.absarc(1.58, 0.44, 0.58, 0.1, Math.PI - 0.1, false);
+  fenderShape.lineTo(-0.88, 0.36);
+  fenderShape.absarc(-1.54, 0.44, 0.62, 0.1, Math.PI - 0.1, false);
+  fenderShape.lineTo(-2.72, 0.42);
+  fenderShape.closePath();
+
+  const fenderGeo = buildSideExtrude(fenderShape, 0.42, 0.08, 0.06, 4, 20);
+  taperChassis(fenderGeo, -2.8, 2.76, 0.82, 0.88, 1.5, 0.08);
+
+  for (const side of [-1, 1]) {
+    const fender = new THREE.Mesh(fenderGeo, hullMat);
+    fender.position.set(side * 1.06, 0.02, 0);
+    fender.rotation.z = side * 0.05;
+    g.add(fender);
+
+    // Side tactical police door livery panel
+    const doorDecal = new THREE.Mesh(new THREE.PlaneGeometry(1.78, 0.44), liveryMat);
+    doorDecal.position.set(side * 1.28, 0.72, -0.04);
+    doorDecal.rotation.y = side * Math.PI * 0.5;
+    g.add(doorDecal);
+
+    // Heavy armored side skirt with blue pursuit trim strip
+    const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 1.88), darkTrimMat);
+    skirt.position.set(side * 1.24, 0.34, -0.02);
+    const skirtLed = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.04, 1.72), blueMat);
+    skirtLed.position.set(side * 1.335, 0.36, -0.02);
+    g.add(skirt, skirtLed);
+
+    // Recessed downward hover emitter nacelles (front & rear)
+    for (const nz of [-1.58, 1.54]) {
+      const shroud = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.38, 0.22, 20), metalMat);
+      shroud.scale.set(0.82, 1.0, 1.18);
+      shroud.position.set(side * 1.08, 0.4, nz);
+      const core = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.16, 16), darkTrimMat);
+      core.scale.set(0.82, 1.0, 1.18);
+      core.position.set(side * 1.08, 0.34, nz);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.038, 8, 22), cyanGlowMat);
+      ring.rotation.x = Math.PI * 0.5;
+      ring.scale.set(0.82, 1.18, 1.0);
+      ring.position.set(side * 1.08, 0.27, nz);
+      g.add(shroud, core, ring);
+    }
+
+    // Twin tactical front bull-bar vertical uprights
+    const barUpright = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.44, 0.14), darkTrimMat);
+    barUpright.position.set(side * 0.54, 0.56, -2.96);
+    barUpright.rotation.x = 0.14;
+    g.add(barUpright);
+
+    // Rear angled interceptor exhaust afterburners
+    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 0.42, 18), metalMat);
+    nozzle.rotation.x = Math.PI * 0.5;
+    nozzle.scale.set(1.25, 1.0, 0.72);
+    nozzle.position.set(side * 0.58, 0.68, 2.74);
+    const burner = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.14, 16), cyanGlowMat);
+    burner.rotation.x = Math.PI * 0.5;
+    burner.scale.set(1.22, 1.0, 0.68);
+    burner.position.set(side * 0.58, 0.68, 2.94);
+    g.add(nozzle, burner);
+  }
+
+  // Front push-bar cross-beams & LED grille strobes
+  const pushTop = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.08, 0.12), darkTrimMat);
+  pushTop.position.set(0, 0.72, -3.0);
+  const pushBot = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.1, 0.16), darkTrimMat);
+  pushBot.position.set(0, 0.42, -2.94);
+  const grilleRed = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.07, 0.06), redMat);
+  grilleRed.position.set(-0.28, 0.58, -2.86);
+  const grilleBlue = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.07, 0.06), blueMat);
+  grilleBlue.position.set(0.28, 0.58, -2.86);
+  g.add(pushTop, pushBot, grilleRed, grilleBlue);
+
+  // Full-width aggressive front LED headlight visor
+  const headCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.98, 0.68, -2.56),
+    new THREE.Vector3(-0.46, 0.64, -2.82),
+    new THREE.Vector3(0, 0.62, -2.89),
+    new THREE.Vector3(0.46, 0.64, -2.82),
+    new THREE.Vector3(0.98, 0.68, -2.56),
+  ]);
+  const headLed = new THREE.Mesh(
+    new THREE.TubeGeometry(headCurve, 22, 0.038, 8, false),
+    new THREE.MeshBasicMaterial({ color: 0xe0f2fe, toneMapped: false })
+  );
+  g.add(headLed);
+
+  // 3. Dark tinted fastback panoramic cockpit canopy
+  const canopyShape = new THREE.Shape();
+  canopyShape.moveTo(-1.86, 1.18);
+  canopyShape.quadraticCurveTo(-0.95, 1.64, -0.1, 1.68);
+  canopyShape.quadraticCurveTo(0.68, 1.62, 1.44, 1.04);
+  canopyShape.lineTo(1.26, 0.94);
+  canopyShape.lineTo(-1.74, 1.04);
+  canopyShape.closePath();
+
+  const canopyGeo = buildSideExtrude(canopyShape, 1.54, 0.14, 0.09, 4, 22);
+  taperChassis(canopyGeo, -1.52, 1.92, 0.8, 0.72, 0.4, 0);
+  const canopy = new THREE.Mesh(canopyGeo, canopyMat);
   g.add(canopy);
 
-  // Twin side thruster nacelles
-  const nacelleGeo = new THREE.BoxGeometry(0.7, 0.55, 4.4);
-  const nacL = new THREE.Mesh(nacelleGeo, hullMat);
-  nacL.position.set(-1.68, -0.08, 0.35);
-  const nacR = new THREE.Mesh(nacelleGeo, hullMat);
-  nacR.position.set(1.68, -0.08, 0.35);
-  g.add(nacL, nacR);
+  // Subtle glowing blue cockpit visor dash faintly seen inside windshield
+  const dashGlow = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.08, 0.04), cyanGlowMat);
+  dashGlow.position.set(0, 1.12, -0.78);
+  g.add(dashGlow);
 
-  // Red/Blue interceptor roof strobe bar
-  const barRed = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.24, 0.42), redMat);
-  barRed.position.set(-0.56, 0.96, 0.2);
-  const barBlue = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.24, 0.42), blueMat);
-  barBlue.position.set(0.56, 0.96, 0.2);
-  g.add(barRed, barBlue);
+  // Sculpted armored A/C-pillars framing the glasshouse
+  for (const side of [-1, 1]) {
+    const pillarCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * 0.8, 1.06, -1.32),
+      new THREE.Vector3(side * 0.68, 1.48, -0.74),
+      new THREE.Vector3(side * 0.6, 1.68, -0.02),
+      new THREE.Vector3(side * 0.56, 1.54, 0.96),
+      new THREE.Vector3(side * 0.62, 1.24, 1.76),
+    ]);
+    g.add(new THREE.Mesh(new THREE.TubeGeometry(pillarCurve, 20, 0.048, 8, false), darkTrimMat));
+  }
 
-  // Rear thruster glow strip
-  const tail = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.2, 0.16), blueMat);
-  tail.position.set(0, 0.0, 3.12);
-  g.add(tail);
+  // 4. Sculpted Aerodynamic Rooftop Strobe Lightbar Wing
+  const barMount = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.09, 0.44), darkTrimMat);
+  barMount.position.set(0, 1.76, 0.08);
+  const podRed = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.16, 0.3), redMat);
+  podRed.position.set(-0.4, 1.82, 0.08);
+  const podCenter = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.15, 0.32), whiteMat);
+  podCenter.position.set(0, 1.82, 0.08);
+  const podBlue = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.16, 0.3), blueMat);
+  podBlue.position.set(0.4, 1.82, 0.08);
+  g.add(barMount, podRed, podCenter, podBlue);
 
+  // Dual rooftop tactical blade antennas
+  for (const side of [-1, 1]) {
+    const ant = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.46, 0.12), darkTrimMat);
+    ant.position.set(side * 0.42, 1.84, 0.88);
+    ant.rotation.x = -0.35;
+    g.add(ant);
+  }
+
+  // 5. Rear Continuous Crimson/Blue Lightbar, Diffuser & Pursuit Wing
+  const tailCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-1.08, 0.94, 2.54),
+    new THREE.Vector3(-0.5, 0.96, 2.78),
+    new THREE.Vector3(0, 0.96, 2.84),
+    new THREE.Vector3(0.5, 0.96, 2.78),
+    new THREE.Vector3(1.08, 0.94, 2.54),
+  ]);
+  g.add(new THREE.Mesh(new THREE.TubeGeometry(tailCurve, 24, 0.04, 8, false), tailRedMat));
+
+  // Diffuser vertical fins
+  for (const fx of [-0.62, -0.31, 0, 0.31, 0.62]) {
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.28, 0.38), darkTrimMat);
+    fin.position.set(fx, 0.44, 2.66);
+    fin.rotation.x = -0.22;
+    g.add(fin);
+  }
+
+  // High-downforce police pursuit rear wing + angled endplates
+  const wingDeck = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.08, 0.56), darkTrimMat);
+  wingDeck.position.set(0, 1.56, 2.38);
+  wingDeck.rotation.x = -0.14;
+  g.add(wingDeck);
+  for (const side of [-1, 1]) {
+    const endplate = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.34, 0.66), whiteMat);
+    endplate.position.set(side * 1.19, 1.58, 2.38);
+    const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.44, 0.36), metalMat);
+    pylon.position.set(side * 0.58, 1.32, 2.28);
+    pylon.rotation.x = -0.26;
+    g.add(endplate, pylon);
+  }
+
+  g.scale.setScalar(1.32);
   return g;
 }
 
@@ -135,28 +434,71 @@ export function createInterceptorSystem(scene: THREE.Scene): InterceptorSystem {
   const group = new THREE.Group();
   scene.add(group);
 
-  const hullMat = new THREE.MeshStandardMaterial({
+  const hullMat = new THREE.MeshPhysicalMaterial({
     color: 0x0f172a,
-    roughness: 0.32,
-    metalness: 0.78,
+    roughness: 0.24,
+    metalness: 0.8,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
   });
-  const canopyMat = new THREE.MeshStandardMaterial({
-    color: 0x020617,
-    roughness: 0.1,
-    metalness: 0.9,
+  const whiteMat = new THREE.MeshPhysicalMaterial({
+    color: 0xe2e8f0,
+    roughness: 0.28,
+    metalness: 0.22,
+    clearcoat: 0.8,
+    clearcoatRoughness: 0.14,
+  });
+  const darkTrimMat = new THREE.MeshStandardMaterial({
+    color: 0x0b0f18,
+    roughness: 0.44,
+    metalness: 0.62,
+  });
+  const metalMat = new THREE.MeshStandardMaterial({
+    color: 0x64748b,
+    roughness: 0.26,
+    metalness: 0.88,
+  });
+  const canopyMat = new THREE.MeshPhysicalMaterial({
+    color: 0x050e1c,
+    roughness: 0.06,
+    metalness: 0.78,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+    transparent: true,
+    opacity: 0.82,
   });
 
+  const liveryTextures: THREE.CanvasTexture[] = [];
   const units: InterceptorUnit[] = [];
   for (let i = 0; i < MAX_UNITS; i++) {
-    const redMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
-    const blueMat = new THREE.MeshBasicMaterial({ color: 0x3b82f6 });
-    const mesh = buildInterceptorMesh(hullMat, canopyMat, redMat, blueMat);
+    const redMat = new THREE.MeshBasicMaterial({ color: 0xef4444, toneMapped: false });
+    const blueMat = new THREE.MeshBasicMaterial({ color: 0x3b82f6, toneMapped: false });
+    const livTex = createPoliceLiveryTexture(i);
+    liveryTextures.push(livTex);
+    const mesh = buildSculptedInterceptorMesh(
+      hullMat,
+      whiteMat,
+      darkTrimMat,
+      metalMat,
+      canopyMat,
+      livTex,
+      redMat,
+      blueMat
+    );
+    // Keep only 2 subtle local strobe lights on lead interceptors for crisp reflections without blowing out perf
+    let beaconLeft: THREE.PointLight | null = null;
+    if (i < 2) {
+      beaconLeft = new THREE.PointLight(0x38bdf8, 1.4, 18, 2);
+      beaconLeft.position.set(0, 2.2, 0.1);
+      mesh.add(beaconLeft);
+    }
     mesh.visible = false;
     group.add(mesh);
     units.push({
       mesh,
       redMat,
       blueMat,
+      beaconLeft,
       pos: new THREE.Vector3(),
       vel: new THREE.Vector3(),
       yaw: 0,
@@ -230,8 +572,11 @@ export function createInterceptorSystem(scene: THREE.Scene): InterceptorSystem {
 
         // Flash red/blue strobes
         const strobe = Math.sin(elapsed * 16 + i * 1.9) > 0;
-        u.redMat.color.setHex(strobe ? 0xff2244 : 0x450a0a);
+        u.redMat.color.setHex(strobe ? 0xff2244 : 0x3b0a0a);
         u.blueMat.color.setHex(!strobe ? 0x38bdf8 : 0x0c4a6e);
+        if (u.beaconLeft) {
+          u.beaconLeft.color.setHex(strobe ? 0xff2244 : 0x38bdf8);
+        }
 
         // Orbit around player when seeing them, or patrol around lastKnownPos when searching
         const anchor = seesPlayer ? playerPos : lastKnownPos;
@@ -324,7 +669,11 @@ export function createInterceptorSystem(scene: THREE.Scene): InterceptorSystem {
       }
     });
     hullMat.dispose();
+    whiteMat.dispose();
+    darkTrimMat.dispose();
+    metalMat.dispose();
     canopyMat.dispose();
+    liveryTextures.forEach((t) => t.dispose());
     for (const u of units) {
       u.redMat.dispose();
       u.blueMat.dispose();

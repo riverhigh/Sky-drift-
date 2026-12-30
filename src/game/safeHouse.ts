@@ -20,6 +20,7 @@ export type ElevatorState = 'idle_ph' | 'closing' | 'transit_down' | 'idle_groun
 export interface SafeHouseRig {
   group: THREE.Group;
   collider: BuildingCollider;
+  colliders: BuildingCollider[];
   padInfo: LandingPadInfo;
   roofY: number;
   mezzY: number;
@@ -2662,15 +2663,102 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     scene.remove(group);
   };
 
-  return {
-    group,
-    collider: {
+  const colliders: BuildingCollider[] = [
+    // Main tower shaft above ground-floor lobby
+    {
       minX: shaftCenterX - shaftW * 0.5,
       maxX: shaftCenterX + shaftW * 0.5,
       minZ: shaftCenterZ - shaftD * 0.5,
       maxZ: shaftCenterZ + shaftD * 0.5,
+      minY: lobbyCeilingY,
       maxY: roofY - 1.2,
     },
+    // Upper greenery planter collars protruding outside shaft
+    {
+      minX: shaftCenterX - shaftW * 0.5 - 3.4,
+      maxX: shaftCenterX + shaftW * 0.5 + 3.4,
+      minZ: shaftCenterZ - shaftD * 0.5 - 3.4,
+      maxZ: shaftCenterZ + shaftD * 0.5 + 3.4,
+      minY: roofY - 14.5,
+      maxY: roofY - 11.4,
+    },
+    {
+      minX: shaftCenterX - shaftW * 0.5 - 3.4,
+      maxX: shaftCenterX + shaftW * 0.5 + 3.4,
+      minZ: shaftCenterZ - shaftD * 0.5 - 3.4,
+      maxZ: shaftCenterZ + shaftD * 0.5 + 3.4,
+      minY: roofY - 27.5,
+      maxY: roofY - 24.4,
+    },
+    // Cantilevered landing terrace deck slab (keeps air above pad open!)
+    {
+      minX: 44,
+      maxX: 80,
+      minZ: 78,
+      maxZ: 112,
+      minY: roofY - 2.2,
+      maxY: roofY - 0.1,
+    },
+    // Cantilevered main upper base deck slab
+    {
+      minX: 47,
+      maxX: 123,
+      minZ: 53,
+      maxZ: 113,
+      minY: roofY - 2.2,
+      maxY: roofY - 0.1,
+    },
+    // East outdoor balcony slab
+    {
+      minX: 121.6,
+      maxX: 130.5,
+      minZ: 80,
+      maxZ: 108,
+      minY: roofY - 0.6,
+      maxY: roofY + 0.3,
+    },
+    // Hangar bay roof slab
+    {
+      minX: 46.5,
+      maxX: 78.2,
+      minZ: 55.2,
+      maxZ: 79.2,
+      minY: roofY + 6.4,
+      maxY: roofY + 8.1,
+    },
+    // Hangar bay north back wall
+    {
+      minX: 46.6,
+      maxX: 78.2,
+      minZ: 55.5,
+      maxZ: 57.3,
+      minY: roofY,
+      maxY: roofY + 7.4,
+    },
+    // Hangar bay west wall
+    {
+      minX: 46.5,
+      maxX: 48.2,
+      minZ: 56,
+      maxZ: 78.2,
+      minY: roofY,
+      maxY: roofY + 7.4,
+    },
+    // Penthouse wing exterior solid envelope (prevents flying through glass walls & roof)
+    {
+      minX: 77.9,
+      maxX: 122.2,
+      minZ: 53.8,
+      maxZ: 112.1,
+      minY: roofY,
+      maxY: roofY + phH + 0.7,
+    },
+  ];
+
+  return {
+    group,
+    collider: colliders[0],
+    colliders,
     padInfo: {
       id: 99,
       name: 'AEGIS SAFE-01',

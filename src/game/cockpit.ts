@@ -8,7 +8,7 @@ export interface CockpitRig {
   group: THREE.Group;
   setAccent: (accent: CockpitAccent) => void;
   setSuitTier: (tier: SuitTierId) => void;
-  setVehicleView: (view: VehicleId | 'taxi') => void;
+  setVehicleView: (view: VehicleId | 'taxi' | 'prologue') => void;
   raycastSwitch: (raycaster: THREE.Raycaster) => SwitchId | null;
   raycastThrottle: (raycaster: THREE.Raycaster) => boolean;
   getWatchHitMesh: () => THREE.Object3D | null;
@@ -20,6 +20,7 @@ export interface CockpitRig {
     elapsed: number;
     steerInput: number;
     throttleInput: number;
+    verticalInput?: number;
     speedKmh: number;
     altitudeM: number;
     headingDeg?: number;
@@ -966,6 +967,9 @@ export function createCockpitRig(
   carWheel.position.set(-0.46, -0.015, -0.49);
   carWheel.rotation.x = -0.20;
 
+  const spectreYokeVisuals = new THREE.Group();
+  carWheel.add(spectreYokeVisuals);
+
   // Contoured matte-black leather U-shaped open-top yoke rim (flat bottom, sweeping upward horns)
   const yokeCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-0.185, 0.088, 0.008),  // Left horn tip (open top!)
@@ -978,7 +982,7 @@ export function createCockpitRig(
     new THREE.Vector3(0.185, 0.088, 0.008),   // Right horn tip (open top!)
   ]);
   const yokeRim = new THREE.Mesh(new THREE.TubeGeometry(yokeCurve, 44, 0.021, 12, false), leatherMat);
-  carWheel.add(yokeRim);
+  spectreYokeVisuals.add(yokeRim);
 
   // Sculpted rounded horn end-caps with subtle brushed metallic ring collars
   for (const side of [-1, 1]) {
@@ -988,7 +992,7 @@ export function createCockpitRig(
     const innerCollar = new THREE.Mesh(new THREE.TorusGeometry(0.021, 0.004, 6, 16), aluminumMat);
     innerCollar.rotation.x = Math.PI * 0.5;
     innerCollar.position.set(side * 0.185, 0.076, 0.008);
-    carWheel.add(cap, innerCollar);
+    spectreYokeVisuals.add(cap, innerCollar);
   }
 
   // Brushed metallic/silver trim highlights tracing the inner lower bends
@@ -999,7 +1003,7 @@ export function createCockpitRig(
       new THREE.Vector3(side * 0.168, -0.044, 0.024),
     ]);
     const trimMesh = new THREE.Mesh(new THREE.TubeGeometry(trimCurve, 12, 0.0055, 6, false), aluminumMat);
-    carWheel.add(trimMesh);
+    spectreYokeVisuals.add(trimMesh);
   }
 
   // Wide beveled matte-black trapezoid center hub bridging left & right horns
@@ -1018,7 +1022,7 @@ export function createCockpitRig(
   });
   hubGeom.translate(0, 0, -0.012);
   const yokeHub = new THREE.Mesh(hubGeom, dashMat);
-  carWheel.add(yokeHub);
+  spectreYokeVisuals.add(yokeHub);
 
   // Subtle horizontal electric-blue LED accent strip along upper edge of the trapezoid hub
   const hubBlueLed = new THREE.Mesh(
@@ -1026,12 +1030,12 @@ export function createCockpitRig(
     new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false })
   );
   hubBlueLed.position.set(0, 0.035, 0.034);
-  carWheel.add(hubBlueLed);
+  spectreYokeVisuals.add(hubBlueLed);
 
   // Crisp subtle horizontal emblem stripe inside hub face
   const hubEmblem = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.006, 0.004), aluminumMat);
   hubEmblem.position.set(0, -0.002, 0.035);
-  carWheel.add(hubEmblem);
+  spectreYokeVisuals.add(hubEmblem);
 
   // Twin glossy-black angled spoke pods carrying tiny backlit white button icons
   const podTexL = makeYokePodTexture('left');
@@ -1049,13 +1053,88 @@ export function createCockpitRig(
     );
     podFace.position.z = 0.0155;
     podGroup.add(podBody, podFace);
-    carWheel.add(podGroup);
+    spectreYokeVisuals.add(podGroup);
   }
 
   // Metallic lower spoke bridging flat bottom into center hub
   const lowerTrim = new THREE.Mesh(new THREE.BoxGeometry(0.118, 0.016, 0.02), aluminumMat);
   lowerTrim.position.set(0, -0.046, 0.008);
-  carWheel.add(lowerTrim);
+  spectreYokeVisuals.add(lowerTrim);
+
+  // --- PHANTOM-GT: Luxury Flat-Bottom D-Ring Grand-Tourer Steering Wheel ---
+  const phantomGoldMat = new THREE.MeshStandardMaterial({
+    color: 0xd4a442,
+    roughness: 0.24,
+    metalness: 0.9,
+  });
+  const phantomWalnutMat = new THREE.MeshStandardMaterial({
+    color: 0x4e321e,
+    roughness: 0.36,
+    metalness: 0.12,
+  });
+  const phantomWheelVisuals = new THREE.Group();
+  phantomWheelVisuals.visible = false;
+  const gtRingCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.165, 0),
+    new THREE.Vector3(0.135, 0.125, 0.004),
+    new THREE.Vector3(0.185, 0, 0.006),
+    new THREE.Vector3(0.135, -0.115, 0.004),
+    new THREE.Vector3(0, -0.132, 0.0),
+    new THREE.Vector3(-0.135, -0.115, 0.004),
+    new THREE.Vector3(-0.185, 0, 0.006),
+    new THREE.Vector3(-0.135, 0.125, 0.004),
+  ], true);
+  const gtRim = new THREE.Mesh(new THREE.TubeGeometry(gtRingCurve, 48, 0.02, 12, true), leatherMat);
+  const gtTopMarker = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.006, 8, 16), phantomGoldMat);
+  gtTopMarker.rotation.y = Math.PI * 0.5;
+  gtTopMarker.position.set(0, 0.165, 0);
+  const gtHub = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.062, 0.045, 20), leatherMat);
+  gtHub.rotation.x = Math.PI * 0.5;
+  gtHub.position.z = 0.012;
+  const gtCrest = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.005, 8, 20), phantomGoldMat);
+  gtCrest.position.z = 0.036;
+  const gtSpokeL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.032, 0.018), phantomGoldMat);
+  gtSpokeL.position.set(-0.11, 0.006, 0.006);
+  const gtSpokeR = gtSpokeL.clone();
+  gtSpokeR.position.x = 0.11;
+  const gtSpokeBot = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.092, 0.018), phantomWalnutMat);
+  gtSpokeBot.position.set(0, -0.088, 0.005);
+  phantomWheelVisuals.add(gtRim, gtTopMarker, gtHub, gtCrest, gtSpokeL, gtSpokeR, gtSpokeBot);
+  carWheel.add(phantomWheelVisuals);
+
+  // --- PROLOGUE_CAR: Rugged 3-Spoke Deep-Dish Smuggler Steering Wheel ---
+  const smugglerSteelMat = new THREE.MeshStandardMaterial({
+    color: 0x525b68,
+    roughness: 0.42,
+    metalness: 0.82,
+  });
+  const hazardOrangeMat = new THREE.MeshStandardMaterial({
+    color: 0xf97316,
+    emissive: 0xea580c,
+    emissiveIntensity: 0.35,
+    roughness: 0.5,
+  });
+  const prologueWheelVisuals = new THREE.Group();
+  prologueWheelVisuals.visible = false;
+  const prRim = new THREE.Mesh(new THREE.TorusGeometry(0.175, 0.019, 12, 36), leatherMat);
+  const prStripe = new THREE.Mesh(new THREE.TorusGeometry(0.021, 0.007, 8, 14), hazardOrangeMat);
+  prStripe.rotation.y = Math.PI * 0.5;
+  prStripe.position.set(0, 0.175, 0);
+  const prHub = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.052, 0.058, 14), smugglerSteelMat);
+  prHub.rotation.x = Math.PI * 0.5;
+  prHub.position.z = 0.015;
+  const prCap = new THREE.Mesh(new THREE.CircleGeometry(0.03, 14), hazardOrangeMat);
+  prCap.position.z = 0.046;
+  const prSpokeL = new THREE.Mesh(new THREE.BoxGeometry(0.138, 0.032, 0.016), smugglerSteelMat);
+  prSpokeL.position.set(-0.1, -0.012, 0.002);
+  prSpokeL.rotation.z = 0.14;
+  const prSpokeR = new THREE.Mesh(new THREE.BoxGeometry(0.138, 0.032, 0.016), smugglerSteelMat);
+  prSpokeR.position.set(0.1, -0.012, 0.002);
+  prSpokeR.rotation.z = -0.14;
+  const prSpokeBot = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.138, 0.016), smugglerSteelMat);
+  prSpokeBot.position.set(0, -0.105, 0.002);
+  prologueWheelVisuals.add(prRim, prStripe, prHub, prCap, prSpokeL, prSpokeR, prSpokeBot);
+  carWheel.add(prologueWheelVisuals);
 
   // Natural sculpted human hands on the yoke with sleek 3D Smartwatch-Phone permanently anchored to left wrist
   const carWatchHW = buildSmartWatchHardware(initialAccent);
@@ -1659,6 +1738,66 @@ export function createCockpitRig(
   overheadConsole.add(overheadBody, overheadRim, overheadTrim);
   carGroup.add(overheadConsole);
 
+  // --- Car-Specific Interior Overlays ---
+  // 1) PHANTOM-GT Luxury Walnut & Champagne-Gold Trim Overlay
+  const phantomOverlay = new THREE.Group();
+  phantomOverlay.visible = false;
+  const gtDashTrim = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.055, 0.06), phantomWalnutMat);
+  gtDashTrim.position.set(0, -0.32, -0.77);
+  const gtGoldLip = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.016, 0.02), phantomGoldMat);
+  gtGoldLip.position.set(0, -0.292, -0.742);
+  const gtTunnelWood = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.025, 1.48), phantomWalnutMat);
+  gtTunnelWood.position.set(0, -0.445, 0.36);
+  const gtClockBezel = new THREE.Mesh(new THREE.TorusGeometry(0.048, 0.008, 10, 22), phantomGoldMat);
+  gtClockBezel.position.set(0, 0.062, -0.87);
+  const gtClockFace = new THREE.Mesh(
+    new THREE.CircleGeometry(0.042, 20),
+    new THREE.MeshBasicMaterial({ color: 0x0f172a })
+  );
+  gtClockFace.position.set(0, 0.062, -0.869);
+  const gtClockHand = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.032, 0.004), phantomGoldMat);
+  gtClockHand.position.set(0, 0.072, -0.866);
+  phantomOverlay.add(gtDashTrim, gtGoldLip, gtTunnelWood, gtClockBezel, gtClockFace, gtClockHand);
+  carGroup.add(phantomOverlay);
+
+  // 2) PROLOGUE_CAR Rugged Roll-Cage & Smuggler Hazard Placard Overlay
+  const prologueOverlay = new THREE.Group();
+  prologueOverlay.visible = false;
+  const cageTopCross = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 1.42, 10), smugglerSteelMat);
+  cageTopCross.rotation.z = Math.PI * 0.5;
+  cageTopCross.position.set(0, 0.62, -0.32);
+  const cageRearCross = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.62, 10), smugglerSteelMat);
+  cageRearCross.rotation.z = Math.PI * 0.5;
+  cageRearCross.position.set(0, 0.56, 0.72);
+  const cageDiag = buildStrut(
+    new THREE.Vector3(-0.74, -0.34, 0.8),
+    new THREE.Vector3(0.74, 0.56, 0.72),
+    0.026,
+    hazardOrangeMat
+  );
+  const cagePillarL = buildStrut(
+    new THREE.Vector3(-0.92, -0.22, -0.78),
+    new THREE.Vector3(-0.64, 0.62, -0.32),
+    0.028,
+    smugglerSteelMat
+  );
+  const cagePillarR = buildStrut(
+    new THREE.Vector3(0.92, -0.22, -0.78),
+    new THREE.Vector3(0.64, 0.62, -0.32),
+    0.028,
+    smugglerSteelMat
+  );
+  const warnTex = makeSwitchLabelTexture('UNREG CARGO', '#fb923c');
+  switchDisposables.push(warnTex);
+  const warnPlate = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.32, 0.11),
+    new THREE.MeshBasicMaterial({ map: warnTex, toneMapped: false })
+  );
+  warnPlate.position.set(0.46, -0.3, -0.74);
+  warnPlate.rotation.set(-0.22, -0.18, -0.05);
+  prologueOverlay.add(cageTopCross, cageRearCross, cageDiag, cagePillarL, cagePillarR, warnPlate);
+  carGroup.add(prologueOverlay);
+
   const switchSpecs: { id: SwitchId; label: string; color: string; hex: number; x: number; y: number; isRedGuard?: boolean }[] = [
     // Row 1 (top)
     { id: 'lights', label: 'LIGHTS', color: '#e2d68a', hex: 0xcab343, x: -0.064, y: 0.168 },
@@ -2193,17 +2332,65 @@ export function createCockpitRig(
   // Tri-Screen + Console Aux Display Renderers
   // ------------------------------------------------------------------
   const altHistory: number[] = new Array(24).fill(48);
-  let activeView: VehicleId | 'taxi' = 'spectre';
+  let activeView: VehicleId | 'taxi' | 'prologue' = 'spectre';
   let hudAccum = 0;
   let smoothSteer = 0;
   let smoothThrottle = 0;
+  let smoothVert = 0;
   const _localTarget = new THREE.Vector3();
 
   const applyViewVisibility = () => {
-    carGroup.visible = activeView === 'spectre' || activeView === 'phantomgt';
+    const isCarShell = activeView === 'spectre' || activeView === 'phantomgt' || activeView === 'prologue';
+    carGroup.visible = isCarShell;
     bikeGroup.visible = activeView === 'viperx';
     taxiGroup.visible = activeView === 'taxi';
     waypointArrow.position.x = activeView === 'viperx' ? 0 : -0.44;
+
+    // Distinct interior geometry + material mood per car model!
+    spectreYokeVisuals.visible = activeView === 'spectre';
+    phantomWheelVisuals.visible = activeView === 'phantomgt';
+    prologueWheelVisuals.visible = activeView === 'prologue';
+    phantomOverlay.visible = activeView === 'phantomgt';
+    prologueOverlay.visible = activeView === 'prologue';
+    overheadConsole.visible = activeView !== 'prologue';
+
+    if (activeView === 'phantomgt') {
+      // Luxury Hyper-GT: warm cognac leather, rich obsidian dash, champagne-emerald mood
+      dashMat.color.setHex(0x161210);
+      leatherMat.color.setHex(0x6b3f24);
+      fabricMat.color.setHex(0x4f2e1b);
+      armorTrimMat.color.setHex(0x3a2c22);
+      headlinerMat.color.setHex(0x1b1512);
+      violetStripMat.color.setHex(0xfbbf24);
+      violetStripMat.emissive.setHex(0xd97706);
+      consoleFill.color.setHex(0xfde68a);
+      domeLight.color.setHex(0xfbbf24);
+      rearLight.color.setHex(0x34d399);
+    } else if (activeView === 'prologue') {
+      // Rugged Smuggler Coupe: weathered slate, olive cloth, hazard-amber industrial lighting
+      dashMat.color.setHex(0x1b1e1c);
+      leatherMat.color.setHex(0x272a28);
+      fabricMat.color.setHex(0x363b32);
+      armorTrimMat.color.setHex(0x383d39);
+      headlinerMat.color.setHex(0x181a18);
+      violetStripMat.color.setHex(0xf97316);
+      violetStripMat.emissive.setHex(0xea580c);
+      consoleFill.color.setHex(0xfdba74);
+      domeLight.color.setHex(0xfb923c);
+      rearLight.color.setHex(0xf59e0b);
+    } else {
+      // Spectre V1 Stealth Interceptor: matte obsidian/carbon, electric cyan/violet
+      dashMat.color.setHex(0x151a24);
+      leatherMat.color.setHex(0x181e29);
+      fabricMat.color.setHex(0x222a38);
+      armorTrimMat.color.setHex(0x1d2534);
+      headlinerMat.color.setHex(0x111621);
+      violetStripMat.color.setHex(0x818cf8);
+      violetStripMat.emissive.setHex(0x6366f1);
+      consoleFill.color.setHex(0x7dd3fc);
+      domeLight.color.setHex(0x818cf8);
+      rearLight.color.setHex(0x60a5fa);
+    }
   };
   applyViewVisibility();
 
@@ -2562,7 +2749,7 @@ export function createCockpitRig(
     mountBikeHands();
   };
 
-  const setVehicleView = (view: VehicleId | 'taxi') => {
+  const setVehicleView = (view: VehicleId | 'taxi' | 'prologue') => {
     activeView = view;
     applyViewVisibility();
   };
@@ -2633,6 +2820,7 @@ export function createCockpitRig(
     elapsed,
     steerInput,
     throttleInput,
+    verticalInput = 0,
     speedKmh,
     altitudeM,
     headingDeg = 0,
@@ -2662,6 +2850,7 @@ export function createCockpitRig(
     }
     smoothSteer = THREE.MathUtils.damp(smoothSteer, steerInput, 9, dt);
     smoothThrottle = THREE.MathUtils.damp(smoothThrottle, throttleInput, 7, dt);
+    smoothVert = THREE.MathUtils.damp(smoothVert, verticalInput, 8, dt);
 
     // Subtle rain streak shimmer on panoramic windshield
     windshieldRainMat.opacity = THREE.MathUtils.damp(
@@ -2697,9 +2886,11 @@ export function createCockpitRig(
         cannonFlashMat.opacity = 0;
       }
 
-      // Open-top aviation yoke rotates smoothly left/right and tilts gently with pitch/throttle
+      // Open-top aviation yoke rotates left/right and pushes/pulls forward/back with vertical pitch
       carWheel.rotation.z = smoothSteer * 0.92;
-      carWheel.rotation.x = -0.20 + smoothThrottle * 0.075;
+      carWheel.rotation.x = -0.20 + smoothThrottle * 0.055 + smoothVert * 0.12;
+      carWheel.position.z = -0.49 + smoothVert * 0.075;
+      steeringColumn.position.z = -0.66 + smoothVert * 0.036;
 
       // Strict driver-only hand/arm rig gating: immediately hide & reset when in Passenger/Rear or exit
       if (!showDriverHands) {

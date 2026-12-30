@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Backpack,
   Car,
@@ -38,6 +39,7 @@ import { Thumbstick } from './components/Thumbstick';
 import { TerminalModal } from './components/TerminalModal';
 import { WardrobeModal } from './components/WardrobeModal';
 import { NavModal } from './components/NavModal';
+import { CityMapModal } from './components/CityMapModal';
 import { DeskPcOverlay } from './components/DeskPcOverlay';
 import { CitySpotModal } from './components/CitySpotModal';
 import { BagFridgeModal } from './components/BagFridgeModal';
@@ -286,6 +288,7 @@ export default function App() {
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [wardrobeOpen, setWardrobeOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
+  const [cityMapOpen, setCityMapOpen] = useState(false);
   const [taxiMenuOpen, setTaxiMenuOpen] = useState(false);
   const [activeSpot, setActiveSpot] = useState<CitySpotInfo | null>(null);
   const [bagMode, setBagMode] = useState<'closed' | 'bag' | 'fridge'>('closed');
@@ -325,10 +328,15 @@ export default function App() {
     engineRef.current = engine;
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.code === 'Escape') {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.code === 'KeyM') {
+        setCityMapOpen((prev) => !prev);
+      } else if (e.code === 'Escape') {
         setTerminalOpen(false);
         setWardrobeOpen(false);
         setNavOpen(false);
+        setCityMapOpen(false);
         setTaxiMenuOpen(false);
         setActiveSpot(null);
         setBagMode('closed');
@@ -414,6 +422,7 @@ export default function App() {
     terminalOpen ||
     wardrobeOpen ||
     navOpen ||
+    cityMapOpen ||
     taxiMenuOpen ||
     blackjackOpen ||
     activeSpot !== null ||
@@ -990,9 +999,13 @@ export default function App() {
               </div>
             )}
 
-            {/* Right: Live Tactical 2D Canvas Radar Minimap */}
+            {/* Right: Live Tactical 2D Canvas Radar Minimap (tap to open full City Map) */}
             <div className="flex items-start gap-2 shrink-0">
-              <Minimap getData={getMinimapData} altitudeZone={hud.altitudeZone} />
+              <Minimap
+                getData={getMinimapData}
+                altitudeZone={hud.altitudeZone}
+                onOpenMap={() => setCityMapOpen(true)}
+              />
             </div>
           </div>
 
@@ -1171,7 +1184,7 @@ export default function App() {
                     onClick={() => engineRef.current?.hijackStreetCar()}
                     className="font-display px-4 py-2 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
                   >
-                    {`HIJACK ${hud.hijackCarLabel || 'HOVERCAR'} [E]`}
+                    {`BOOST ${hud.hijackCarLabel || 'TARGET'} [E]`}
                   </button>
                 )}
 
@@ -1518,6 +1531,16 @@ export default function App() {
               onSelectSafeHouse={() => engineRef.current?.setAutopilotSafeHouse()}
               onSelectNearestPad={() => engineRef.current?.setAutopilotNearestPad()}
               onSelectMission={() => engineRef.current?.setAutopilotMission()}
+              onClearRoute={() => engineRef.current?.clearAutopilot()}
+            />
+          )}
+
+          {/* Full Interactive City Map (opened by clicking the minimap or pressing [M]) */}
+          {cityMapOpen && (
+            <CityMapModal
+              getData={getMinimapData}
+              onClose={() => setCityMapOpen(false)}
+              onSetDestination={(dest) => engineRef.current?.setAutopilotDestination(dest)}
               onClearRoute={() => engineRef.current?.clearAutopilot()}
             />
           )}
@@ -1875,12 +1898,51 @@ export default function App() {
           {/* Mobile Touch Controls (Seat-Gated: hidden completely in Passenger/Rear seats!) */}
           {isTouch && showControls && hud.mode !== 'taxiRide' && !isPassenger && !anyModalOpen && !hud.wakingUp && (
             <div className="fixed inset-x-3.5 bottom-[114px] z-20 flex items-end justify-between pointer-events-none">
-              <div className="pointer-events-auto">
-                <Thumbstick
-                  onChange={handleThumbChange}
-                  label={hud.mode === 'onfoot' ? 'WALK' : hud.mode === 'drone' ? 'DRONE' : 'FLY'}
-                />
-              </div>
+              {(hud.mode === 'onfoot' || hud.mode === 'drone') ? (
+                <div className="pointer-events-auto">
+                  <Thumbstick
+                    onChange={handleThumbChange}
+                    label={hud.mode === 'onfoot' ? 'WALK' : 'DRONE'}
+                  />
+                </div>
+              ) : isDriver ? (
+                <div className="flex items-center gap-2 pointer-events-auto touch-none mb-1">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchInput({ steer: -1 });
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchInput({ steer: 0 });
+                    }}
+                    onPointerCancel={() => engineRef.current?.setTouchInput({ steer: 0 })}
+                    className="w-14 h-14 rounded-2xl bg-slate-950/65 backdrop-blur-sm border border-white/25 text-white flex items-center justify-center active:bg-sky-400/80 active:text-slate-950 active:border-white touch-none"
+                    aria-label="Steer Left"
+                  >
+                    <ArrowLeft className="w-6 h-6" />
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchInput({ steer: 1 });
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchInput({ steer: 0 });
+                    }}
+                    onPointerCancel={() => engineRef.current?.setTouchInput({ steer: 0 })}
+                    className="w-14 h-14 rounded-2xl bg-slate-950/65 backdrop-blur-sm border border-white/25 text-white flex items-center justify-center active:bg-sky-400/80 active:text-slate-950 active:border-white touch-none"
+                    aria-label="Steer Right"
+                  >
+                    <ArrowRight className="w-6 h-6" />
+                  </button>
+                </div>
+              ) : (
+                <div />
+              )}
 
               {hud.mode === 'onfoot' && (
                 <div
@@ -1953,49 +2015,9 @@ export default function App() {
               )}
 
               {isDriver && (
-                <div className="flex flex-col items-center gap-1.5 pointer-events-auto touch-none">
-                  {hud.switches.weaponsArmed && (
-                    <button
-                      type="button"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        engineRef.current?.fireWeapon();
-                      }}
-                      className={`w-13 h-11 rounded-xl border flex flex-col items-center justify-center text-[9px] font-display font-bold tracking-wider touch-none ${
-                        hud.targetLocked
-                          ? 'bg-rose-500 border-amber-300 text-white active:bg-rose-400'
-                          : 'bg-rose-500/85 border-white/40 text-white active:bg-rose-400'
-                      }`}
-                      aria-label="Fire Laser Cannons"
-                    >
-                      <Crosshair className="w-3.5 h-3.5" />
-                      <span>FIRE</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      engineRef.current?.setTouchInput({ boost: true });
-                    }}
-                    onPointerUp={(e) => {
-                      e.stopPropagation();
-                      engineRef.current?.setTouchInput({ boost: false });
-                    }}
-                    onPointerCancel={() => engineRef.current?.setTouchInput({ boost: false })}
-                    className={`w-13 h-11 rounded-xl border flex flex-col items-center justify-center text-[9px] font-display font-bold tracking-wider touch-none ${
-                      hud.switches.boostArmed
-                        ? 'bg-sky-400/90 border-white/50 text-slate-950 active:bg-white'
-                        : 'bg-slate-800/80 border-white/15 text-slate-400'
-                    }`}
-                    aria-label="Boost"
-                  >
-                    <Zap className="w-3.5 h-3.5" />
-                    <span>BOOST</span>
-                  </button>
-
+                <div className="flex items-end gap-2 pointer-events-auto touch-none mb-1">
                   {!hud.prologue.usingPrologueCar && (
-                    <div className="flex flex-col rounded-xl overflow-hidden border border-white/20 bg-slate-950/75">
+                    <div className="flex flex-col rounded-2xl overflow-hidden border border-white/25 bg-slate-950/65 backdrop-blur-sm">
                       <button
                         type="button"
                         onPointerDown={(e) => {
@@ -2007,10 +2029,10 @@ export default function App() {
                           engineRef.current?.setTouchInput({ vertical: 0 });
                         }}
                         onPointerCancel={() => engineRef.current?.setTouchInput({ vertical: 0 })}
-                        className="w-13 h-11 flex items-center justify-center text-white active:bg-sky-500/50 border-b border-white/15 touch-none"
+                        className="w-12 h-12 flex items-center justify-center text-sky-200 active:bg-sky-400/80 active:text-slate-950 border-b border-white/15 touch-none"
                         aria-label="Ascend"
                       >
-                        <ArrowUp className="w-4 h-4" />
+                        <ArrowUp className="w-5 h-5" />
                       </button>
                       <button
                         type="button"
@@ -2023,13 +2045,90 @@ export default function App() {
                           engineRef.current?.setTouchInput({ vertical: 0 });
                         }}
                         onPointerCancel={() => engineRef.current?.setTouchInput({ vertical: 0 })}
-                        className="w-13 h-11 flex items-center justify-center text-white active:bg-sky-500/50 touch-none"
+                        className="w-12 h-12 flex items-center justify-center text-sky-200 active:bg-sky-400/80 active:text-slate-950 touch-none"
                         aria-label="Descend"
                       >
-                        <ArrowDown className="w-4 h-4" />
+                        <ArrowDown className="w-5 h-5" />
                       </button>
                     </div>
                   )}
+
+                  <div className="flex flex-col items-center gap-1.5">
+                    <div className="flex items-center gap-1.5">
+                      {hud.switches.weaponsArmed && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            engineRef.current?.fireWeapon();
+                          }}
+                          className={`w-12 h-10 rounded-xl border flex flex-col items-center justify-center text-[8px] font-display font-bold tracking-wider touch-none ${
+                            hud.targetLocked
+                              ? 'bg-rose-500 border-amber-300 text-white active:bg-rose-400'
+                              : 'bg-rose-500/80 border-white/35 text-white active:bg-rose-400'
+                          }`}
+                          aria-label="Fire Laser Cannons"
+                        >
+                          <Crosshair className="w-3.5 h-3.5" />
+                          <span>FIRE</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          engineRef.current?.setTouchInput({ boost: true });
+                        }}
+                        onPointerUp={(e) => {
+                          e.stopPropagation();
+                          engineRef.current?.setTouchInput({ boost: false });
+                        }}
+                        onPointerCancel={() => engineRef.current?.setTouchInput({ boost: false })}
+                        className={`w-12 h-10 rounded-xl border flex flex-col items-center justify-center text-[8px] font-display font-bold tracking-wider touch-none ${
+                          hud.switches.boostArmed
+                            ? 'bg-sky-400/85 border-white/45 text-slate-950 active:bg-white'
+                            : 'bg-slate-900/65 border-white/20 text-slate-400'
+                        }`}
+                        aria-label="Boost"
+                      >
+                        <Zap className="w-3.5 h-3.5" />
+                        <span>BOOST</span>
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.setTouchInput({ throttle: 1 });
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.setTouchInput({ throttle: 0 });
+                      }}
+                      onPointerCancel={() => engineRef.current?.setTouchInput({ throttle: 0 })}
+                      className="w-16 h-14 rounded-2xl bg-emerald-500/35 backdrop-blur-sm border border-emerald-300/60 text-emerald-100 flex items-center justify-center text-[11px] font-display font-bold tracking-wider active:bg-emerald-400 active:text-slate-950 touch-none"
+                      aria-label="Gas Pedal"
+                    >
+                      GAS
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.setTouchInput({ throttle: -1 });
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.setTouchInput({ throttle: 0 });
+                      }}
+                      onPointerCancel={() => engineRef.current?.setTouchInput({ throttle: 0 })}
+                      className="w-16 h-10 rounded-xl bg-rose-500/30 backdrop-blur-sm border border-rose-300/55 text-rose-100 flex items-center justify-center text-[10px] font-display font-bold tracking-wider active:bg-rose-400 active:text-slate-950 touch-none"
+                      aria-label="Brake Pedal"
+                    >
+                      BRAKE
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

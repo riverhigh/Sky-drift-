@@ -351,6 +351,15 @@ export interface MinimapData {
   blips: MinimapBlip[];
   autopilotTarget?: { x: number; z: number; name: string } | null;
   summonCarPos?: { x: number; z: number } | null;
+  mapPoints?: {
+    x: number;
+    z: number;
+    y?: number;
+    label: string;
+    subtitle?: string;
+    kind: 'safehouse' | 'club' | 'spot' | 'jetpack' | 'pad' | 'boost' | 'border' | 'mission';
+    color: string;
+  }[];
 }
 
 export interface TaxiDestination {
