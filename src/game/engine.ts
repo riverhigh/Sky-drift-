@@ -375,6 +375,8 @@ const _shipEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _camOffset = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
 const _pointerNdc = new THREE.Vector2();
+const _vexMuzzle = new THREE.Vector3();
+const _jetpackPuffPos = new THREE.Vector3();
 
 export class SkylineEngine {
   private container: HTMLElement;
@@ -539,6 +541,7 @@ export class SkylineEngine {
   private prologueDialogue = '';
   private drivingPrologueCar = false;
   private lastProloguePrompt = '';
+  private airspaceWarnCooldown = 0;
   private groundBlend = 0; // 0 = full flight, 1 = ground cruise
   private clubBoostActiveVehicle: VehicleId | null = null;
   private orientationResizeTimer: number | null = null;
@@ -735,10 +738,10 @@ export class SkylineEngine {
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = THREE.MathUtils.clamp(LIGHTING_CONFIGS[this.save.timeOfDay].exposure, 0.85, 1.0);
-      renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+      renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
       renderer.setSize(width, height);
       renderer.shadowMap.enabled = !this.isSoftwareGl;
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
       renderer.localClippingEnabled = true;
 
       if (!this.isSoftwareGl) {
@@ -804,7 +807,7 @@ export class SkylineEngine {
       this.pulseScan = createPulseScanSystem(this.scene);
       this.prologue = createPrologueSystem(this.scene);
       this.prologue.setActiveVisible(false);
-      this.city.colliders.push(this.prologue.gateCollider);
+      this.city.colliders.push(this.prologue.gateCollider, ...this.prologue.airspaceWalls);
 
       this.cockpit = createCockpitRig(this.save.accent, this.save.equippedSuit);
       this.cockpit.setVehicleView(this.save.activeVehicle);
@@ -3548,8 +3551,8 @@ export class SkylineEngine {
     this.prologue.setCrateStowed(false);
     this.prologue.setScanState('idle');
     this.prologue.clearPirates();
-    // Spawn on foot in the warm sandy desert highway (z=912) facing straight north (-Z) toward the beacon & Border Gate 04 (z=792)!
-    this.position.set(0, 2.53, 912);
+    // Spawn on foot far down the desert highway facing straight north (-Z) toward the beacon & Border Gate 04 (z=792)
+    this.position.copy(this.prologue.playerSpawnPos);
     this.yaw = 0;
     this.pitch = 0;
     this.roll = 0;
@@ -3588,7 +3591,7 @@ export class SkylineEngine {
       // Board as PASSENGER while VEX chauffeurs PROLOGUE_CAR straight to the border scanner arch!
       this.seat = 'passenger';
       this.cameraMode = 'cockpit';
-      this.position.set(0, 1.32, 892);
+      this.position.set(0, 1.32, this.prologue.rendezvousPos.z);
       this.yaw = 0;
       this.pitch = 0;
       this.roll = 0;
@@ -4629,7 +4632,7 @@ export class SkylineEngine {
     }
 
     const maxBoundX = 920;
-    const maxBoundZ = this.prologuePhase !== 'inactive' ? 1200 : 920;
+    const maxBoundZ = this.prologuePhase !== 'inactive' ? 1460 : 920;
     if (Math.abs(this.position.x) > maxBoundX) {
       this.position.x = Math.sign(this.position.x) * maxBoundX;
       this.velocity.x *= -0.5;
@@ -4639,6 +4642,25 @@ export class SkylineEngine {
       this.position.z = Math.sign(this.position.z) * maxBoundZ;
       this.velocity.z *= -0.5;
       bounced = true;
+    }
+
+    // Permanent anti-fly airspace restriction feedback along Border Gate 04 perimeter wall
+    if (this.prologue && !this.drivingPrologueCar) {
+      const bz = this.prologue.borderZ;
+      const nearWallZ = Math.abs(this.position.z - bz) <= 8.2;
+      const outsidePortal = Math.abs(this.position.x) > 12.6 || this.position.y > this.prologue.portalClearHeight - 1.2;
+      if (nearWallZ && outsidePortal) {
+        const side = this.position.z >= bz ? 1 : -1;
+        if (Math.abs(this.position.z - bz) < 6.8) {
+          this.position.z = bz + side * 6.8;
+          if (this.velocity.z * side < 0) this.velocity.z *= -0.45;
+          bounced = true;
+        }
+        if (this.airspaceWarnCooldown <= 0) {
+          this.airspaceWarnCooldown = 2.5;
+          this.showBanner('fail', 'AIRSPACE RESTRICTED', 'USE BORDER GATE — lower portal only');
+        }
+      }
     }
 
     if (bounced && this.bumpShake < 0.3) {
@@ -5220,7 +5242,7 @@ export class SkylineEngine {
             floorY = Math.max(0.28, surf.y);
           }
         } else {
-          const maxOnFootZ = this.prologuePhase !== 'inactive' ? 1185 : 880;
+          const maxOnFootZ = this.prologuePhase !== 'inactive' ? 1440 : 880;
           this.position.x = THREE.MathUtils.clamp(this.position.x, -880, 880);
           this.position.z = THREE.MathUtils.clamp(this.position.z, -880, maxOnFootZ);
           if (this.position.y < 14 && this.position.x >= 54 && this.position.x <= 118 && this.position.z >= 54 && this.position.z <= 114) {
@@ -5262,7 +5284,7 @@ export class SkylineEngine {
           if (this.jetpackPuffAccum >= 0.075) {
             this.jetpackPuffAccum = 0;
             this.jetpacks?.spawnExhaustPuff(
-              new THREE.Vector3(this.position.x, this.position.y - 1.35, this.position.z),
+              _jetpackPuffPos.set(this.position.x, this.position.y - 1.35, this.position.z),
               this.jetpackFuel < 20 ? 0xfbbf24 : 0x22d3ee,
               1.05
             );
@@ -5410,10 +5432,10 @@ export class SkylineEngine {
       const isDriver = this.seat === 'driver';
 
       if (this.prologuePhase === 'border_drive' && this.mode === 'playing') {
-        // Chauffeured VEX drive from rendezvous bay (z=892) straight to Border Gate 04 scanner arch (z=805)!
+        // Chauffeured VEX drive from rendezvous bay straight to Border Gate 04 scanner arch (z=805)
         this.seat = 'passenger';
         const remZ = this.position.z - 805;
-        throttleInput = remZ > 1.2 ? THREE.MathUtils.clamp(remZ * 0.038, 0.16, 0.72) : 0;
+        throttleInput = remZ > 1.2 ? THREE.MathUtils.clamp(remZ * 0.042, 0.18, 0.92) : 0;
         steerInput = 0;
         verticalInput = 0;
         this.throttleSetting = 0;
@@ -6649,8 +6671,14 @@ export class SkylineEngine {
     this.holoDeck?.update(dt, this.elapsed, watchState, liveWatchPos ?? null);
     this.jetpacks?.update(dt, this.elapsed);
     this.hangarClub?.update(dt, this.elapsed, this.position, this.clubVentBreached);
+    if (this.airspaceWarnCooldown > 0) {
+      this.airspaceWarnCooldown = Math.max(0, this.airspaceWarnCooldown - dt);
+    }
     this.miniDrone?.updateVisuals(dt, this.elapsed);
-    this.pulseScan?.update(dt, performance.now(), this.collectScanTargets());
+    const scanNowMs = performance.now();
+    const scanActive = this.pulseScan ? this.pulseScan.getSummary(scanNowMs).active : false;
+    this.pulseScan?.update(dt, scanNowMs, scanActive ? this.collectScanTargets() : []);
+    this.prologue?.updateWallEffects(dt, this.elapsed);
     if (this.prologue && this.prologuePhase !== 'inactive') {
       this.prologue.update(dt, this.elapsed, this.position, this.prologuePhase);
       if (this.prologuePhase === 'rendezvous_walk') {
@@ -6701,7 +6729,7 @@ export class SkylineEngine {
         }
       } else if (this.prologuePhase === 'wave1' && this.mode === 'playing') {
         const res = this.prologue.fireVexTracer(
-          this.position.clone().add(new THREE.Vector3(1.1, 0.1, -1.2)),
+          _vexMuzzle.set(this.position.x + 1.1, this.position.y + 0.1, this.position.z - 1.2),
           dt
         );
         if (res.killed > 0) this.audio.playExplosion();

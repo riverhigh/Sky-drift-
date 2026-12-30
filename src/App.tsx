@@ -1664,9 +1664,77 @@ export default function App() {
             </>
           )}
 
-          {/* On-Foot Watch Toggle, Drone Link & Blaster Energy Cell Readout */}
+          {/* On-Foot Action Stack + Watch Toggle, Drone Link & Blaster Energy Cell Readout */}
           {hud.mode === 'onfoot' && !anyModalOpen && !hud.wakingUp && (
-            <div className="fixed right-3 sm:right-4 bottom-[58px] z-20 flex flex-col items-end gap-1.5 pointer-events-auto">
+            <div className="fixed right-3 sm:right-4 bottom-[58px] z-20 flex items-end gap-2.5 pointer-events-none">
+              <div className="flex flex-col items-end gap-2 pointer-events-auto touch-none">
+                {hud.weaponEquipped && hud.equippedWeapon !== null && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.fireWeapon();
+                    }}
+                    className={`w-[72px] h-14 rounded-xl border flex flex-col items-center justify-center text-[11px] font-display font-bold tracking-wider touch-none ${
+                      hud.targetLocked
+                        ? 'bg-rose-500 border-amber-300 text-white active:bg-rose-400'
+                        : 'bg-cyan-400/90 border-white/60 text-slate-950 active:bg-white'
+                    }`}
+                    aria-label="Fire Blaster"
+                  >
+                    <Crosshair className="w-4 h-4" />
+                    <span>FIRE</span>
+                  </button>
+                )}
+                {hud.jetpackActive && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      engineRef.current?.setTouchJetpackThrust(true);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchJetpackThrust(false);
+                    }}
+                    onPointerCancel={() => engineRef.current?.setTouchJetpackThrust(false)}
+                    onLostPointerCapture={() => engineRef.current?.setTouchJetpackThrust(false)}
+                    className={`w-[72px] h-12 rounded-xl border flex flex-col items-center justify-center text-[9px] font-display font-bold tracking-wider touch-none ${
+                      hud.jetpackThrusting
+                        ? 'bg-amber-400 border-white text-slate-950'
+                        : 'bg-teal-500/85 border-teal-200/70 text-slate-950 active:bg-amber-300'
+                    }`}
+                    aria-label="Jetpack Thrust"
+                  >
+                    <ArrowUp className="w-4 h-4" />
+                    <span>THRUST</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    engineRef.current?.setTouchSprint(true);
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
+                    engineRef.current?.setTouchSprint(false);
+                  }}
+                  onPointerCancel={() => engineRef.current?.setTouchSprint(false)}
+                  onLostPointerCapture={() => engineRef.current?.setTouchSprint(false)}
+                  className={`w-[72px] h-11 rounded-xl border flex items-center justify-center text-[10px] font-display font-bold tracking-wider touch-none ${
+                    hud.isSprinting
+                      ? 'bg-emerald-400 border-white/60 text-slate-950'
+                      : 'bg-slate-900/80 border-white/25 text-slate-100 active:bg-emerald-500/40'
+                  }`}
+                  aria-label="Sprint"
+                >
+                  SPRINT
+                </button>
+              </div>
+              <div className="flex flex-col items-end gap-1.5 pointer-events-auto">
               <button
                 type="button"
                 onClick={() => engineRef.current?.deployMiniDrone()}
@@ -1754,6 +1822,7 @@ export default function App() {
                   )}
                 </>
               )}
+              </div>
             </div>
           )}
 
@@ -2016,80 +2085,6 @@ export default function App() {
                 </div>
               ) : (
                 <div />
-              )}
-
-              {hud.mode === 'onfoot' && (
-                <div
-                  className={`flex flex-col items-end gap-2 pointer-events-auto touch-none ${
-                    hud.weaponEquipped && hud.equippedWeapon !== null ? 'mb-[152px]' : 'mb-[116px]'
-                  }`}
-                >
-                  {hud.weaponEquipped && hud.equippedWeapon !== null && (
-                    <button
-                      type="button"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        engineRef.current?.fireWeapon();
-                      }}
-                      className={`w-[72px] h-14 rounded-xl border flex flex-col items-center justify-center text-[11px] font-display font-bold tracking-wider touch-none ${
-                        hud.targetLocked
-                          ? 'bg-rose-500 border-amber-300 text-white active:bg-rose-400'
-                          : 'bg-cyan-400/90 border-white/60 text-slate-950 active:bg-white'
-                      }`}
-                      aria-label="Fire Blaster"
-                    >
-                      <Crosshair className="w-4 h-4" />
-                      <span>FIRE</span>
-                    </button>
-                  )}
-                  {hud.jetpackActive && (
-                    <button
-                      type="button"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                        engineRef.current?.setTouchJetpackThrust(true);
-                      }}
-                      onPointerUp={(e) => {
-                        e.stopPropagation();
-                        engineRef.current?.setTouchJetpackThrust(false);
-                      }}
-                      onPointerCancel={() => engineRef.current?.setTouchJetpackThrust(false)}
-                      onLostPointerCapture={() => engineRef.current?.setTouchJetpackThrust(false)}
-                      className={`w-[72px] h-12 rounded-xl border flex flex-col items-center justify-center text-[9px] font-display font-bold tracking-wider touch-none ${
-                        hud.jetpackThrusting
-                          ? 'bg-amber-400 border-white text-slate-950'
-                          : 'bg-teal-500/85 border-teal-200/70 text-slate-950 active:bg-amber-300'
-                      }`}
-                      aria-label="Jetpack Thrust"
-                    >
-                      <ArrowUp className="w-4 h-4" />
-                      <span>THRUST</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      engineRef.current?.setTouchSprint(true);
-                    }}
-                    onPointerUp={(e) => {
-                      e.stopPropagation();
-                      engineRef.current?.setTouchSprint(false);
-                    }}
-                    onPointerCancel={() => engineRef.current?.setTouchSprint(false)}
-                    onLostPointerCapture={() => engineRef.current?.setTouchSprint(false)}
-                    className={`w-[72px] h-11 rounded-xl border flex items-center justify-center text-[10px] font-display font-bold tracking-wider touch-none ${
-                      hud.isSprinting
-                        ? 'bg-emerald-400 border-white/60 text-slate-950'
-                        : 'bg-slate-900/80 border-white/25 text-slate-100 active:bg-emerald-500/40'
-                    }`}
-                    aria-label="Sprint"
-                  >
-                    SPRINT
-                  </button>
-                </div>
               )}
 
               {isDriver && (
