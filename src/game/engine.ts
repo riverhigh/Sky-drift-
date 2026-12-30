@@ -538,6 +538,7 @@ export class SkylineEngine {
   private prologueDialogue = '';
   private drivingPrologueCar = false;
   private lastProloguePrompt = '';
+  private lastProloguePrompt = '';
   private groundBlend = 0; // 0 = full flight, 1 = ground cruise
   private clubBoostActiveVehicle: VehicleId | null = null;
 

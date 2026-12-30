@@ -1160,6 +1160,30 @@ export function createCockpitRig(
   vexDriverFigure.add(vexTorsoMesh, vexHeadMesh, vexVisorMesh, vexArmL, vexArmR);
   carGroup.add(vexDriverFigure);
 
+  // Stylized VEX driver silhouette sitting in the left driver seat when player rides as passenger!
+  const vexDriverFigure = new THREE.Group();
+  vexDriverFigure.position.set(-0.46, -0.34, -0.10);
+  vexDriverFigure.visible = false;
+  const vexJacketMat = new THREE.MeshStandardMaterial({ color: 0x3b2f2f, roughness: 0.85, metalness: 0.08 });
+  const vexSkinMat = new THREE.MeshStandardMaterial({ color: 0xd9b394, roughness: 0.72, metalness: 0.02 });
+  const vexVisorMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, toneMapped: false });
+  const vexTorsoMesh = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.50, 0.24), vexJacketMat);
+  vexTorsoMesh.position.y = 0.25;
+  const vexHeadMesh = new THREE.Mesh(new THREE.SphereGeometry(0.145, 14, 14), vexSkinMat);
+  vexHeadMesh.position.set(0, 0.62, -0.02);
+  const vexVisorMesh = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.055, 0.12), vexVisorMat);
+  vexVisorMesh.position.set(0, 0.63, -0.13);
+  const vexArmGeo = new THREE.CylinderGeometry(0.05, 0.045, 0.42, 8);
+  vexArmGeo.rotateX(Math.PI * 0.42);
+  const vexArmL = new THREE.Mesh(vexArmGeo, vexJacketMat);
+  vexArmL.position.set(-0.20, 0.34, -0.22);
+  vexArmL.rotation.z = -0.15;
+  const vexArmR = new THREE.Mesh(vexArmGeo, vexJacketMat);
+  vexArmR.position.set(0.20, 0.34, -0.22);
+  vexArmR.rotation.z = 0.15;
+  vexDriverFigure.add(vexTorsoMesh, vexHeadMesh, vexVisorMesh, vexArmL, vexArmR);
+  carGroup.add(vexDriverFigure);
+
   // Natural sculpted human hands on the yoke with sleek 3D Smartwatch-Phone permanently anchored to left wrist
   const carWatchHW = buildSmartWatchHardware(initialAccent);
   const bikeWatchHW = buildSmartWatchHardware(initialAccent);

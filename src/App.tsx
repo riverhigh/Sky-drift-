@@ -1627,6 +1627,12 @@ export default function App() {
                     VEX DRIVING · PASSENGER
                   </div>
                 ) : null
+              ) : hud.prologue.active ? (
+                !hud.prologue.promptLabel ? (
+                  <div className="px-3 py-1.5 rounded-lg bg-slate-950/90 border border-amber-400/40 font-display text-[10px] font-bold tracking-wider text-amber-200 whitespace-nowrap">
+                    VEX DRIVING · PASSENGER
+                  </div>
+                ) : null
               ) : (
                 <>
                   <div className="px-3 py-1.5 rounded-lg bg-slate-950/90 border border-amber-400/40 font-display text-[10px] font-bold tracking-wider text-amber-200 whitespace-nowrap">
