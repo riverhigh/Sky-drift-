@@ -582,8 +582,8 @@ export function buildCityWorld(
   });
   const sidewalkMat = new THREE.MeshStandardMaterial({
     color: 0x263142,
-    roughness: 0.74,
-    metalness: 0.18,
+    roughness: 0.8,
+    metalness: 0.08,
   });
   const laneMarkMat = new THREE.MeshBasicMaterial({
     color: 0xfde68a,

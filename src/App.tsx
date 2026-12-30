@@ -34,6 +34,7 @@ import { Thumbstick } from './components/Thumbstick';
 import { TerminalModal } from './components/TerminalModal';
 import { WardrobeModal } from './components/WardrobeModal';
 import { NavModal } from './components/NavModal';
+import { DeskPcOverlay } from './components/DeskPcOverlay';
 
 const INITIAL_HUD: HudSnapshot = {
   mode: 'title',
@@ -136,6 +137,20 @@ const INITIAL_HUD: HudSnapshot = {
   saveSlots: [],
   banner: null,
   webglError: null,
+  pcState: 'off',
+  pcFocused: false,
+  pcActiveApp: 'miner',
+  pcBootProgress: 0,
+  pcMinedBalance: 0,
+  pcRigTemp: 34,
+  pcHashrate: 0,
+  pcPowerDraw: 0,
+  pcThrottleMode: 'normal',
+  pcCoolingOn: true,
+  pcThermalThrottled: false,
+  pcUptimeSec: 0,
+  pcGpuLoad: 0,
+  pcLogs: [],
 };
 
 function formatTime(sec: number): string {
@@ -237,21 +252,21 @@ export default function App() {
     };
   }, []);
 
-  // Contextual [E] shortcut for Terminal & Tech Wardrobe when standing nearby
+  // Contextual [E] shortcut for Desk PC & Tech Wardrobe when standing nearby
   useEffect(() => {
     const onInteractKey = (e: KeyboardEvent) => {
-      if (e.code !== 'KeyE' || hud.mode !== 'onfoot' || hud.wakingUp) return;
+      if (e.code !== 'KeyE' || hud.mode !== 'onfoot' || hud.wakingUp || hud.pcFocused) return;
       if (hud.nearWardrobe) {
         setWardrobeOpen(true);
         setActiveSheet('none');
       } else if (hud.nearTerminal) {
-        setTerminalOpen(true);
         setActiveSheet('none');
+        engineRef.current?.openDeskPc();
       }
     };
     window.addEventListener('keydown', onInteractKey);
     return () => window.removeEventListener('keydown', onInteractKey);
-  }, [hud.mode, hud.nearTerminal, hud.nearWardrobe, hud.wakingUp]);
+  }, [hud.mode, hud.nearTerminal, hud.nearWardrobe, hud.wakingUp, hud.pcFocused]);
 
   const getMinimapData = useCallback((): MinimapData | null => {
     return engineRef.current ? engineRef.current.getMinimapData() : null;
@@ -272,7 +287,7 @@ export default function App() {
         ? 'Phantom-GT'
         : 'Spectre V1';
 
-  const anyModalOpen = terminalOpen || wardrobeOpen || navOpen || taxiMenuOpen;
+  const anyModalOpen = terminalOpen || wardrobeOpen || navOpen || taxiMenuOpen || hud.pcFocused;
   const isDriver = hud.mode === 'playing' && hud.seat === 'driver';
   const isPassenger = hud.mode === 'playing' && hud.seat !== 'driver';
 
@@ -812,12 +827,12 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      setTerminalOpen(true);
                       setActiveSheet('none');
+                      engineRef.current?.openDeskPc();
                     }}
                     className="font-display px-4 py-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
                   >
-                    OPEN TERMINAL [E/TAP]
+                    {hud.pcState === 'off' ? 'POWER ON PC [E/TAP]' : 'USE DESK PC [E/TAP]'}
                   </button>
                 )}
 
@@ -914,6 +929,24 @@ export default function App() {
               onSelectNearestPad={() => engineRef.current?.setAutopilotNearestPad()}
               onSelectMission={() => engineRef.current?.setAutopilotMission()}
               onClearRoute={() => engineRef.current?.clearAutopilot()}
+            />
+          )}
+
+          {/* AEGIS SAFE-01 Powered Desk Computer Focus Overlay (mobile-friendly 2D layer) */}
+          {hud.pcFocused && (
+            <DeskPcOverlay
+              hud={hud}
+              onStepBack={() => engineRef.current?.stepBackFromDeskPc()}
+              onPowerOn={() => engineRef.current?.powerOnDeskPc()}
+              onShutdown={() => engineRef.current?.shutdownDeskPc()}
+              onSelectApp={(app) => engineRef.current?.setDeskPcApp(app)}
+              onSetThrottle={(mode) => engineRef.current?.setDeskPcThrottle(mode)}
+              onToggleCooling={() => engineRef.current?.toggleDeskPcCooling()}
+              onClaimCredits={() => engineRef.current?.claimDeskPcCredits()}
+              onOpenGarage={() => {
+                engineRef.current?.stepBackFromDeskPc();
+                setTerminalOpen(true);
+              }}
             />
           )}
 

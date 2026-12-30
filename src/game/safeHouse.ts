@@ -13,6 +13,7 @@ import type { CityTextures } from './textures';
 import { buildExteriorVehicleMesh, spinVehicleRotors } from './vehicles';
 import { buildTechModuleMesh, buildWeaponMesh, createPlayerHands, disposeObject3D } from './playerGear';
 import { buildLobbyNpcs } from './lobbyNpcs';
+import type { PcState } from './deskPc';
 
 export type ElevatorState = 'idle_ph' | 'closing' | 'transit_down' | 'idle_ground' | 'transit_up' | 'opening';
 
@@ -66,6 +67,14 @@ export interface SafeHouseRig {
     elevatorCabY: number;
     elevatorArrivedJustNow: boolean;
   };
+  getPcInteractables: () => {
+    powerMesh: THREE.Object3D;
+    screenMesh: THREE.Mesh;
+    focusEyePos: THREE.Vector3;
+    focusLookPos: THREE.Vector3;
+  };
+  setPcTexture: (tex: THREE.CanvasTexture) => void;
+  syncPcVisualState: (pcState: PcState) => void;
   dispose: () => void;
 }
 
@@ -177,13 +186,13 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   });
   const slateFloorMat = new THREE.MeshStandardMaterial({
     color: 0x202938,
-    roughness: 0.54,
-    metalness: 0.28,
+    roughness: 0.7,
+    metalness: 0.14,
   });
   const darkTileMat = new THREE.MeshStandardMaterial({
     color: 0x18202c,
-    roughness: 0.34,
-    metalness: 0.22,
+    roughness: 0.64,
+    metalness: 0.12,
   });
   const bathTileMat = new THREE.MeshStandardMaterial({
     color: 0xd6d3cb,
@@ -240,13 +249,21 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     roughness: 0.9,
     metalness: 0.04,
   });
-  const cyanGlowMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
-    toneMapped: false,
+  const cyanGlowMat = new THREE.MeshStandardMaterial({
+    color: 0x0ea5e9,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.72,
+    roughness: 0.35,
+    metalness: 0.1,
+    toneMapped: true,
   });
-  const warmLedMat = new THREE.MeshBasicMaterial({
-    color: 0xfcd34d,
-    toneMapped: false,
+  const warmLedMat = new THREE.MeshStandardMaterial({
+    color: 0xd9b97e,
+    emissive: 0xfcd34d,
+    emissiveIntensity: 0.58,
+    roughness: 0.45,
+    metalness: 0.05,
+    toneMapped: true,
   });
   const coolMirrorMat = new THREE.MeshStandardMaterial({
     color: 0xdbeafe,
@@ -525,7 +542,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   hangarWest.position.set(47.4, roofY + 3.6, 67);
   group.add(hangarRoof, hangarBack, hangarWest);
 
-  const hangarLight = new THREE.PointLight(0x7dd3fc, 2.6, 26);
+  const hangarLight = new THREE.PointLight(0x7dd3fc, 1.8, 22, 2);
   hangarLight.position.set(62, roofY + 5.8, 67);
   group.add(hangarLight);
   for (const hx of [54, 62, 70]) {
@@ -620,13 +637,13 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   group.add(phFloor);
 
   // Warm ambient ceiling lights across the expanded penthouse
-  const warmLight1 = new THREE.PointLight(0xffd28a, 3.2, 34);
+  const warmLight1 = new THREE.PointLight(0xffd28a, 2.0, 24, 2);
   warmLight1.position.set(92, roofY + 6.8, 96);
-  const warmLight2 = new THREE.PointLight(0xffcf7d, 2.8, 30);
+  const warmLight2 = new THREE.PointLight(0xffcf7d, 1.8, 22, 2);
   warmLight2.position.set(112, roofY + 6.4, 98);
-  const warmLight3 = new THREE.PointLight(0xffe0a8, 2.4, 24);
+  const warmLight3 = new THREE.PointLight(0xffe0a8, 1.6, 20, 2);
   warmLight3.position.set(108, roofY + 7.6, 65);
-  const bathLight = new THREE.PointLight(0xe0f2fe, 2.0, 14);
+  const bathLight = new THREE.PointLight(0xe0f2fe, 1.4, 12, 2);
   bathLight.position.set(83.2, roofY + 3.2, 62);
   group.add(warmLight1, warmLight2, warmLight3, bathLight);
 
@@ -834,21 +851,60 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   addIndoorTree(81.6, roofY + 0.24, 108.4, 1.05);
   addIndoorTree(103.8, roofY + 0.24, 83.2, 0.85);
 
-  // Interactive Tactical Mission & Garage Terminal Desk (relocated clear of elevator bay, stairs & sliding door!)
+  // Interactive Powered Desk PC Workstation inside AEGIS SAFE-01
   const terminalPos = new THREE.Vector3(97.8, roofY + 0.24, 84.2);
   const desk = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.25, 1.8), obsidianMat);
   desk.position.set(terminalPos.x, roofY + 0.82, terminalPos.z);
-  const termTex = makeMonitorTexture('SAFE - 01', 'GARAGE · MISSIONS · HOME', '#34d399');
+  const deskTopTrim = new THREE.Mesh(new THREE.BoxGeometry(4.52, 0.08, 1.92), slateFloorMat);
+  deskTopTrim.position.set(terminalPos.x, roofY + 1.47, terminalPos.z);
+
+  // Monitor housing + dynamic CanvasTexture screen
+  const monHousing = new THREE.Mesh(new THREE.BoxGeometry(3.82, 1.86, 0.16), obsidianMat);
+  monHousing.position.set(terminalPos.x - 0.12, roofY + 2.55, terminalPos.z + 0.02);
+  const monStand = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.22), trussMat);
+  monStand.position.set(terminalPos.x - 0.12, roofY + 1.68, terminalPos.z - 0.04);
+  const termTex = makeMonitorTexture('SAFE - 01', 'STANDBY', '#34d399');
   disposables.push(termTex);
-  const termScreen = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.6, 1.65),
-    new THREE.MeshBasicMaterial({ map: termTex, side: THREE.DoubleSide, toneMapped: false })
-  );
-  termScreen.position.set(terminalPos.x, roofY + 2.55, terminalPos.z + 0.12);
+  const pcScreenMat = new THREE.MeshBasicMaterial({ map: termTex, side: THREE.FrontSide, toneMapped: true });
+  const termScreen = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 1.65), pcScreenMat);
+  termScreen.position.set(terminalPos.x - 0.12, roofY + 2.55, terminalPos.z + 0.12);
+
+  // Sculpted PC tower + glowing physical power switch button
+  const pcTower = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.34, 1.12), obsidianMat);
+  pcTower.position.set(terminalPos.x + 1.82, roofY + 2.16, terminalPos.z - 0.06);
+  const pcTowerLedMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.7,
+    roughness: 0.3,
+    toneMapped: true,
+  });
+  const pcTowerStrip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.96, 0.04), pcTowerLedMat);
+  pcTowerStrip.position.set(terminalPos.x + 1.82, roofY + 2.12, terminalPos.z + 0.51);
+  const pcPowerMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.85,
+    roughness: 0.28,
+    toneMapped: true,
+  });
+  const pcPowerBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.06, 16), pcPowerMat);
+  pcPowerBtn.rotation.x = Math.PI * 0.5;
+  pcPowerBtn.position.set(terminalPos.x + 1.82, roofY + 2.66, terminalPos.z + 0.51);
+
+  // Keyboard & mouse accents on desk surface
+  const pcKb = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.05, 0.42), trussMat);
+  pcKb.position.set(terminalPos.x - 0.2, roofY + 1.53, terminalPos.z + 0.58);
+  const pcMouse = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.05, 0.3), trussMat);
+  pcMouse.position.set(terminalPos.x + 0.74, roofY + 1.53, terminalPos.z + 0.58);
+
+  const pcFocusEyePos = new THREE.Vector3(terminalPos.x - 0.12, roofY + 2.55, terminalPos.z + 3.05);
+  const pcFocusLookPos = new THREE.Vector3(terminalPos.x - 0.12, roofY + 2.55, terminalPos.z + 0.12);
+
   const termRing = new THREE.Mesh(new THREE.TorusGeometry(2.25, 0.06, 6, 32), cyanGlowMat);
   termRing.rotation.x = Math.PI * 0.5;
   termRing.position.set(terminalPos.x, roofY + 0.28, terminalPos.z);
-  group.add(desk, termScreen, termRing);
+  group.add(desk, deskTopTrim, monHousing, monStand, termScreen, pcTower, pcTowerStrip, pcPowerBtn, pcKb, pcMouse, termRing);
 
   // ------------------------------------------------------------------
   // 7. Ground Floor — Modern Cyber-Kitchen & Dining (x: [104..121], z: [82..111])
@@ -1296,7 +1352,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   wardBeaconRing.position.set(wardrobePos.x, mezzY + 0.05, wardrobePos.z + 0.45);
   group.add(wardBeaconRing);
 
-  const wardrobeLight = new THREE.PointLight(0x7dd3fc, 2.1, 10);
+  const wardrobeLight = new THREE.PointLight(0x7dd3fc, 1.4, 9, 2);
   wardrobeLight.position.set(wardrobeCenter.x, mezzY + 2.6, wardrobeCenter.z + 1.7);
   group.add(wardrobeLight);
 
@@ -1446,11 +1502,11 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   lobbyCeiling.position.set(shaftCenterX, lobbyCeilingY, shaftCenterZ);
   group.add(lobbyFloorSlab, lobbyCeiling);
 
-  // Polished warm marble hall floor & center slate runner straight from elevator to sliding doors
+  // Matte dark slate/concrete hall floor (prevents mirror-like glare under Night elevator lights)
   const lobbyMarbleMat = new THREE.MeshStandardMaterial({
-    color: 0xd9d5cc,
-    roughness: 0.22,
-    metalness: 0.08,
+    color: 0x3b4452,
+    roughness: 0.72,
+    metalness: 0.06,
   });
   const lobbyGlassMat = new THREE.MeshPhysicalMaterial({
     color: 0x93c5fd,
@@ -1501,12 +1557,12 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     }
   }
 
-  // Balanced indoor lobby lighting (3 lights total for smooth mobile FPS)
-  const lobbyLight1 = new THREE.PointLight(0xffe8c2, 3.4, 34);
+  // Bounded decay=2 indoor lobby lighting (prevents white blowout on Night)
+  const lobbyLight1 = new THREE.PointLight(0xffe8c2, 1.7, 19, 2);
   lobbyLight1.position.set(elevX, 4.9, 89.5);
-  const lobbyLight2 = new THREE.PointLight(0xffe0b2, 3.2, 32);
+  const lobbyLight2 = new THREE.PointLight(0xffe0b2, 1.5, 18, 2);
   lobbyLight2.position.set(96.0, 4.9, 93.0);
-  const lobbyLight3 = new THREE.PointLight(0xe0f2fe, 2.6, 28);
+  const lobbyLight3 = new THREE.PointLight(0xbae6fd, 1.3, 17, 2);
   lobbyLight3.position.set(elevX, 4.9, 102.5);
   group.add(lobbyLight1, lobbyLight2, lobbyLight3);
 
@@ -1548,7 +1604,10 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     doorR.position.set(bx + 0.78, groundY + 1.84, lobbyMinZ + 0.18);
     const trim = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.08, 0.16), brassTrimMat);
     trim.position.set(bx, groundY + 3.72, lobbyMinZ + 0.2);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.54), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.2, 0.54),
+      new THREE.MeshBasicMaterial({ map: tex, toneMapped: true })
+    );
     sign.position.set(bx, groundY + 4.32, lobbyMinZ + 0.26);
     group.add(frame, doorL, doorR, trim, sign);
   };
@@ -1558,12 +1617,12 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   // Directory screen (west) & Concierge backlit wall sign (east)
   const dirScreen = new THREE.Mesh(
     new THREE.PlaneGeometry(3.4, 1.5),
-    new THREE.MeshBasicMaterial({ map: lobbyDirTex, toneMapped: false })
+    new THREE.MeshBasicMaterial({ map: lobbyDirTex, toneMapped: true })
   );
   dirScreen.position.set(69.2, groundY + 2.55, lobbyMinZ + 0.22);
   const concSign = new THREE.Mesh(
     new THREE.PlaneGeometry(4.8, 1.35),
-    new THREE.MeshBasicMaterial({ map: lobbyConciergeTex, toneMapped: false })
+    new THREE.MeshBasicMaterial({ map: lobbyConciergeTex, toneMapped: true })
   );
   concSign.position.set(97.0, groundY + 3.45, lobbyMinZ + 0.22);
   group.add(dirScreen, concSign);
@@ -1819,20 +1878,33 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     jambR.position.set(elevX + elevW * 0.5 - 0.24, baseY + (elevH + 0.5) * 0.5, elevDoorZ);
     const header = new THREE.Mesh(new THREE.BoxGeometry(elevW + 0.44, 0.72, 0.42), obsidianMat);
     header.position.set(elevX, baseY + elevH + 0.22, elevDoorZ);
-    // Floor indicator strip above door
-    const stripMat = new THREE.MeshBasicMaterial({ color: accentHex, toneMapped: false });
+    // Floor indicator strip above door (capped emissive, tone-mapped so Night stays crisp)
+    const stripMat = new THREE.MeshStandardMaterial({
+      color: accentHex,
+      emissive: accentHex,
+      emissiveIntensity: 0.72,
+      roughness: 0.32,
+      toneMapped: true,
+    });
     const statusStrip = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.1, 0.1), stripMat);
     statusStrip.position.set(elevX, baseY + elevH - 0.12, elevDoorZ + 0.22);
     // Overhead illuminated sign
     const sign = new THREE.Mesh(
       new THREE.PlaneGeometry(2.55, 0.62),
-      new THREE.MeshBasicMaterial({ map: signTex, toneMapped: false })
+      new THREE.MeshBasicMaterial({ map: signTex, toneMapped: true })
     );
     sign.position.set(elevX, baseY + elevH + 0.48, elevDoorZ + 0.24);
     // Subtle threshold beacon ring on the floor outside the doors
     const floorRing = new THREE.Mesh(
       new THREE.TorusGeometry(1.15, 0.04, 6, 28),
-      new THREE.MeshBasicMaterial({ color: accentHex, transparent: true, opacity: 0.6, toneMapped: false })
+      new THREE.MeshStandardMaterial({
+        color: accentHex,
+        emissive: accentHex,
+        emissiveIntensity: 0.55,
+        transparent: true,
+        opacity: 0.52,
+        toneMapped: true,
+      })
     );
     floorRing.rotation.x = Math.PI * 0.5;
     floorRing.position.set(elevX, baseY + 0.04, elevDoorZ + 1.4);
@@ -2198,14 +2270,19 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
 
     const moving = elevState === 'transit_down' || elevState === 'transit_up' || elevState === 'closing';
     const pulseColor = moving ? 0xfbbf24 : elevFloor === 'penthouse' ? 0x38bdf8 : 0x34d399;
-    landPH.stripMat.color.setHex(moving ? 0xfbbf24 : elevFloor === 'penthouse' ? 0x38bdf8 : 0x475569);
-    landG.stripMat.color.setHex(moving ? 0xfbbf24 : elevFloor === 'ground' ? 0x34d399 : 0x475569);
+    const phColor = moving ? 0xfbbf24 : elevFloor === 'penthouse' ? 0x38bdf8 : 0x475569;
+    const gColor = moving ? 0xfbbf24 : elevFloor === 'ground' ? 0x34d399 : 0x475569;
+    landPH.stripMat.color.setHex(phColor);
+    landPH.stripMat.emissive.setHex(phColor);
+    landG.stripMat.color.setHex(gColor);
+    landG.stripMat.emissive.setHex(gColor);
     landPH.floorRing.rotation.z = elapsed * 0.45;
     landG.floorRing.rotation.z = -elapsed * 0.45;
-    (landPH.floorRing.material as THREE.MeshBasicMaterial).color.setHex(pulseColor);
+    const phRingMat = landPH.floorRing.material as THREE.MeshStandardMaterial;
+    phRingMat.color.setHex(pulseColor);
+    phRingMat.emissive.setHex(pulseColor);
     plazaRing.rotation.z = elapsed * 0.28;
 
-    termScreen.position.y = roofY + 2.55 + Math.sin(elapsed * 2.0) * 0.08;
     termRing.rotation.z = elapsed * 0.65;
     holoCityHolo.rotation.y = elapsed * 0.55;
     holoDockRing.rotation.z = -elapsed * 0.45;
@@ -2310,6 +2387,25 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     syncOwnedVehicles,
     syncWardrobe,
     update,
+    getPcInteractables: () => ({
+      powerMesh: pcPowerBtn,
+      screenMesh: termScreen,
+      focusEyePos: pcFocusEyePos,
+      focusLookPos: pcFocusLookPos,
+    }),
+    setPcTexture: (tex: THREE.CanvasTexture) => {
+      pcScreenMat.map = tex;
+      pcScreenMat.needsUpdate = true;
+    },
+    syncPcVisualState: (pcState: PcState) => {
+      const hex = pcState === 'on' ? 0x34d399 : pcState === 'booting' ? 0x38bdf8 : 0xf59e0b;
+      pcPowerMat.color.setHex(hex);
+      pcPowerMat.emissive.setHex(hex);
+      pcPowerMat.emissiveIntensity = pcState === 'off' ? 0.45 : 0.9;
+      pcTowerLedMat.color.setHex(hex);
+      pcTowerLedMat.emissive.setHex(hex);
+      pcTowerLedMat.emissiveIntensity = pcState === 'off' ? 0.18 : 0.72;
+    },
     dispose,
   };
 }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { PcAppId, PcLogEntry, PcState, PcThrottleMode } from './deskPc';
 
 export type TimeOfDay = 'dusk' | 'sunset' | 'day';
 
@@ -440,6 +441,20 @@ export interface HudSnapshot {
   webglError: string | null;
   activeSlot: 1 | 2 | 3;
   saveSlots: SaveSlotMeta[];
+  pcState: PcState;
+  pcFocused: boolean;
+  pcActiveApp: PcAppId;
+  pcBootProgress: number;
+  pcMinedBalance: number;
+  pcRigTemp: number;
+  pcHashrate: number;
+  pcPowerDraw: number;
+  pcThrottleMode: PcThrottleMode;
+  pcCoolingOn: boolean;
+  pcThermalThrottled: boolean;
+  pcUptimeSec: number;
+  pcGpuLoad: number;
+  pcLogs: PcLogEntry[];
 }
 
 export interface SaveSlotMeta {
@@ -474,6 +489,9 @@ export interface SaveData {
   equippedWeapon: WeaponId | null;
   ownedWeapons: WeaponId[];
   ownedTechModules: TechModuleId[];
+  pcState?: PcState;
+  minedBalance?: number;
+  rigTemp?: number;
 }
 
 export interface TouchInputState {
@@ -531,12 +549,12 @@ export const LIGHTING_CONFIGS: Record<
     hemiIntensity: 1.12,
     rimColor: 0x38bdf8,
     rimIntensity: 0.95,
-    exposure: 1.04,
-    windowEmissive: 1.25,
-    billboardIntensity: 1.15,
-    highwayGlow: 1.35,
-    bloomStrength: 0.24,
-    bloomThreshold: 0.88,
+    exposure: 0.88,
+    windowEmissive: 1.05,
+    billboardIntensity: 0.92,
+    highwayGlow: 1.05,
+    bloomStrength: 0.14,
+    bloomThreshold: 1.0,
     cloudColor: 0x8aa8d1,
     cloudOpacity: 0.45,
     groundColor: 0x111a2c,
@@ -559,12 +577,12 @@ export const LIGHTING_CONFIGS: Record<
     hemiIntensity: 1.0,
     rimColor: 0xf59e0b,
     rimIntensity: 1.1,
-    exposure: 1.02,
-    windowEmissive: 1.1,
-    billboardIntensity: 1.1,
-    highwayGlow: 1.25,
-    bloomStrength: 0.22,
-    bloomThreshold: 0.9,
+    exposure: 0.93,
+    windowEmissive: 0.95,
+    billboardIntensity: 0.95,
+    highwayGlow: 1.05,
+    bloomStrength: 0.13,
+    bloomThreshold: 1.02,
     cloudColor: 0xf6c292,
     cloudOpacity: 0.52,
     groundColor: 0x1c2030,
@@ -587,12 +605,12 @@ export const LIGHTING_CONFIGS: Record<
     hemiIntensity: 1.25,
     rimColor: 0xe0f2fe,
     rimIntensity: 0.75,
-    exposure: 0.98,
+    exposure: 0.96,
     windowEmissive: 0.2,
-    billboardIntensity: 0.75,
-    highwayGlow: 0.6,
-    bloomStrength: 0.14,
-    bloomThreshold: 0.94,
+    billboardIntensity: 0.72,
+    highwayGlow: 0.55,
+    bloomStrength: 0.1,
+    bloomThreshold: 1.05,
     cloudColor: 0xffffff,
     cloudOpacity: 0.72,
     groundColor: 0x3c4b59,
@@ -679,12 +697,12 @@ const DAY_KEYFRAMES: DayKeyframe[] = [
     hemiIntensity: 0.82,
     rimColor: 0x38bdf8,
     rimIntensity: 0.88,
-    exposure: 1.06,
-    windowEmissive: 1.55,
-    billboardIntensity: 1.25,
-    highwayGlow: 1.52,
-    bloomStrength: 0.28,
-    bloomThreshold: 0.85,
+    exposure: 0.86,
+    windowEmissive: 1.18,
+    billboardIntensity: 0.95,
+    highwayGlow: 1.12,
+    bloomStrength: 0.15,
+    bloomThreshold: 0.99,
     cloudColor: 0x334b70,
     cloudOpacity: 0.36,
     groundColor: 0x0b1220,
@@ -709,12 +727,12 @@ const DAY_KEYFRAMES: DayKeyframe[] = [
     hemiIntensity: 1.05,
     rimColor: 0xfdba74,
     rimIntensity: 0.95,
-    exposure: 1.02,
-    windowEmissive: 0.75,
-    billboardIntensity: 0.96,
-    highwayGlow: 1.0,
-    bloomStrength: 0.2,
-    bloomThreshold: 0.9,
+    exposure: 0.91,
+    windowEmissive: 0.68,
+    billboardIntensity: 0.85,
+    highwayGlow: 0.88,
+    bloomStrength: 0.13,
+    bloomThreshold: 1.02,
     cloudColor: 0xf6c7b4,
     cloudOpacity: 0.56,
     groundColor: 0x202738,
@@ -739,12 +757,12 @@ const DAY_KEYFRAMES: DayKeyframe[] = [
     hemiIntensity: 1.25,
     rimColor: 0xe0f2fe,
     rimIntensity: 0.75,
-    exposure: 0.98,
+    exposure: 0.96,
     windowEmissive: 0.2,
-    billboardIntensity: 0.74,
-    highwayGlow: 0.58,
-    bloomStrength: 0.14,
-    bloomThreshold: 0.94,
+    billboardIntensity: 0.72,
+    highwayGlow: 0.55,
+    bloomStrength: 0.1,
+    bloomThreshold: 1.05,
     cloudColor: 0xffffff,
     cloudOpacity: 0.68,
     groundColor: 0x3c4b59,
@@ -769,12 +787,12 @@ const DAY_KEYFRAMES: DayKeyframe[] = [
     hemiIntensity: 1.0,
     rimColor: 0xf59e0b,
     rimIntensity: 1.08,
-    exposure: 1.02,
-    windowEmissive: 1.08,
-    billboardIntensity: 1.08,
-    highwayGlow: 1.25,
-    bloomStrength: 0.22,
-    bloomThreshold: 0.9,
+    exposure: 0.93,
+    windowEmissive: 0.95,
+    billboardIntensity: 0.95,
+    highwayGlow: 1.05,
+    bloomStrength: 0.13,
+    bloomThreshold: 1.02,
     cloudColor: 0xf6c292,
     cloudOpacity: 0.52,
     groundColor: 0x1c2030,
@@ -799,12 +817,12 @@ const DAY_KEYFRAMES: DayKeyframe[] = [
     hemiIntensity: 1.1,
     rimColor: 0x38bdf8,
     rimIntensity: 0.95,
-    exposure: 1.04,
-    windowEmissive: 1.32,
-    billboardIntensity: 1.18,
-    highwayGlow: 1.38,
-    bloomStrength: 0.24,
-    bloomThreshold: 0.88,
+    exposure: 0.88,
+    windowEmissive: 1.05,
+    billboardIntensity: 0.92,
+    highwayGlow: 1.05,
+    bloomStrength: 0.14,
+    bloomThreshold: 1.0,
     cloudColor: 0x8aa8d1,
     cloudOpacity: 0.44,
     groundColor: 0x111a2c,

@@ -1084,12 +1084,12 @@ export function createCockpitRig(
   yokeLeftSocket.rotation.set(-0.08, -0.10, Math.PI * 0.46);
   carWheel.add(yokeLeftSocket);
 
-  // Raised watch-inspection pose pulled left/back from driver center (-0.46) so the wrist frames the
-  // bottom-left edge of the hologram without blocking FLY HOME / HOVER tiles!
+  // Raised watch-inspection pose centered directly under the hologram panel bottom-edge,
+  // with local +Z wrist angled from the left and dorsal watch face tilted upward toward the eye & cone.
   const leftWatchSocket = new THREE.Object3D();
   leftWatchSocket.rotation.order = 'YXZ';
-  leftWatchSocket.position.set(-0.565, 0.085, -0.46);
-  leftWatchSocket.rotation.set(0.48, -1.04, 0.16);
+  leftWatchSocket.position.set(-0.39, 0.035, -0.50);
+  leftWatchSocket.rotation.set(0.06, -1.48, -0.28);
   carGroup.add(leftWatchSocket);
 
   const mountHandsOnYoke = () => {
@@ -2358,65 +2358,71 @@ export function createCockpitRig(
       carWheel.rotation.z = smoothSteer * 0.92;
       carWheel.rotation.x = -0.20 + smoothThrottle * 0.075;
 
-      // Driver tactical gloved hands on yoke (+ smooth shift right hand to 3D throttle lever when adjusting!)
-      const throttleChanging = throttleGrabbed || Math.abs(throttleInput - prevThrottleInput) > 0.08;
-      prevThrottleInput = throttleInput;
-      if (throttleChanging) throttleHandHold = 0.55;
-      else throttleHandHold = Math.max(0, throttleHandHold - dt);
-
-      const reachingThrottle = throttleGrabbed || throttleHandHold > 0.01;
-      yokeLeftHand.visible = true;
-      yokeRightHand.visible = !reachingThrottle;
-      throttleHand.visible = reachingThrottle;
-      pilotBody.visible = true;
-      if (reachingThrottle) {
-        _rightHandWorld.set(
-          throttleLever.position.x + 0.02,
-          throttleLever.position.y + 0.165,
-          throttleLever.position.z + 0.06
-        );
-        throttleHand.position.lerp(_rightHandWorld, 1 - Math.exp(-16 * dt));
-        throttleHand.rotation.set(-0.28, 0.35, -0.08);
-      }
-
-      // Smooth left-arm mode transition: 'yoke' (gripping left horn) <-> 'watch' (relaxed cupped viewing pose)
-      const leftArmMode: 'yoke' | 'watch' = watchState?.open ? 'watch' : 'yoke';
-      leftWatchBlend = THREE.MathUtils.damp(leftWatchBlend, leftArmMode === 'watch' ? 1 : 0, 8.5, dt);
-      leftGripMesh.visible = leftWatchBlend < 0.45;
-      leftWatchMesh.visible = leftWatchBlend >= 0.45;
-
-      // Update world matrices once so yoke socket matches exact wheel rotation/tilt
-      carGroup.updateMatrixWorld(true);
-      _tmpInvMat.copy(carGroup.matrixWorld).invert();
-      _tmpWorldMat.multiplyMatrices(_tmpInvMat, yokeLeftSocket.matrixWorld);
-      _tmpWorldMat.decompose(_yokePos, _yokeQuat, _ikTarget);
-
-      _watchPos.copy(leftWatchSocket.position);
-      _watchQuat.copy(leftWatchSocket.quaternion);
-
-      yokeLeftHand.position.lerpVectors(_yokePos, _watchPos, leftWatchBlend);
-      yokeLeftHand.quaternion.slerpQuaternions(_yokeQuat, _watchQuat, leftWatchBlend);
-
-      // Live 2-bone analytical IK connecting seated torso shoulders -> elbows -> wrists (ZERO floating tubes!)
-      carGroup.updateMatrixWorld(true);
-      // Left wrist cuff anchor
-      _ikWristAnchor.set(0, -0.004, 0.082);
-      yokeLeftHand.localToWorld(_ikWristAnchor);
-      pilotBody.worldToLocal(_ikWristAnchor);
-      solveArmIK(carArmL, _ikWristAnchor);
-
-      // Right wrist cuff anchor stays anchored firmly to yoke horn (or shifts cleanly to throttle lever)
-      _ikWristAnchor.set(0, -0.004, 0.082);
-      if (reachingThrottle) {
-        throttleHand.localToWorld(_ikWristAnchor);
+      // Strict driver-only hand/arm rig gating: immediately hide & reset when in Passenger/Rear or exit
+      if (!showDriverHands) {
+        yokeLeftHand.visible = false;
+        yokeRightHand.visible = false;
+        throttleHand.visible = false;
+        pilotBody.visible = false;
+        leftWatchBlend = 0;
+        throttleHandHold = 0;
+        throttleGrabbed = false;
+        prevThrottleInput = throttleInput;
       } else {
-        yokeRightHand.localToWorld(_ikWristAnchor);
-      }
-      pilotBody.worldToLocal(_ikWristAnchor);
-      solveArmIK(carArmR, _ikWristAnchor);
+        const throttleChanging = throttleGrabbed || Math.abs(throttleInput - prevThrottleInput) > 0.08;
+        prevThrottleInput = throttleInput;
+        if (throttleChanging) throttleHandHold = 0.55;
+        else throttleHandHold = Math.max(0, throttleHandHold - dt);
 
-      // Subtle shift unused param silence when seated in Passenger/Rear (full body stays visible!)
-      void showDriverHands;
+        const reachingThrottle = throttleGrabbed || throttleHandHold > 0.01;
+        yokeLeftHand.visible = true;
+        yokeRightHand.visible = !reachingThrottle;
+        throttleHand.visible = reachingThrottle;
+        pilotBody.visible = true;
+        if (reachingThrottle) {
+          _rightHandWorld.set(
+            throttleLever.position.x + 0.02,
+            throttleLever.position.y + 0.165,
+            throttleLever.position.z + 0.06
+          );
+          throttleHand.position.lerp(_rightHandWorld, 1 - Math.exp(-16 * dt));
+          throttleHand.rotation.set(-0.28, 0.35, -0.08);
+        }
+
+        // Smooth left-arm mode transition: 'yoke' (gripping left horn) <-> 'watch' (raised viewing pose)
+        const leftArmMode: 'yoke' | 'watch' = watchState?.open ? 'watch' : 'yoke';
+        leftWatchBlend = THREE.MathUtils.damp(leftWatchBlend, leftArmMode === 'watch' ? 1 : 0, 8.5, dt);
+        leftGripMesh.visible = leftWatchBlend < 0.45;
+        leftWatchMesh.visible = leftWatchBlend >= 0.45;
+
+        // Update world matrices once so yoke socket matches exact wheel rotation/tilt
+        carGroup.updateMatrixWorld(true);
+        _tmpInvMat.copy(carGroup.matrixWorld).invert();
+        _tmpWorldMat.multiplyMatrices(_tmpInvMat, yokeLeftSocket.matrixWorld);
+        _tmpWorldMat.decompose(_yokePos, _yokeQuat, _ikTarget);
+
+        _watchPos.copy(leftWatchSocket.position);
+        _watchQuat.copy(leftWatchSocket.quaternion);
+
+        yokeLeftHand.position.lerpVectors(_yokePos, _watchPos, leftWatchBlend);
+        yokeLeftHand.quaternion.slerpQuaternions(_yokeQuat, _watchQuat, leftWatchBlend);
+
+        // Live 2-bone analytical IK connecting seated torso shoulders -> elbows -> wrists
+        carGroup.updateMatrixWorld(true);
+        _ikWristAnchor.set(0, -0.004, 0.082);
+        yokeLeftHand.localToWorld(_ikWristAnchor);
+        pilotBody.worldToLocal(_ikWristAnchor);
+        solveArmIK(carArmL, _ikWristAnchor);
+
+        _ikWristAnchor.set(0, -0.004, 0.082);
+        if (reachingThrottle) {
+          throttleHand.localToWorld(_ikWristAnchor);
+        } else {
+          yokeRightHand.localToWorld(_ikWristAnchor);
+        }
+        pilotBody.worldToLocal(_ikWristAnchor);
+        solveArmIK(carArmR, _ikWristAnchor);
+      }
 
       // Interactive physical 3D center-console throttle lever + dynamic track indicator LEDs
       const targetThZ = -0.26 - smoothThrottle * 0.115 - (boosting ? 0.025 : 0);

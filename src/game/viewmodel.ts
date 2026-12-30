@@ -312,17 +312,18 @@ export function createFirstPersonViewModel(
     const runLRY = -0.30 + lPump * 0.18 * swingAmp;
     const runLRZ = 0.16 + Math.max(0, lPump) * 0.18 * swingAmp;
 
-    // Active wrist-cast hologram pose: forearm rises ~40° from lower-left sleeve with relaxed cupped fingers,
-    // watch bezel facing upward toward the hologram cone (well clear of the bottom dock).
+    // Active wrist-cast hologram pose: wrist watch sits centered right below the hologram bottom-edge,
+    // dorsal watch screen facing cleanly upward into the hologram cone and tilted toward the player eye.
+    leftMount.rotation.order = 'YXZ';
     leftMount.position.set(
-      THREE.MathUtils.lerp(runLX, -0.072, watchLift),
-      THREE.MathUtils.lerp(runLY, -0.222, watchLift),
-      THREE.MathUtils.lerp(runLZ, -0.455, watchLift)
+      THREE.MathUtils.lerp(runLX, 0.062, watchLift),
+      THREE.MathUtils.lerp(runLY, -0.258, watchLift),
+      THREE.MathUtils.lerp(runLZ, -0.495, watchLift)
     );
     leftMount.rotation.set(
-      THREE.MathUtils.lerp(runLRX, 0.48, watchLift),
-      THREE.MathUtils.lerp(runLRY, -1.04, watchLift),
-      THREE.MathUtils.lerp(runLRZ, 0.16, watchLift)
+      THREE.MathUtils.lerp(runLRX, 0.06, watchLift),
+      THREE.MathUtils.lerp(runLRY, -1.48, watchLift),
+      THREE.MathUtils.lerp(runLRZ, -0.28, watchLift)
     );
 
     // Update rear vertical ammo/charge LEDs on equipped weapon

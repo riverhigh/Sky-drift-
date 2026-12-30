@@ -373,7 +373,35 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
   bridgeLines.frustumCulled = false;
   group.add(bridgeLines);
 
-  // Small bright emitter dot anchored right on top of the watch face
+  // Small bright emitter ring + directional upward arrow anchored right above the watch face
+  const emitterMat = new THREE.MeshBasicMaterial({
+    color: 0x7dd3fc,
+    transparent: true,
+    opacity: 0.9,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const emitterDot = new THREE.Mesh(new THREE.RingGeometry(0.008, 0.015, 20), emitterMat);
+  emitterDot.rotation.x = -Math.PI * 0.42;
+  emitterDot.renderOrder = 26;
+  group.add(emitterDot);
+
+  const arrowGeo = new THREE.BufferGeometry();
+  const arrowPositions = new Float32Array(6 * 3); // 3 line segments forming an upward chevron arrow
+  arrowGeo.setAttribute('position', new THREE.BufferAttribute(arrowPositions, 3));
+  const arrowMat = new THREE.LineBasicMaterial({
+    color: 0x7dd3fc,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const emitterArrow = new THREE.LineSegments(arrowGeo, arrowMat);
+  emitterArrow.renderOrder = 26;
+  emitterArrow.frustumCulled = false;
+  group.add(emitterArrow);
+
   const _watchLocal = new THREE.Vector3();
   const _upY = new THREE.Vector3();
 
@@ -1028,24 +1056,25 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
     beamMat.opacity = easeY * (0.11 + Math.sin(elapsed * 4.2) * 0.02);
     bridgeLineMat.opacity = easeY * (0.52 + Math.sin(elapsed * 4.2) * 0.08);
 
+    group.updateMatrixWorld(true);
     if (watchWorldPos) {
       _watchLocal.copy(watchWorldPos);
       group.worldToLocal(_watchLocal);
     } else {
-      _watchLocal.set(-0.08, -screenH * 0.5 - 0.14, 0.05);
+      _watchLocal.set(0, -screenH * 0.5 - 0.08, 0.01);
     }
     const blX = -screenW * 0.49 + slideOffset;
     const brX = screenW * 0.49 + slideOffset;
-    const botY = -screenH * 0.50;
+    const botY = -screenH * 0.5;
     const topY = -screenH * 0.44;
-    // Slight width on watch emitter origin (simulated watch bezel strip)
-    const wxL = _watchLocal.x - 0.018;
-    const wxR = _watchLocal.x + 0.018;
+    // Match exact watch bezel width directly below the panel
+    const wxL = _watchLocal.x - 0.016;
+    const wxR = _watchLocal.x + 0.016;
     const wy = _watchLocal.y;
     const wz = _watchLocal.z;
     _upY.set(blX, botY, -0.004);
     const bp = beamPositions;
-    // Quad fan (2 front triangles + 2 subtle inner vertical fade triangles)
+    // Quad fan emerging cleanly from the watch bezel up into the hologram panel
     bp[0] = wxL; bp[1] = wy; bp[2] = wz;
     bp[3] = wxR; bp[4] = wy; bp[5] = wz;
     bp[6] = brX; bp[7] = botY; bp[8] = -0.004;
@@ -1069,6 +1098,34 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
     lp[6] = wxR; lp[7] = wy; lp[8] = wz;
     lp[9] = brX; lp[10] = botY; lp[11] = -0.004;
     (bridgeGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+
+    // Position emitter ring & subtle arrow pointing straight from watch bezel into panel bottom-center
+    emitterDot.position.set(_watchLocal.x, wy + 0.003, wz);
+    emitterMat.color.setHex(themeColor);
+    emitterMat.opacity = easeY * (0.72 + Math.sin(elapsed * 5.0) * 0.16);
+    const tipX = THREE.MathUtils.lerp(_watchLocal.x, slideOffset, 0.72);
+    const tipY = THREE.MathUtils.lerp(wy, botY, 0.72);
+    const tipZ = THREE.MathUtils.lerp(wz, -0.004, 0.72);
+    const dirX = tipX - _watchLocal.x;
+    const dirY = tipY - wy;
+    const dirLen = Math.max(0.001, Math.hypot(dirX, dirY));
+    const ux = dirX / dirLen;
+    const uy = dirY / dirLen;
+    const px = -uy * 0.012;
+    const py = ux * 0.012;
+    const ap = arrowPositions;
+    // Shaft
+    ap[0] = _watchLocal.x; ap[1] = wy + 0.004; ap[2] = wz;
+    ap[3] = tipX; ap[4] = tipY; ap[5] = tipZ;
+    // Left arrowhead wing
+    ap[6] = tipX; ap[7] = tipY; ap[8] = tipZ;
+    ap[9] = tipX - ux * 0.018 + px; ap[10] = tipY - uy * 0.018 + py; ap[11] = tipZ;
+    // Right arrowhead wing
+    ap[12] = tipX; ap[13] = tipY; ap[14] = tipZ;
+    ap[15] = tipX - ux * 0.018 - px; ap[16] = tipY - uy * 0.018 - py; ap[17] = tipZ;
+    (arrowGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    arrowMat.color.setHex(themeColor);
+    arrowMat.opacity = easeY * (0.78 + Math.sin(elapsed * 5.0) * 0.14);
 
     const sig = [
       subView,
@@ -1118,6 +1175,10 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
     beamMat.dispose();
     bridgeGeo.dispose();
     bridgeLineMat.dispose();
+    emitterDot.geometry.dispose();
+    emitterMat.dispose();
+    arrowGeo.dispose();
+    arrowMat.dispose();
   };
 
   return { group, screenMesh, raycast, hitTestPanel, swipe, update, dispose };
