@@ -48,12 +48,19 @@ interface OccupancyCell {
 }
 
 interface GroundCar {
-  mesh: THREE.Group;
+  archetype: 0 | 1 | 2; // 0 = commuter pod, 1 = sleek coupe, 2 = aero taxi/courier
+  instanceIdx: number;
   axis: 'x' | 'z';
   dir: 1 | -1;
   roadIdx: number; // index into ROAD_COORDS
   pos: THREE.Vector3;
+  baseHoverY: number;
+  phase: number;
+  yaw: number;
+  roll: number;
+  pitch: number;
   speed: number;
+  prevSpeed: number;
   baseSpeed: number;
   // Smooth quadratic intersection turn state
   turning: boolean;
@@ -128,6 +135,11 @@ const _look = new THREE.Vector3();
 const _dummy = new THREE.Object3D();
 const _turnTmp = new THREE.Vector3();
 const _turnTan = new THREE.Vector3();
+const _instDummy = new THREE.Object3D();
+_instDummy.rotation.order = 'YXZ';
+const _instCarMat = new THREE.Matrix4();
+const _instPartMat = new THREE.Matrix4();
+const _instColor = new THREE.Color();
 
 function aabbOverlap(
   aMinX: number,
@@ -384,69 +396,238 @@ function buildTrafficCar(
   return car;
 }
 
-/**
- * Distinct street-level wheeled futuristic sedan for normal ground traffic.
- * Shared geometries & materials keep frame rates high across 64 active cars.
- */
-function createGroundCarSharedAssets() {
-  return {
-    chassisGeom: new THREE.BoxGeometry(2.2, 0.72, 4.8),
-    cabinGeom: new THREE.BoxGeometry(1.86, 0.58, 2.35),
-    wheelGeom: new THREE.CylinderGeometry(0.42, 0.42, 0.3, 10).rotateZ(Math.PI * 0.5),
-    headGeom: new THREE.BoxGeometry(0.55, 0.18, 0.1),
-    tailGeom: new THREE.BoxGeometry(1.85, 0.16, 0.1),
-    canopyMat: new THREE.MeshStandardMaterial({ color: 0x0b1220, roughness: 0.1, metalness: 0.92 }),
-    wheelMat: new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.75, metalness: 0.2 }),
-    headMat: new THREE.MeshBasicMaterial({ color: 0xfef9c3, toneMapped: false }),
-    tailMat: new THREE.MeshBasicMaterial({ color: 0xf43f5e, toneMapped: false }),
-    paints: [
-      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.28, metalness: 0.72 }),
-      new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.26, metalness: 0.78 }),
-      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.32, metalness: 0.65 }),
-      new THREE.MeshStandardMaterial({ color: 0x6b2135, roughness: 0.3, metalness: 0.7 }),
-      new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.26, metalness: 0.55 }),
-      new THREE.MeshStandardMaterial({ color: 0x145348, roughness: 0.28, metalness: 0.68 }),
-    ],
-  };
+interface HoverTrafficArchetypeGeoms {
+  hull: THREE.BufferGeometry;
+  canopy: THREE.BufferGeometry;
+  pod: THREE.BufferGeometry;
+  podLeftMat: THREE.Matrix4;
+  podRightMat: THREE.Matrix4;
+  underglow: THREE.BufferGeometry;
+  headlight: THREE.BufferGeometry;
+  taillight: THREE.BufferGeometry;
+  beacon?: THREE.BufferGeometry;
+  isTaxi: boolean;
 }
 
-function spawnGroundCarMesh(
-  assets: ReturnType<typeof createGroundCarSharedAssets>,
-  paintIdx: number
-): THREE.Group {
-  const car = new THREE.Group();
-  const paint = assets.paints[paintIdx % assets.paints.length];
+interface HoverTrafficBatch {
+  hull: THREE.InstancedMesh;
+  canopy: THREE.InstancedMesh;
+  pods: THREE.InstancedMesh;
+  underglow: THREE.InstancedMesh;
+  headlight: THREE.InstancedMesh;
+  taillight: THREE.InstancedMesh;
+  beacon?: THREE.InstancedMesh;
+  podLeftMat: THREE.Matrix4;
+  podRightMat: THREE.Matrix4;
+}
 
-  const chassis = new THREE.Mesh(assets.chassisGeom, paint);
-  chassis.position.y = 0.08;
-  const cabin = new THREE.Mesh(assets.cabinGeom, assets.canopyMat);
-  cabin.position.set(0, 0.62, 0.2);
-
-  // Four planted wheels
-  const wheelCoords: [number, number][] = [
-    [-1.08, -1.5],
-    [1.08, -1.5],
-    [-1.08, 1.5],
-    [1.08, 1.5],
-  ];
-  for (const [wx, wz] of wheelCoords) {
-    const w = new THREE.Mesh(assets.wheelGeom, assets.wheelMat);
-    w.position.set(wx, -0.22, wz);
-    car.add(w);
+/**
+ * Extrudes a side-profile silhouette (shape +X = nose, shape +Y = up)
+ * and rotates it so nose faces local -Z and width is centered along X.
+ */
+function makeSideProfileHull(
+  pts: [number, number][],
+  width: number,
+  bevelSize: number,
+  bevelThickness: number
+): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    shape.lineTo(pts[i][0], pts[i][1]);
   }
+  shape.closePath();
 
-  // Twin headlights (+Z forward is handled by lookAt, -Z is nose in Three.js standard here!)
-  const hL = new THREE.Mesh(assets.headGeom, assets.headMat);
-  hL.position.set(-0.68, 0.06, -2.42);
-  const hR = new THREE.Mesh(assets.headGeom, assets.headMat);
-  hR.position.set(0.68, 0.06, -2.42);
+  const geom = new THREE.ExtrudeGeometry(shape, {
+    depth: width,
+    bevelEnabled: true,
+    bevelThickness,
+    bevelSize,
+    bevelSegments: 2,
+    curveSegments: 6,
+  });
+  geom.translate(0, 0, -width * 0.5);
+  geom.rotateY(Math.PI * 0.5);
+  geom.computeVertexNormals();
+  return geom;
+}
 
-  // Continuous rear taillight bar
-  const tail = new THREE.Mesh(assets.tailGeom, assets.tailMat);
-  tail.position.set(0, 0.1, 2.42);
+/**
+ * Three wheel-free sci-fi hover-car archetypes for street-level ground traffic:
+ * 0 = compact commuter pod, 1 = sleek coupe, 2 = aero taxi/courier.
+ * Emissives are capped with toneMapped: true so night/dusk lanes stay crisp without glare.
+ */
+function createHoverTrafficSharedAssets() {
+  const commuterPaints = [0x475569, 0x334155, 0x2a4f7c, 0x64748b, 0x7a2b3f, 0xd4d4d8, 0x1e6659];
+  const taxiPaints = [0xca8a04, 0xd97706, 0x292524, 0xeab308];
 
-  car.add(chassis, cabin, hL, hR, tail);
-  return car;
+  const makePodMat = (x: number, y: number, z: number) =>
+    new THREE.Matrix4().makeTranslation(x, y, z);
+
+  // 0. Compact Commuter Pod (chamfered rounded capsule-wedge)
+  const podArchetype: HoverTrafficArchetypeGeoms = {
+    hull: makeSideProfileHull(
+      [
+        [-1.95, 0.14],
+        [-1.72, -0.2],
+        [1.45, -0.22],
+        [1.98, -0.02],
+        [2.02, 0.18],
+        [1.35, 0.44],
+        [0.55, 0.6],
+        [-0.85, 0.62],
+        [-1.62, 0.48],
+      ],
+      1.62,
+      0.08,
+      0.14
+    ),
+    canopy: makeSideProfileHull(
+      [
+        [-1.18, 0.42],
+        [1.12, 0.36],
+        [0.46, 0.8],
+        [-0.72, 0.8],
+      ],
+      1.32,
+      0.06,
+      0.09
+    ),
+    pod: new THREE.CylinderGeometry(0.24, 0.17, 1.48, 8).rotateX(Math.PI * 0.5),
+    podLeftMat: makePodMat(-0.92, -0.06, 1.15),
+    podRightMat: makePodMat(0.92, -0.06, 1.15),
+    underglow: new THREE.BoxGeometry(1.42, 0.055, 2.75).translate(0, -0.26, 0.05),
+    headlight: new THREE.BoxGeometry(1.36, 0.09, 0.08).translate(0, 0.07, -2.06),
+    taillight: new THREE.BoxGeometry(1.56, 0.1, 0.08).translate(0, 0.18, 2.02),
+    isTaxi: false,
+  };
+
+  // 1. Sleek Coupe (low, wide fastback wedge)
+  const coupeArchetype: HoverTrafficArchetypeGeoms = {
+    hull: makeSideProfileHull(
+      [
+        [-2.42, 0.2],
+        [-2.12, -0.18],
+        [1.95, -0.22],
+        [2.52, -0.06],
+        [2.46, 0.1],
+        [1.42, 0.34],
+        [0.4, 0.44],
+        [-1.35, 0.48],
+        [-2.22, 0.4],
+      ],
+      1.82,
+      0.07,
+      0.14
+    ),
+    canopy: makeSideProfileHull(
+      [
+        [-1.65, 0.34],
+        [1.28, 0.26],
+        [0.35, 0.72],
+        [-0.88, 0.7],
+      ],
+      1.44,
+      0.06,
+      0.09
+    ),
+    pod: new THREE.CylinderGeometry(0.24, 0.16, 2.05, 8).rotateX(Math.PI * 0.5),
+    podLeftMat: makePodMat(-1.06, -0.04, 1.1),
+    podRightMat: makePodMat(1.06, -0.04, 1.1),
+    underglow: new THREE.BoxGeometry(1.66, 0.055, 3.6).translate(0, -0.25, 0.08),
+    headlight: new THREE.BoxGeometry(1.68, 0.08, 0.08).translate(0, 0.02, -2.54),
+    taillight: new THREE.BoxGeometry(1.88, 0.09, 0.08).translate(0, 0.22, 2.48),
+    isTaxi: false,
+  };
+
+  // 2. Aero Taxi / Courier (faceted shuttle wedge with roof beacon + warm amber underglow)
+  const taxiArchetype: HoverTrafficArchetypeGeoms = {
+    hull: makeSideProfileHull(
+      [
+        [-2.28, 0.16],
+        [-1.96, -0.2],
+        [1.8, -0.22],
+        [2.36, -0.02],
+        [2.32, 0.2],
+        [1.58, 0.52],
+        [0.76, 0.68],
+        [-1.45, 0.7],
+        [-2.18, 0.54],
+      ],
+      1.84,
+      0.08,
+      0.14
+    ),
+    canopy: makeSideProfileHull(
+      [
+        [-1.6, 0.48],
+        [1.46, 0.42],
+        [0.72, 0.94],
+        [-1.24, 0.96],
+      ],
+      1.5,
+      0.06,
+      0.09
+    ),
+    pod: new THREE.CylinderGeometry(0.25, 0.2, 1.92, 8).rotateX(Math.PI * 0.5),
+    podLeftMat: makePodMat(-1.06, -0.06, 0.95),
+    podRightMat: makePodMat(1.06, -0.06, 0.95),
+    underglow: new THREE.BoxGeometry(1.64, 0.06, 3.35).translate(0, -0.26, 0.05),
+    headlight: new THREE.BoxGeometry(1.58, 0.1, 0.08).translate(0, 0.1, -2.38),
+    taillight: new THREE.BoxGeometry(1.8, 0.11, 0.08).translate(0, 0.28, 2.34),
+    beacon: new THREE.BoxGeometry(0.92, 0.14, 0.34).translate(0, 1.07, -0.15),
+    isTaxi: true,
+  };
+
+  return {
+    archetypes: [podArchetype, coupeArchetype, taxiArchetype] as [
+      HoverTrafficArchetypeGeoms,
+      HoverTrafficArchetypeGeoms,
+      HoverTrafficArchetypeGeoms,
+    ],
+    commuterPaints,
+    taxiPaints,
+    hullMat: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.28, metalness: 0.72 }),
+    canopyMat: new THREE.MeshStandardMaterial({ color: 0x09101d, roughness: 0.12, metalness: 0.92 }),
+    podMat: new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.42, metalness: 0.78 }),
+    cyanGlowMat: new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 0.72,
+      roughness: 0.25,
+      metalness: 0.1,
+      toneMapped: true,
+    }),
+    amberGlowMat: new THREE.MeshStandardMaterial({
+      color: 0xfbbf24,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.75,
+      roughness: 0.25,
+      metalness: 0.1,
+      toneMapped: true,
+    }),
+    headMat: new THREE.MeshStandardMaterial({
+      color: 0xe2f5ff,
+      emissive: 0xcbe8ff,
+      emissiveIntensity: 0.65,
+      roughness: 0.2,
+      toneMapped: true,
+    }),
+    tailMat: new THREE.MeshStandardMaterial({
+      color: 0xf43f5e,
+      emissive: 0xe11d48,
+      emissiveIntensity: 0.8,
+      roughness: 0.2,
+      toneMapped: true,
+    }),
+    beaconMat: new THREE.MeshStandardMaterial({
+      color: 0xfcd34d,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.72,
+      roughness: 0.22,
+      toneMapped: true,
+    }),
+  };
 }
 
 export function buildCityWorld(
@@ -1487,10 +1668,10 @@ export function buildCityWorld(
   root.add(holoGlobeGroup);
 
   // ------------------------------------------------------------------
-  // 9. Street-Level Normal Ground Traffic (64 Wheeled Cars on Road Grid!)
-  //    Smooth intersection turning + lane spacing/queueing (zero stacking!)
+  // 9. Street-Level Hover Traffic (64 Instanced Wheel-Free Vehicles on Road Grid!)
+  //    3 streamlined archetypes + ground-effect bob + turn banking + lane headway
   // ------------------------------------------------------------------
-  const groundAssets = createGroundCarSharedAssets();
+  const groundAssets = createHoverTrafficSharedAssets();
   const groundCars: GroundCar[] = [];
   const lanePosFor = (axis: 'x' | 'z', roadIdx: number, dir: 1 | -1): number => {
     const base = roadCoords[roadIdx];
@@ -1502,35 +1683,47 @@ export function buildCityWorld(
     if (axis === 'x') return base + (dir > 0 ? STD_LANE_OFFSET : -STD_LANE_OFFSET);
     return base + (dir > 0 ? -STD_LANE_OFFSET : STD_LANE_OFFSET);
   };
+  const straightYawFor = (axis: 'x' | 'z', dir: 1 | -1): number =>
+    axis === 'x' ? (dir > 0 ? -Math.PI * 0.5 : Math.PI * 0.5) : dir > 0 ? Math.PI : 0;
 
-  const activeRoadIndices = [1, 2, 3, 4, 5, 6, 7, 8, 9]; // [-592..+592] well inside core!
-  const GROUND_CAR_Y = 0.65;
+  const activeRoadIndices = [1, 2, 3, 4, 5, 6, 7, 8, 9]; // [-592..+592] strictly on road lanes, clear of SAFE-01
   const totalGroundCars = 64;
+  const archetypeCounts: [number, number, number] = [0, 0, 0];
 
   for (let i = 0; i < totalGroundCars; i++) {
+    const archetype = (i % 3) as 0 | 1 | 2;
+    const instanceIdx = archetypeCounts[archetype]++;
     const axis: 'x' | 'z' = i % 2 === 0 ? 'x' : 'z';
-    const dir: 1 | -1 = (Math.floor(i / 2) % 2 === 0) ? 1 : -1;
+    const dir: 1 | -1 = Math.floor(i / 2) % 2 === 0 ? 1 : -1;
     const roadIdx = activeRoadIndices[i % activeRoadIndices.length];
     const laneCoord = lanePosFor(axis, roadIdx, dir);
     const along = -560 + ((i * 173) % 1120);
+    // Center height yields ~0.56m–0.86m clear ground-effect gap under hull bottom (-0.22 local)
+    const baseHoverY = 0.78 + rng() * 0.3;
+    const phase = rng() * Math.PI * 2;
+    const yaw = straightYawFor(axis, dir);
+    const initSpeed = 14 + rng() * 6;
 
     const pos = new THREE.Vector3(
       axis === 'x' ? along : laneCoord,
-      GROUND_CAR_Y,
+      baseHoverY,
       axis === 'z' ? along : laneCoord
     );
-    const mesh = spawnGroundCarMesh(groundAssets, i);
-    mesh.position.copy(pos);
-    mesh.rotation.y = axis === 'x' ? (dir > 0 ? -Math.PI * 0.5 : Math.PI * 0.5) : dir > 0 ? Math.PI : 0;
-    root.add(mesh);
 
     groundCars.push({
-      mesh,
+      archetype,
+      instanceIdx,
       axis,
       dir,
       roadIdx,
       pos,
-      speed: 14 + rng() * 6,
+      baseHoverY,
+      phase,
+      yaw,
+      roll: 0,
+      pitch: 0,
+      speed: initSpeed,
+      prevSpeed: initSpeed,
       baseSpeed: 14 + rng() * 7,
       turning: false,
       turnT: 0,
@@ -1545,13 +1738,93 @@ export function buildCityWorld(
     });
   }
 
-  const updateGroundTraffic = (dt: number) => {
+  const makeInst = (geom: THREE.BufferGeometry, mat: THREE.Material, count: number): THREE.InstancedMesh => {
+    const inst = new THREE.InstancedMesh(geom, mat, count);
+    inst.frustumCulled = false;
+    inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    root.add(inst);
+    return inst;
+  };
+
+  const hoverBatches: HoverTrafficBatch[] = groundAssets.archetypes.map((arch, idx) => {
+    const count = archetypeCounts[idx];
+    const batch: HoverTrafficBatch = {
+      hull: makeInst(arch.hull, groundAssets.hullMat, count),
+      canopy: makeInst(arch.canopy, groundAssets.canopyMat, count),
+      pods: makeInst(arch.pod, groundAssets.podMat, count * 2),
+      underglow: makeInst(
+        arch.underglow,
+        arch.isTaxi ? groundAssets.amberGlowMat : groundAssets.cyanGlowMat,
+        count
+      ),
+      headlight: makeInst(arch.headlight, groundAssets.headMat, count),
+      taillight: makeInst(arch.taillight, groundAssets.tailMat, count),
+      beacon: arch.beacon ? makeInst(arch.beacon, groundAssets.beaconMat, count) : undefined,
+      podLeftMat: arch.podLeftMat,
+      podRightMat: arch.podRightMat,
+    };
+    const palette = arch.isTaxi ? groundAssets.taxiPaints : groundAssets.commuterPaints;
+    for (let k = 0; k < count; k++) {
+      _instColor.setHex(palette[(k + idx * 2) % palette.length]);
+      batch.hull.setColorAt(k, _instColor);
+    }
+    if (batch.hull.instanceColor) {
+      batch.hull.instanceColor.needsUpdate = true;
+    }
+    return batch;
+  });
+
+  const writeGroundCarInstance = (c: GroundCar) => {
+    const batch = hoverBatches[c.archetype];
+    const idx = c.instanceIdx;
+    _instDummy.position.set(c.pos.x, c.pos.y, c.pos.z);
+    _instDummy.rotation.set(c.pitch, c.yaw, c.roll);
+    _instDummy.scale.set(1, 1, 1);
+    _instDummy.updateMatrix();
+    _instCarMat.copy(_instDummy.matrix);
+
+    batch.hull.setMatrixAt(idx, _instCarMat);
+    batch.canopy.setMatrixAt(idx, _instCarMat);
+    batch.underglow.setMatrixAt(idx, _instCarMat);
+    batch.headlight.setMatrixAt(idx, _instCarMat);
+    batch.taillight.setMatrixAt(idx, _instCarMat);
+    if (batch.beacon) {
+      batch.beacon.setMatrixAt(idx, _instCarMat);
+    }
+
+    _instPartMat.multiplyMatrices(_instCarMat, batch.podLeftMat);
+    batch.pods.setMatrixAt(idx * 2, _instPartMat);
+    _instPartMat.multiplyMatrices(_instCarMat, batch.podRightMat);
+    batch.pods.setMatrixAt(idx * 2 + 1, _instPartMat);
+  };
+
+  const flushHoverBatches = () => {
+    for (let b = 0; b < hoverBatches.length; b++) {
+      const batch = hoverBatches[b];
+      batch.hull.instanceMatrix.needsUpdate = true;
+      batch.canopy.instanceMatrix.needsUpdate = true;
+      batch.pods.instanceMatrix.needsUpdate = true;
+      batch.underglow.instanceMatrix.needsUpdate = true;
+      batch.headlight.instanceMatrix.needsUpdate = true;
+      batch.taillight.instanceMatrix.needsUpdate = true;
+      if (batch.beacon) batch.beacon.instanceMatrix.needsUpdate = true;
+    }
+  };
+
+  for (let i = 0; i < groundCars.length; i++) {
+    writeGroundCarInstance(groundCars[i]);
+  }
+  flushHoverBatches();
+
+  const updateGroundTraffic = (dt: number, elapsed: number) => {
     const minLimit = roadCoords[1] - 40;
     const maxLimit = roadCoords[roadCoords.length - 2] + 40;
     const safeClear = 13.0; // Intersection clearance radius for smooth curb-free turns
 
     for (let i = 0; i < groundCars.length; i++) {
       const c = groundCars[i];
+      const hoverY = Math.max(0.45, c.baseHoverY + Math.sin(elapsed * 2.4 + c.phase) * 0.08);
+      c.prevSpeed = c.speed;
 
       if (c.turning) {
         c.turnT += dt / c.turnDuration;
@@ -1560,10 +1833,11 @@ export function buildCityWorld(
           c.axis = c.nextAxis;
           c.dir = c.nextDir;
           c.roadIdx = c.nextRoadIdx;
-          c.pos.copy(c.turnP2);
-          c.mesh.position.copy(c.pos);
-          c.mesh.rotation.y =
-            c.axis === 'x' ? (c.dir > 0 ? -Math.PI * 0.5 : Math.PI * 0.5) : c.dir > 0 ? Math.PI : 0;
+          c.pos.set(c.turnP2.x, hoverY, c.turnP2.z);
+          c.yaw = straightYawFor(c.axis, c.dir);
+          c.roll = THREE.MathUtils.damp(c.roll, 0, 5.5, dt);
+          c.pitch = THREE.MathUtils.damp(c.pitch, 0, 5.0, dt);
+          writeGroundCarInstance(c);
           continue;
         }
         const t = c.turnT;
@@ -1579,15 +1853,21 @@ export function buildCityWorld(
           .addScaledVector(c.turnP0, -2 * inv)
           .addScaledVector(c.turnP2, 2 * t)
           .addScaledVector(c.turnP1, -2 * t);
-        c.pos.copy(_turnTmp);
-        c.mesh.position.copy(c.pos);
+        c.pos.set(_turnTmp.x, hoverY, _turnTmp.z);
         if (_turnTan.lengthSq() > 1e-4) {
-          c.mesh.rotation.y = Math.atan2(-_turnTan.x, -_turnTan.z);
+          const targetYaw = Math.atan2(-_turnTan.x, -_turnTan.z);
+          const dyaw = Math.atan2(Math.sin(targetYaw - c.yaw), Math.cos(targetYaw - c.yaw));
+          const yawRate = dt > 1e-4 ? dyaw / dt : 0;
+          c.yaw = targetYaw;
+          const targetRoll = THREE.MathUtils.clamp(yawRate * 0.22, -0.17, 0.17);
+          c.roll = THREE.MathUtils.damp(c.roll, targetRoll, 7.5, dt);
         }
+        c.pitch = THREE.MathUtils.damp(c.pitch, -0.015, 4.5, dt);
+        writeGroundCarInstance(c);
         continue;
       }
 
-      // Simple headway / queueing check so ground cars never stack inside one another
+      // Headway / queueing check so hover-cars never stack inside one another
       let blocked = false;
       const fx = c.axis === 'x' ? c.dir : 0;
       const fz = c.axis === 'z' ? c.dir : 0;
@@ -1612,6 +1892,7 @@ export function buildCityWorld(
       const moveDist = c.speed * dt;
       c.pos.x += fx * moveDist;
       c.pos.z += fz * moveDist;
+      c.pos.y = hoverY;
 
       // Wrap seamlessly at outer boulevard bounds
       if (c.pos.x > maxLimit) {
@@ -1639,22 +1920,22 @@ export function buildCityWorld(
           if (c.lastCrossKey === key) break;
           c.lastCrossKey = key;
 
-          // 35% chance to turn smoothly at an intersection (stays inside road asphalt!)
+          // 35% chance to turn smoothly at an intersection (stays strictly inside road asphalt)
           if (rng() < 0.35 && !blocked) {
             const nextAxis: 'x' | 'z' = c.axis === 'x' ? 'z' : 'x';
             const nextDir: 1 | -1 = rng() > 0.5 ? 1 : -1;
             const nextLane = lanePosFor(nextAxis, rIdx, nextDir);
 
-            c.turnP0.copy(c.pos);
+            c.turnP0.set(c.pos.x, c.baseHoverY, c.pos.z);
             c.turnP1.set(
               c.axis === 'x' ? nextLane : c.pos.x,
-              GROUND_CAR_Y,
+              c.baseHoverY,
               c.axis === 'z' ? nextLane : c.pos.z
             );
-            const exitOffset = nextAxis === 'x' ? nextDir * (safeClear + 6) : nextDir * (safeClear + 6);
+            const exitOffset = nextDir * (safeClear + 6);
             c.turnP2.set(
               nextAxis === 'x' ? crossVal + exitOffset : nextLane,
-              GROUND_CAR_Y,
+              c.baseHoverY,
               nextAxis === 'z' ? crossVal + exitOffset : nextLane
             );
             const arcDist = c.turnP0.distanceTo(c.turnP1) + c.turnP1.distanceTo(c.turnP2);
@@ -1669,9 +1950,15 @@ export function buildCityWorld(
         }
       }
 
-      c.mesh.position.copy(c.pos);
-      c.mesh.rotation.y = c.axis === 'x' ? (c.dir > 0 ? -Math.PI * 0.5 : Math.PI * 0.5) : c.dir > 0 ? Math.PI : 0;
+      const accel = (c.speed - c.prevSpeed) / Math.max(dt, 0.016);
+      const targetPitch = THREE.MathUtils.clamp(-accel * 0.0022, -0.04, 0.03);
+      c.yaw = straightYawFor(c.axis, c.dir);
+      c.roll = THREE.MathUtils.damp(c.roll, 0, 5.5, dt);
+      c.pitch = THREE.MathUtils.damp(c.pitch, targetPitch, 4.5, dt);
+      writeGroundCarInstance(c);
     }
+
+    flushHoverBatches();
   };
 
   // ------------------------------------------------------------------
@@ -2011,7 +2298,7 @@ export function buildCityWorld(
     holoGlobeGroup.rotation.y = elapsed * 0.24;
     holoRing.rotation.z = elapsed * 0.35;
     updateTraffic(dt);
-    updateGroundTraffic(dt);
+    updateGroundTraffic(dt, elapsed);
 
     for (let i = 0; i < cloudPlanes.length; i++) {
       const cp = cloudPlanes[i];

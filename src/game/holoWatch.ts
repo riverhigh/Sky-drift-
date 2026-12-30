@@ -552,12 +552,10 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
 
     if (subView === 'home' && activePage === 0) {
       const colW = 212;
-      const rowH = 126;
       const gx0 = 32;
       const gx1 = 268;
-      const gy0 = 136;
-      const gy1 = 280;
-      const gy2 = 424;
+      const gy0 = 148;
+      const row0H = 152;
 
       // 1. NAV / AUTO
       const navSub = state.autopilotActive
@@ -567,7 +565,7 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
         gx0,
         gy0,
         colW,
-        rowH,
+        row0H,
         'NAV / AUTO',
         navSub,
         state.autopilotActive ? '#fbbf24' : theme.primary,
@@ -597,7 +595,7 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
         gx1,
         gy0,
         colW,
-        rowH,
+        row0H,
         summonTitle,
         summonSub,
         state.summonStatus !== 'idle' ? '#34d399' : theme.secondary,
@@ -606,12 +604,12 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
         !state.onFoot && state.summonStatus === 'idle'
       );
 
-      // 3. MISSIONS
+      // 3. MISSIONS (full-width hero tile)
       drawTile(
         gx0,
-        gy1,
-        colW,
-        rowH,
+        322,
+        448,
+        134,
         'MISSIONS',
         'COURIER RUN',
         '#fbbf24',
@@ -619,64 +617,32 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
         { type: 'startMission', kind: 'courier' }
       );
 
-      // 4. GARAGE
-      drawTile(
-        gx1,
-        gy1,
-        colW,
-        rowH,
-        'GARAGE',
-        'FLEET & TAXI',
-        '#38bdf8',
-        'rgba(15, 23, 42, 0.72)',
-        { type: 'openGarage' }
-      );
-
-      // 5. WARDROBE
-      drawTile(
-        gx0,
-        gy2,
-        colW,
-        rowH,
-        'WARDROBE',
-        'SUIT · ARMS · TECH',
-        '#22d3ee',
-        'rgba(15, 23, 42, 0.72)',
-        { type: 'openWardrobe' }
-      );
-
-      // 6. AUDIO
-      drawTile(
-        gx1,
-        gy2,
-        colW,
-        rowH,
-        state.muted ? 'AUDIO OFF' : 'AUDIO ON',
-        'TAP TO TOGGLE',
-        state.muted ? '#fb7185' : '#34d399',
-        'rgba(15, 23, 42, 0.72)',
-        { type: 'toggleMute' }
-      );
-
-      // Bottom quick strip
-      const stripY = 568;
-      const bw = 142;
-      const drawMini = (x: number, label: string, col: string, action: WatchAction) => {
-        roundRectPath(x, stripY, bw, 40, 10);
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      // Quick mission & taxi row
+      const quickY = 478;
+      const quickH = 112;
+      const qw = 140;
+      const drawQuick = (x: number, title: string, sub: string, col: string, action: WatchAction) => {
+        roundRectPath(x, quickY, qw, quickH, 16);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
         ctx.fill();
         ctx.strokeStyle = col;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 3;
         ctx.stroke();
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = '700 14px Oxanium, system-ui, sans-serif';
+
         ctx.textAlign = 'center';
-        ctx.fillText(label, x + bw * 0.5, stripY + 20);
-        hitRects.push({ x0: x, y0: stripY, x1: x + bw, y1: stripY + 40, action });
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '700 19px Oxanium, system-ui, sans-serif';
+        ctx.fillText(title, x + qw * 0.5, quickY + quickH * 0.42);
+        ctx.fillStyle = col;
+        ctx.font = '600 13px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText(sub, x + qw * 0.5, quickY + quickH * 0.69);
+
+        hitRects.push({ x0: x, y0: quickY, x1: x + qw, y1: quickY + quickH, action });
       };
-      drawMini(32, 'DASH RUN', '#fbbf24', { type: 'startMission', kind: 'checkpoint' });
-      drawMini(185, 'TAXI DUTY', '#34d399', { type: 'startMission', kind: 'taxi' });
-      drawMini(338, 'CALL TAXI', '#38bdf8', { type: 'callTaxi' });
+      drawQuick(32, 'DASH RUN', 'RINGS', '#fbbf24', { type: 'startMission', kind: 'checkpoint' });
+      drawQuick(186, 'TAXI DUTY', 'PICKUP', '#34d399', { type: 'startMission', kind: 'taxi' });
+      drawQuick(340, 'CALL TAXI', 'RIDE', '#38bdf8', { type: 'callTaxi' });
     } else if (subView === 'home' && activePage === 1) {
       // PAGE 2: SHIP & BASE QUICK CONTROLS (natural day/weather cycle — zero manual overrides!)
       ctx.textAlign = 'left';
