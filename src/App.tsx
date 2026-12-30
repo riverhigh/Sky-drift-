@@ -3,8 +3,10 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Backpack,
   Car,
   Crosshair,
+  Droplets,
   Eye,
   Flag,
   FolderOpen,
@@ -19,6 +21,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Trash2,
+  Utensils,
   Volume2,
   VolumeX,
   Wind,
@@ -36,7 +39,11 @@ import { WardrobeModal } from './components/WardrobeModal';
 import { NavModal } from './components/NavModal';
 import { DeskPcOverlay } from './components/DeskPcOverlay';
 import { CitySpotModal } from './components/CitySpotModal';
+import { BagFridgeModal } from './components/BagFridgeModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import type { CitySpotInfo } from './game/citySpots';
+import { createDefaultBag, createDefaultFridge } from './game/inventory';
 
 const INITIAL_HUD: HudSnapshot = {
   mode: 'title',
@@ -103,6 +110,7 @@ const INITIAL_HUD: HudSnapshot = {
   nearTerminal: false,
   nearWardrobe: false,
   nearBed: false,
+  nearFridge: false,
   nearElevator: false,
   elevatorFloor: 'penthouse',
   elevatorState: 'idle_ph',
@@ -153,10 +161,21 @@ const INITIAL_HUD: HudSnapshot = {
   pcUptimeSec: 0,
   pcGpuLoad: 0,
   pcLogs: [],
+  pcDifficulty: 1.15,
+  pcCoolantWear: 0,
+  pcPowerCostPerMin: 0,
+  pcHeatSpikeActive: false,
+  pcOverheatCount: 0,
+  pcBlocksSolved: 0,
+  pcHashChallenge: null,
   bankBalance: 0,
   bankInterestAccrued: 0,
   nearSpot: null,
   sprintBuffSec: 0,
+  hunger: 88,
+  thirst: 86,
+  bagSlots: createDefaultBag(),
+  fridgeSlots: createDefaultFridge(),
 };
 
 function formatTime(sec: number): string {
@@ -207,6 +226,7 @@ export default function App() {
   const [navOpen, setNavOpen] = useState(false);
   const [taxiMenuOpen, setTaxiMenuOpen] = useState(false);
   const [activeSpot, setActiveSpot] = useState<CitySpotInfo | null>(null);
+  const [bagMode, setBagMode] = useState<'closed' | 'bag' | 'fridge'>('closed');
   const [titlePanel, setTitlePanel] = useState<'main' | 'new' | 'load'>('main');
   const [confirmOverwriteSlot, setConfirmOverwriteSlot] = useState<(1 | 2 | 3) | null>(null);
   const [isTouch, setIsTouch] = useState(false);
@@ -248,6 +268,8 @@ export default function App() {
         setNavOpen(false);
         setTaxiMenuOpen(false);
         setActiveSpot(null);
+        setBagMode('closed');
+        engineRef.current?.setFridgeOpen(false);
         setActiveSheet('none');
       }
     };
@@ -260,11 +282,28 @@ export default function App() {
     };
   }, []);
 
-  // Contextual [E] shortcut for Desk PC & Tech Wardrobe when standing nearby
+  // Contextual [E] shortcut for Desk PC, Tech Wardrobe, Smart Fridge & City Spots; [B] for Player Bag
   useEffect(() => {
     const onInteractKey = (e: KeyboardEvent) => {
-      if (e.code !== 'KeyE' || hud.mode !== 'onfoot' || hud.wakingUp || hud.pcFocused) return;
-      if (hud.nearWardrobe) {
+      if (hud.mode === 'title' || hud.wakingUp || hud.pcFocused) return;
+      if (e.code === 'KeyB') {
+        setBagMode((cur) => {
+          const next = cur === 'closed' ? 'bag' : 'closed';
+          if (next === 'closed') engineRef.current?.setFridgeOpen(false);
+          return next;
+        });
+        setActiveSheet('none');
+        return;
+      }
+      if (e.code !== 'KeyE' || hud.mode !== 'onfoot') return;
+      if (hud.nearFridge) {
+        setActiveSheet('none');
+        setBagMode((cur) => {
+          const next = cur === 'fridge' ? 'closed' : 'fridge';
+          engineRef.current?.setFridgeOpen(next === 'fridge');
+          return next;
+        });
+      } else if (hud.nearWardrobe) {
         setWardrobeOpen(true);
         setActiveSheet('none');
       } else if (hud.nearTerminal) {
@@ -277,7 +316,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onInteractKey);
     return () => window.removeEventListener('keydown', onInteractKey);
-  }, [hud.mode, hud.nearTerminal, hud.nearWardrobe, hud.nearSpot, hud.wakingUp, hud.pcFocused]);
+  }, [hud.mode, hud.nearTerminal, hud.nearWardrobe, hud.nearFridge, hud.nearSpot, hud.wakingUp, hud.pcFocused]);
 
   const getMinimapData = useCallback((): MinimapData | null => {
     return engineRef.current ? engineRef.current.getMinimapData() : null;
@@ -298,7 +337,8 @@ export default function App() {
         ? 'Phantom-GT'
         : 'Spectre V1';
 
-  const anyModalOpen = terminalOpen || wardrobeOpen || navOpen || taxiMenuOpen || activeSpot !== null || hud.pcFocused;
+  const anyModalOpen =
+    terminalOpen || wardrobeOpen || navOpen || taxiMenuOpen || activeSpot !== null || bagMode !== 'closed' || hud.pcFocused;
   const isDriver = hud.mode === 'playing' && hud.seat === 'driver';
   const isPassenger = hud.mode === 'playing' && hud.seat !== 'driver';
 
@@ -392,6 +432,7 @@ export default function App() {
                     </span>
                   )}
                 </button>
+                <PWAInstallButton />
               </div>
             ) : (
               <div className="pointer-events-auto w-[min(460px,92vw)] rounded-xl bg-slate-950/92 border border-white/20 p-4 space-y-3 shadow-2xl">
@@ -664,6 +705,30 @@ export default function App() {
                 )}
               </div>
 
+              {/* Quiet Hunger & Thirst Vitals */}
+              <div className="flex items-center gap-3 text-[10px] font-display tabular-nums pt-0.5">
+                <div className="flex items-center gap-1">
+                  <Utensils className={`w-3 h-3 ${hud.hunger < 25 ? 'text-rose-400 animate-pulse' : 'text-amber-300/90'}`} />
+                  <div className="w-12 h-1.5 rounded-full bg-slate-950/70 overflow-hidden border border-white/10">
+                    <div
+                      className={`h-full transition-all ${hud.hunger < 25 ? 'bg-rose-500' : 'bg-amber-400'}`}
+                      style={{ width: `${Math.max(0, Math.min(100, hud.hunger))}%` }}
+                    />
+                  </div>
+                  <span className={hud.hunger < 25 ? 'text-rose-300 font-bold' : 'text-amber-100/85'}>{hud.hunger}%</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <Droplets className={`w-3 h-3 ${hud.thirst < 25 ? 'text-rose-400 animate-pulse' : 'text-sky-300/90'}`} />
+                  <div className="w-12 h-1.5 rounded-full bg-slate-950/70 overflow-hidden border border-white/10">
+                    <div
+                      className={`h-full transition-all ${hud.thirst < 25 ? 'bg-rose-500' : 'bg-sky-400'}`}
+                      style={{ width: `${Math.max(0, Math.min(100, hud.thirst))}%` }}
+                    />
+                  </div>
+                  <span className={hud.thirst < 25 ? 'text-rose-300 font-bold' : 'text-sky-100/85'}>{hud.thirst}%</span>
+                </div>
+              </div>
+
               {/* Active Mode / Vehicle Line */}
               <div className="text-xs font-medium text-white/95 truncate">
                 {hud.mode === 'onfoot'
@@ -846,6 +911,20 @@ export default function App() {
                   </button>
                 )}
 
+                {hud.mode === 'onfoot' && hud.nearFridge && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveSheet('none');
+                      setBagMode('fridge');
+                      engineRef.current?.setFridgeOpen(true);
+                    }}
+                    className="font-display px-4 py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                  >
+                    OPEN FRIDGE [E/TAP]
+                  </button>
+                )}
+
                 {hud.mode === 'onfoot' && hud.nearTerminal && (
                   <button
                     type="button"
@@ -979,6 +1058,8 @@ export default function App() {
               onSelectApp={(app) => engineRef.current?.setDeskPcApp(app)}
               onSetThrottle={(mode) => engineRef.current?.setDeskPcThrottle(mode)}
               onToggleCooling={() => engineRef.current?.toggleDeskPcCooling()}
+              onFlushCoolant={() => engineRef.current?.flushDeskPcCoolant()}
+              onSolveHash={(choice) => engineRef.current?.solveDeskPcHash(choice)}
               onClaimCredits={() => engineRef.current?.claimDeskPcCredits()}
               onOpenGarage={() => {
                 engineRef.current?.stepBackFromDeskPc();
@@ -996,9 +1077,30 @@ export default function App() {
               bankInterestAccrued={hud.bankInterestAccrued}
               onClose={() => setActiveSpot(null)}
               onBuyItem={(item) => engineRef.current?.buyCitySpotItem(item)}
+              onBuyToBag={(item) => engineRef.current?.buyCitySpotItemToBag(item)}
               onBankDeposit={(amt) => engineRef.current?.bankDeposit(amt)}
               onBankWithdraw={(amt) => engineRef.current?.bankWithdraw(amt)}
               onClaimInterest={() => engineRef.current?.claimBankInterest()}
+            />
+          )}
+
+          {/* Player Bag (5x4) & Penthouse Smart Fridge (4x4) Row × Column Grid Modal */}
+          {bagMode !== 'closed' && (
+            <BagFridgeModal
+              mode={bagMode}
+              bagSlots={hud.bagSlots}
+              fridgeSlots={hud.fridgeSlots}
+              hunger={hud.hunger}
+              thirst={hud.thirst}
+              credits={hud.credits}
+              onClose={() => {
+                setBagMode('closed');
+                engineRef.current?.setFridgeOpen(false);
+              }}
+              onConsume={(grid, idx) => engineRef.current?.consumeInventoryItem(grid, idx)}
+              onTransfer={(from, idx, qty) => engineRef.current?.transferInventoryItem(from, idx, qty)}
+              onMoveOrSwap={(grid, fromIdx, toIdx) => engineRef.current?.moveOrSwapInventorySlot(grid, fromIdx, toIdx)}
+              onDrop={(grid, idx) => engineRef.current?.dropInventoryItem(grid, idx)}
             />
           )}
 
@@ -1021,6 +1123,18 @@ export default function App() {
           {/* On-Foot Watch Toggle & Blaster Energy Cell Readout (bottom-right above bar — keeps left WALK joystick clear!) */}
           {hud.mode === 'onfoot' && !anyModalOpen && !hud.wakingUp && (
             <div className="fixed right-3 sm:right-5 bottom-[74px] z-20 flex flex-col items-end gap-1.5 pointer-events-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSheet('none');
+                  setBagMode('bag');
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border bg-slate-950/85 border-emerald-400/45 text-emerald-200 hover:bg-slate-900 text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap"
+                aria-label="Open Player Bag"
+              >
+                <Backpack className="w-3 h-3" />
+                <span>BAG [B]</span>
+              </button>
               <button
                 type="button"
                 onClick={() => engineRef.current?.toggleWatch()}
@@ -1414,14 +1528,17 @@ export default function App() {
                     Slot {hud.activeSlot}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveSheet('none')}
-                  className="text-slate-400 hover:text-white cursor-pointer"
-                  aria-label="Close menu"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-2">
+                  <PWAInstallButton compact />
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet('none')}
+                    className="text-slate-400 hover:text-white cursor-pointer"
+                    aria-label="Close menu"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               {hud.mode === 'playing' && (
@@ -1637,6 +1754,7 @@ export default function App() {
           </div>
         </>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

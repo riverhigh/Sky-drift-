@@ -8,6 +8,7 @@ interface CitySpotModalProps {
   bankInterestAccrued: number;
   onClose: () => void;
   onBuyItem: (item: CitySpotItem) => void;
+  onBuyToBag?: (item: CitySpotItem) => void;
   onBankDeposit: (amount: number) => void;
   onBankWithdraw: (amount: number) => void;
   onClaimInterest: () => void;
@@ -20,6 +21,7 @@ export function CitySpotModal({
   bankInterestAccrued,
   onClose,
   onBuyItem,
+  onBuyToBag,
   onBankDeposit,
   onBankWithdraw,
   onClaimInterest,
@@ -186,18 +188,31 @@ export function CitySpotModal({
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5">{item.desc}</div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={!affordable}
-                    onClick={() => onBuyItem(item)}
-                    className="px-3 py-2 rounded-lg font-display text-xs font-bold shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                    style={{
-                      backgroundColor: affordable ? spot.accentCss : '#1e293b',
-                      color: affordable ? '#020617' : '#64748b',
-                    }}
-                  >
-                    {item.price} CR
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onBuyToBag && (
+                      <button
+                        type="button"
+                        disabled={!affordable}
+                        onClick={() => onBuyToBag(item)}
+                        className="px-2.5 py-2 rounded-lg font-display text-[11px] font-bold border border-emerald-400/50 bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-200 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                        title={`Buy ${item.name} and store in bag`}
+                      >
+                        +BAG
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!affordable}
+                      onClick={() => onBuyItem(item)}
+                      className="px-3 py-2 rounded-lg font-display text-xs font-bold shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                      style={{
+                        backgroundColor: affordable ? spot.accentCss : '#1e293b',
+                        color: affordable ? '#020617' : '#64748b',
+                      }}
+                    >
+                      {item.price} CR
+                    </button>
+                  </div>
                 </div>
               );
             })}

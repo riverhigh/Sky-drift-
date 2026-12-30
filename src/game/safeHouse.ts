@@ -28,6 +28,7 @@ export interface SafeHouseRig {
   terminalPos: THREE.Vector3;
   bedPos: THREE.Vector3;
   wardrobePos: THREE.Vector3;
+  fridgePos: THREE.Vector3;
   elevatorCenter: THREE.Vector3;
   walkBounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   getFloorHeight: (x: number, z: number, currentY: number) => number;
@@ -49,6 +50,8 @@ export interface SafeHouseRig {
     equippedSuit: SuitTierId,
     ownedTechModules: TechModuleId[]
   ) => void;
+  setFridgeOpen: (open: boolean) => void;
+  syncFridgeItems: (count: number) => void;
   update: (
     dt: number,
     elapsed: number,
@@ -61,6 +64,7 @@ export interface SafeHouseRig {
     nearTerminal: boolean;
     nearWardrobe: boolean;
     nearBed: boolean;
+    nearFridge: boolean;
     nearElevator: boolean;
     elevatorFloor: 'penthouse' | 'ground';
     elevatorState: ElevatorState;
@@ -851,60 +855,24 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   addIndoorTree(81.6, roofY + 0.24, 108.4, 1.05);
   addIndoorTree(103.8, roofY + 0.24, 83.2, 0.85);
 
-  // Interactive Powered Desk PC Workstation inside AEGIS SAFE-01
-  const terminalPos = new THREE.Vector3(97.8, roofY + 0.24, 84.2);
-  const desk = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.25, 1.8), obsidianMat);
-  desk.position.set(terminalPos.x, roofY + 0.82, terminalPos.z);
-  const deskTopTrim = new THREE.Mesh(new THREE.BoxGeometry(4.52, 0.08, 1.92), slateFloorMat);
-  deskTopTrim.position.set(terminalPos.x, roofY + 1.47, terminalPos.z);
-
-  // Monitor housing + dynamic CanvasTexture screen
-  const monHousing = new THREE.Mesh(new THREE.BoxGeometry(3.82, 1.86, 0.16), obsidianMat);
-  monHousing.position.set(terminalPos.x - 0.12, roofY + 2.55, terminalPos.z + 0.02);
-  const monStand = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.22), trussMat);
-  monStand.position.set(terminalPos.x - 0.12, roofY + 1.68, terminalPos.z - 0.04);
-  const termTex = makeMonitorTexture('SAFE - 01', 'STANDBY', '#34d399');
-  disposables.push(termTex);
-  const pcScreenMat = new THREE.MeshBasicMaterial({ map: termTex, side: THREE.FrontSide, toneMapped: true });
-  const termScreen = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 1.65), pcScreenMat);
-  termScreen.position.set(terminalPos.x - 0.12, roofY + 2.55, terminalPos.z + 0.12);
-
-  // Sculpted PC tower + glowing physical power switch button
-  const pcTower = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.34, 1.12), obsidianMat);
-  pcTower.position.set(terminalPos.x + 1.82, roofY + 2.16, terminalPos.z - 0.06);
-  const pcTowerLedMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 0.7,
-    roughness: 0.3,
-    toneMapped: true,
-  });
-  const pcTowerStrip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.96, 0.04), pcTowerLedMat);
-  pcTowerStrip.position.set(terminalPos.x + 1.82, roofY + 2.12, terminalPos.z + 0.51);
-  const pcPowerMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 0.85,
-    roughness: 0.28,
-    toneMapped: true,
-  });
-  const pcPowerBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.06, 16), pcPowerMat);
-  pcPowerBtn.rotation.x = Math.PI * 0.5;
-  pcPowerBtn.position.set(terminalPos.x + 1.82, roofY + 2.66, terminalPos.z + 0.51);
-
-  // Keyboard & mouse accents on desk surface
-  const pcKb = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.05, 0.42), trussMat);
-  pcKb.position.set(terminalPos.x - 0.2, roofY + 1.53, terminalPos.z + 0.58);
-  const pcMouse = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.05, 0.3), trussMat);
-  pcMouse.position.set(terminalPos.x + 0.74, roofY + 1.53, terminalPos.z + 0.58);
-
-  const pcFocusEyePos = new THREE.Vector3(terminalPos.x - 0.12, roofY + 2.55, terminalPos.z + 3.05);
-  const pcFocusLookPos = new THREE.Vector3(terminalPos.x - 0.12, roofY + 2.55, terminalPos.z + 0.12);
-
-  const termRing = new THREE.Mesh(new THREE.TorusGeometry(2.25, 0.06, 6, 32), cyanGlowMat);
-  termRing.rotation.x = Math.PI * 0.5;
-  termRing.position.set(terminalPos.x, roofY + 0.28, terminalPos.z);
-  group.add(desk, deskTopTrim, monHousing, monStand, termScreen, pcTower, pcTowerStrip, pcPowerBtn, pcKb, pcMouse, termRing);
+  // Clean Living-Room Media Console (no PC rig here — PC lives on the dual-monitor study desk!)
+  const loungeConsolePos = new THREE.Vector3(97.8, roofY + 0.24, 84.2);
+  const loungeConsole = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.15, 1.45), obsidianMat);
+  loungeConsole.position.set(loungeConsolePos.x, roofY + 0.78, loungeConsolePos.z);
+  const loungeConsoleTop = new THREE.Mesh(new THREE.BoxGeometry(4.52, 0.08, 1.56), walnutMat);
+  loungeConsoleTop.position.set(loungeConsolePos.x, roofY + 1.38, loungeConsolePos.z);
+  const loungeArtTex = makeMonitorTexture('SKYLINE DRIFT', 'LOUNGE · AMBIENT', '#38bdf8', '#081426');
+  disposables.push(loungeArtTex);
+  const loungeTvHousing = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.9, 0.14), obsidianMat);
+  loungeTvHousing.position.set(loungeConsolePos.x, roofY + 2.6, loungeConsolePos.z - 0.18);
+  const loungeTvScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.58, 1.68),
+    new THREE.MeshBasicMaterial({ map: loungeArtTex, toneMapped: true })
+  );
+  loungeTvScreen.position.set(loungeConsolePos.x, roofY + 2.6, loungeConsolePos.z - 0.1);
+  const loungeTvStand = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.22), trussMat);
+  loungeTvStand.position.set(loungeConsolePos.x, roofY + 1.66, loungeConsolePos.z - 0.2);
+  group.add(loungeConsole, loungeConsoleTop, loungeTvHousing, loungeTvScreen, loungeTvStand);
 
   // ------------------------------------------------------------------
   // 7. Ground Floor — Modern Cyber-Kitchen & Dining (x: [104..121], z: [82..111])
@@ -929,33 +897,145 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   upperCabsR.position.set(118.2, roofY + 4.2, 110.15);
   group.add(counterBase, counterTop, backsplash, underCabLed, upperCabs, upperCabsR);
 
-  // Double-Door Stainless Smart Fridge (x: 106.4, z: 109.4) — prominent & detailed!
-  const fridgeBody = new THREE.Mesh(new THREE.BoxGeometry(2.65, 3.65, 2.2), obsidianMat);
-  fridgeBody.position.set(106.4, roofY + 2.08, 109.6);
-  const fridgeDoorL = new THREE.Mesh(new THREE.BoxGeometry(1.26, 2.42, 0.18), stainlessMat);
-  fridgeDoorL.position.set(105.73, roofY + 2.64, 108.45);
-  const fridgeDoorR = new THREE.Mesh(new THREE.BoxGeometry(1.26, 2.42, 0.18), stainlessMat);
-  fridgeDoorR.position.set(107.07, roofY + 2.64, 108.45);
-  const freezerDrawer = new THREE.Mesh(new THREE.BoxGeometry(2.58, 1.05, 0.18), stainlessMat);
-  freezerDrawer.position.set(106.4, roofY + 0.85, 108.45);
-  const handleL = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.28, 8), chromeMat);
-  handleL.position.set(106.2, roofY + 2.6, 108.28);
-  const handleR = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.28, 8), chromeMat);
-  handleR.position.set(106.6, roofY + 2.6, 108.28);
+  // Double-Door Openable Stainless Smart Fridge (x: 106.4, z: 109.6) with lit shelved interior & hinged doors
+  const fridgePos = new THREE.Vector3(106.4, roofY + 0.28, 107.15);
+  const fridgeGroup = new THREE.Group();
+  group.add(fridgeGroup);
+
+  // Outer carcass walls framing an open front cavity (faces -Z into kitchen!)
+  const fridgeBack = new THREE.Mesh(new THREE.BoxGeometry(2.65, 3.65, 0.22), obsidianMat);
+  fridgeBack.position.set(106.4, roofY + 2.08, 110.59);
+  const fridgeSideL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.65, 2.2), obsidianMat);
+  fridgeSideL.position.set(105.16, roofY + 2.08, 109.6);
+  const fridgeSideR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.65, 2.2), obsidianMat);
+  fridgeSideR.position.set(107.64, roofY + 2.08, 109.6);
+  const fridgeTop = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.2, 2.2), obsidianMat);
+  fridgeTop.position.set(106.4, roofY + 3.81, 109.6);
+  const fridgeMidDeck = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.14, 2.0), obsidianMat);
+  fridgeMidDeck.position.set(106.4, roofY + 1.42, 109.55);
+  const freezerDrawer = new THREE.Mesh(new THREE.BoxGeometry(2.58, 1.05, 2.05), stainlessMat);
+  freezerDrawer.position.set(106.4, roofY + 0.82, 109.45);
   const handleF = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.5, 8), chromeMat);
   handleF.rotation.z = Math.PI * 0.5;
-  handleF.position.set(106.4, roofY + 1.18, 108.28);
-  const fridgeScreenTex = makeMonitorTexture('FRESH 3°C', 'ICE · WATER · LIST', '#38bdf8', '#0a1628');
+  handleF.position.set(106.4, roofY + 1.15, 108.34);
+
+  // Clean cool-white interior lining + 3 frosted shelves
+  const fridgeInnerMat = new THREE.MeshStandardMaterial({
+    color: 0xdbeafe,
+    roughness: 0.45,
+    metalness: 0.08,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.14,
+  });
+  const fridgeInnerBack = new THREE.Mesh(new THREE.BoxGeometry(2.3, 2.25, 0.06), fridgeInnerMat);
+  fridgeInnerBack.position.set(106.4, roofY + 2.6, 110.45);
+  fridgeGroup.add(fridgeBack, fridgeSideL, fridgeSideR, fridgeTop, fridgeMidDeck, freezerDrawer, handleF, fridgeInnerBack);
+
+  const shelfMat = new THREE.MeshStandardMaterial({
+    color: 0x93c5fd,
+    roughness: 0.22,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.58,
+  });
+  const shelfYs = [roofY + 1.98, roofY + 2.58, roofY + 3.16];
+  shelfYs.forEach((sy) => {
+    const shelf = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.045, 1.72), shelfMat);
+    shelf.position.set(106.4, sy, 109.52);
+    fridgeGroup.add(shelf);
+  });
+
+  // Soft bounded fridge interior light (only brightens when doors open!)
+  const fridgeInteriorLight = new THREE.PointLight(0xbae6fd, 0.0, 4.8, 2);
+  fridgeInteriorLight.position.set(106.4, roofY + 3.35, 109.1);
+  fridgeGroup.add(fridgeInteriorLight);
+
+  // Dynamic 3D food & drink props resting inside shelves (shown according to stored item count)
+  const fridgeProps: THREE.Object3D[] = [];
+  const propPalette = [0x38bdf8, 0x22d3ee, 0x4ade80, 0xf59e0b, 0xfb923c, 0x34d399];
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 4; c++) {
+      const idx = r * 4 + c;
+      const px = 105.62 + c * 0.52;
+      const pz = 109.25 + ((idx % 2) * 0.34);
+      const col = propPalette[idx % propPalette.length];
+      let mesh: THREE.Mesh;
+      if (idx % 3 === 0) {
+        // Tall chilled bottle
+        mesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.11, 0.13, 0.42, 10),
+          new THREE.MeshStandardMaterial({ color: col, roughness: 0.25, metalness: 0.25 })
+        );
+        mesh.position.set(px, shelfYs[r] + 0.23, pz);
+      } else if (idx % 3 === 1) {
+        // Bento / snack box
+        mesh = new THREE.Mesh(
+          new THREE.BoxGeometry(0.32, 0.16, 0.26),
+          new THREE.MeshStandardMaterial({ color: col, roughness: 0.45, metalness: 0.1 })
+        );
+        mesh.position.set(px, shelfYs[r] + 0.1, pz);
+      } else {
+        // Energy can / ramen cup
+        mesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.12, 0.1, 0.26, 10),
+          new THREE.MeshStandardMaterial({ color: col, roughness: 0.35, metalness: 0.45 })
+        );
+        mesh.position.set(px, shelfYs[r] + 0.15, pz);
+      }
+      fridgeGroup.add(mesh);
+      fridgeProps.push(mesh);
+    }
+  }
+
+  // Hinged French Doors (hinge at outer left x=105.12 and outer right x=107.68)
+  const fridgeDoorLPivot = new THREE.Group();
+  fridgeDoorLPivot.position.set(105.12, roofY + 2.62, 108.46);
+  const fridgeDoorL = new THREE.Mesh(new THREE.BoxGeometry(1.26, 2.38, 0.16), stainlessMat);
+  fridgeDoorL.position.set(0.63, 0, 0);
+  const handleL = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.24, 8), chromeMat);
+  handleL.position.set(1.1, -0.02, -0.15);
+  const iceAlcove = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.62, 0.08), obsidianMat);
+  iceAlcove.position.set(0.56, -0.08, -0.09);
+  fridgeDoorLPivot.add(fridgeDoorL, handleL, iceAlcove);
+
+  const fridgeDoorRPivot = new THREE.Group();
+  fridgeDoorRPivot.position.set(107.68, roofY + 2.62, 108.46);
+  const fridgeDoorR = new THREE.Mesh(new THREE.BoxGeometry(1.26, 2.38, 0.16), stainlessMat);
+  fridgeDoorR.position.set(-0.63, 0, 0);
+  const handleR = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.24, 8), chromeMat);
+  handleR.position.set(-1.1, -0.02, -0.15);
+  const fridgeScreenTex = makeMonitorTexture('FRESH 3°C', 'PRESS [E] OPEN', '#38bdf8', '#0a1628');
   disposables.push(fridgeScreenTex);
   const fridgeScreen = new THREE.Mesh(
     new THREE.PlaneGeometry(0.72, 0.92),
-    new THREE.MeshBasicMaterial({ map: fridgeScreenTex, toneMapped: false })
+    new THREE.MeshBasicMaterial({ map: fridgeScreenTex, toneMapped: true })
   );
-  fridgeScreen.position.set(107.12, roofY + 2.75, 108.35);
+  fridgeScreen.position.set(-0.56, 0.12, -0.09);
   fridgeScreen.rotation.y = Math.PI;
-  const iceAlcove = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.62, 0.1), obsidianMat);
-  iceAlcove.position.set(105.68, roofY + 2.55, 108.37);
-  group.add(fridgeBody, fridgeDoorL, fridgeDoorR, freezerDrawer, handleL, handleR, handleF, fridgeScreen, iceAlcove);
+  fridgeDoorRPivot.add(fridgeDoorR, handleR, fridgeScreen);
+  fridgeGroup.add(fridgeDoorLPivot, fridgeDoorRPivot);
+
+  // Subtle floor interaction ring in front of the smart fridge
+  const fridgeBeaconRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.75, 0.9, 28),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.42, side: THREE.DoubleSide })
+  );
+  fridgeBeaconRing.rotation.x = -Math.PI * 0.5;
+  fridgeBeaconRing.position.set(fridgePos.x, roofY + 0.3, fridgePos.z);
+  group.add(fridgeBeaconRing);
+
+  let fridgeTargetOpen = false;
+  let fridgeOpenAmt = 0;
+  const setFridgeOpen: SafeHouseRig['setFridgeOpen'] = (open) => {
+    fridgeTargetOpen = open;
+  };
+  const syncFridgeItems: SafeHouseRig['syncFridgeItems'] = (count) => {
+    const shown = Math.min(fridgeProps.length, Math.max(0, count));
+    for (let i = 0; i < fridgeProps.length; i++) {
+      fridgeProps[i].visible = i < shown;
+    }
+  };
+  syncFridgeItems(6);
 
   // Induction Cooktop, Built-In Oven & Brushed-Steel Range Hood (x: 114.2)
   const cooktop = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.05, 1.4), obsidianMat);
@@ -1155,28 +1235,79 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
 
   // ------------------------------------------------------------------
   // 9. Ground Floor — East Office / Study Nook (under mezzanine)
-  //    x: [104..121], z: [55..76]
+  //    x: [104..121], z: [55..76] — ACTUAL Interactive AEGIS SAFE-01 PC!
   // ------------------------------------------------------------------
+  const terminalPos = new THREE.Vector3(112.5, roofY + 0.24, 58.6);
   const officeRug = new THREE.Mesh(new THREE.BoxGeometry(11.0, 0.04, 10.0), rugMat);
   officeRug.position.set(112.5, roofY + 0.26, 62.5);
-  const offDesk = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.16, 2.0), walnutMat);
-  offDesk.position.set(112.5, roofY + 1.48, 58.6);
+  const offDesk = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.16, 2.05), walnutMat);
+  offDesk.position.set(terminalPos.x, roofY + 1.48, terminalPos.z);
   const offLegL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.18, 1.8), obsidianMat);
-  offLegL.position.set(110.5, roofY + 0.85, 58.6);
+  offLegL.position.set(110.2, roofY + 0.85, terminalPos.z);
   const offLegR = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.18, 1.8), obsidianMat);
-  offLegR.position.set(114.5, roofY + 0.85, 58.6);
+  offLegR.position.set(114.8, roofY + 0.85, terminalPos.z);
+
+  // Dual-monitor setup: Left monitor = LIVE interactive AEGIS-OS PC screen, Right monitor = Markets feed
+  const termTex = makeMonitorTexture('SAFE - 01', 'STANDBY', '#34d399');
+  disposables.push(termTex);
+  const pcScreenMat = new THREE.MeshBasicMaterial({ map: termTex, side: THREE.FrontSide, toneMapped: true });
+  const mainMonHousing = new THREE.Mesh(new THREE.BoxGeometry(2.18, 1.24, 0.1), obsidianMat);
+  mainMonHousing.position.set(111.52, roofY + 2.34, 58.18);
+  const mainMonStand = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.42, 0.14), trussMat);
+  mainMonStand.position.set(111.52, roofY + 1.72, 58.12);
+  const termScreen = new THREE.Mesh(new THREE.PlaneGeometry(2.04, 1.1), pcScreenMat);
+  termScreen.position.set(111.52, roofY + 2.34, 58.24);
+
   const offMonTex = makeMonitorTexture('MARKETS', 'CYBER CORP +4.2%', '#38bdf8');
   disposables.push(offMonTex);
-  for (const mx of [111.55, 113.45]) {
-    const mon = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.92, 0.08), obsidianMat);
-    mon.position.set(mx, roofY + 2.24, 58.2);
-    const scr = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.52, 0.8),
-      new THREE.MeshBasicMaterial({ map: offMonTex, toneMapped: false })
-    );
-    scr.position.set(mx, roofY + 2.24, 58.26);
-    group.add(mon, scr);
-  }
+  const secMonHousing = new THREE.Mesh(new THREE.BoxGeometry(1.78, 1.04, 0.09), obsidianMat);
+  secMonHousing.position.set(113.62, roofY + 2.28, 58.22);
+  secMonHousing.rotation.y = -0.14;
+  const secMonStand = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.36, 0.12), trussMat);
+  secMonStand.position.set(113.62, roofY + 1.7, 58.16);
+  const pcSecScr = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.66, 0.92),
+    new THREE.MeshBasicMaterial({ map: offMonTex, toneMapped: true })
+  );
+  pcSecScr.position.set(113.61, roofY + 2.28, 58.28);
+  pcSecScr.rotation.y = -0.14;
+
+  // Sleek PC tower + status LED strip + physical power switch button on right side of desk
+  const pcTower = new THREE.Mesh(new THREE.BoxGeometry(0.58, 1.16, 0.98), obsidianMat);
+  pcTower.position.set(114.68, roofY + 2.14, 58.52);
+  const pcTowerLedMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.65,
+    roughness: 0.3,
+    toneMapped: true,
+  });
+  const pcTowerStrip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.82, 0.04), pcTowerLedMat);
+  pcTowerStrip.position.set(114.68, roofY + 2.1, 59.02);
+  const pcPowerMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.85,
+    roughness: 0.28,
+    toneMapped: true,
+  });
+  const pcPowerBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 16), pcPowerMat);
+  pcPowerBtn.rotation.x = Math.PI * 0.5;
+  pcPowerBtn.position.set(114.68, roofY + 2.58, 59.02);
+
+  // Keyboard & mouse on walnut desk surface
+  const pcKb = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.05, 0.38), trussMat);
+  pcKb.position.set(111.72, roofY + 1.58, 59.06);
+  const pcMouse = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.05, 0.26), trussMat);
+  pcMouse.position.set(112.56, roofY + 1.58, 59.06);
+
+  const pcFocusEyePos = new THREE.Vector3(111.52, roofY + 2.38, 60.45);
+  const pcFocusLookPos = new THREE.Vector3(111.52, roofY + 2.34, 58.24);
+
+  const termRing = new THREE.Mesh(new THREE.TorusGeometry(2.15, 0.055, 6, 32), cyanGlowMat);
+  termRing.rotation.x = Math.PI * 0.5;
+  termRing.position.set(terminalPos.x, roofY + 0.28, 60.5);
+
   // Office swivel chair
   const oChairSeat = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.18, 1.05), obsidianMat);
   oChairSeat.position.set(112.5, roofY + 0.95, 60.8);
@@ -1187,7 +1318,28 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   // Bookshelf along east study wall
   const shelfFrame = new THREE.Mesh(new THREE.BoxGeometry(1.1, 3.6, 8.6), obsidianMat);
   shelfFrame.position.set(120.5, roofY + 2.04, 65.5);
-  group.add(officeRug, offDesk, offLegL, offLegR, oChairSeat, oChairBack, oChairStem, shelfFrame);
+  group.add(
+    officeRug,
+    offDesk,
+    offLegL,
+    offLegR,
+    mainMonHousing,
+    mainMonStand,
+    termScreen,
+    secMonHousing,
+    secMonStand,
+    pcSecScr,
+    pcTower,
+    pcTowerStrip,
+    pcPowerBtn,
+    pcKb,
+    pcMouse,
+    termRing,
+    oChairSeat,
+    oChairBack,
+    oChairStem,
+    shelfFrame
+  );
   for (let sy = 0; sy < 4; sy++) {
     const bookRow = new THREE.Mesh(
       new THREE.BoxGeometry(0.75, 0.42, 7.6),
@@ -2079,7 +2231,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
   addBox(88.4, 99.8, 2.6, 5.6, roofY, roofY + 1.8);
   addBox(93.5, 97.2, 4.4, 2.9, roofY, roofY + 1.8);
   addBox(93.5, 110.2, 8.6, 1.6, roofY, roofY + 3.5);
-  addBox(terminalPos.x, terminalPos.z, 4.6, 2.0, roofY, roofY + 2.6);
+  addBox(loungeConsolePos.x, loungeConsolePos.z, 4.6, 1.7, roofY, roofY + 2.6);
   addBox(81.6, 108.4, 1.8, 1.8, roofY, roofY + 3.0);
 
   // Kitchen & dining colliders
@@ -2308,10 +2460,16 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     }
     wardBeaconRing.rotation.z = elapsed * 0.5;
     bedBeaconRing.rotation.z = -elapsed * 0.4;
+    fridgeBeaconRing.rotation.z = elapsed * 0.45;
+    fridgeOpenAmt = THREE.MathUtils.damp(fridgeOpenAmt, fridgeTargetOpen ? 1 : 0, 7.5, dt);
+    fridgeDoorLPivot.rotation.y = fridgeOpenAmt * 1.92;
+    fridgeDoorRPivot.rotation.y = -fridgeOpenAmt * 1.92;
+    fridgeInteriorLight.intensity = fridgeOpenAmt * 1.65;
 
     const distToTerm = Math.hypot(playerPos.x - terminalPos.x, playerPos.z - terminalPos.z);
     const distToWardrobe = Math.hypot(playerPos.x - wardrobePos.x, playerPos.z - wardrobePos.z);
     const distToBed = Math.hypot(playerPos.x - bedPos.x, playerPos.z - bedPos.z);
+    const distToFridge = Math.hypot(playerPos.x - fridgePos.x, playerPos.z - fridgePos.z);
     const distToElev = Math.hypot(playerPos.x - elevX, playerPos.z - elevZ);
     const onMezz = Math.abs(playerPos.y - (mezzY + 2.25)) < 2.6;
     const onPHFloor = Math.abs(playerPos.y - (elevFloorPH + 2.25)) < 3.6;
@@ -2326,6 +2484,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
       nearTerminal: onFoot && distToTerm < 5.6 && Math.abs(playerPos.y - roofY) < 4.5,
       nearWardrobe: onFoot && onMezz && distToWardrobe < 3.8,
       nearBed: onFoot && onMezz && distToBed < 5.6,
+      nearFridge: onFoot && distToFridge < 3.9 && Math.abs(playerPos.y - roofY) < 4.5,
       nearElevator,
       elevatorFloor: elevFloor,
       elevatorState: elevState,
@@ -2371,6 +2530,7 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     terminalPos,
     bedPos,
     wardrobePos,
+    fridgePos,
     elevatorCenter,
     walkBounds: {
       minX: 46.2,
@@ -2386,6 +2546,8 @@ export function buildSafeHouse(scene: THREE.Scene, textures: CityTextures): Safe
     getElevatorSnapshot,
     syncOwnedVehicles,
     syncWardrobe,
+    setFridgeOpen,
+    syncFridgeItems,
     update,
     getPcInteractables: () => ({
       powerMesh: pcPowerBtn,

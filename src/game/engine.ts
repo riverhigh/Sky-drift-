@@ -68,6 +68,19 @@ import {
   type PcThrottleMode,
 } from './deskPc';
 import type { CitySpotInfo, CitySpotItem } from './citySpots';
+import {
+  BAG_SIZE,
+  FRIDGE_SIZE,
+  addItemToGrid,
+  countGridItems,
+  createDefaultBag,
+  createDefaultFridge,
+  getItemDef,
+  isStorableInFridge,
+  normalizeGrid,
+  spotItemToItemId,
+  type InventorySlot,
+} from './inventory';
 
 const LEGACY_STORAGE_KEY = 'skyline-drift-save-v2';
 const SLOT_KEYS: Record<1 | 2 | 3, string> = {
@@ -123,6 +136,10 @@ function cloneDefaultSave(): SaveData {
     bankBalance: 0,
     bankInterestAccrued: 0,
     bankDayIndex: 0,
+    hunger: 88,
+    thirst: 86,
+    bagSlots: createDefaultBag(),
+    fridgeSlots: createDefaultFridge(),
     updatedAt: Date.now(),
   };
 }
@@ -182,6 +199,13 @@ function parseSaveData(raw: string | null): SaveData | null {
       pcState: p.pcState === 'on' || p.pcState === 'booting' ? 'on' : 'off',
       minedBalance: typeof p.minedBalance === 'number' && Number.isFinite(p.minedBalance) ? Math.max(0, p.minedBalance) : 0,
       rigTemp: typeof p.rigTemp === 'number' && Number.isFinite(p.rigTemp) ? Math.min(99, Math.max(28, p.rigTemp)) : 34,
+      bankBalance: typeof p.bankBalance === 'number' && Number.isFinite(p.bankBalance) ? Math.max(0, p.bankBalance) : 0,
+      bankInterestAccrued: typeof p.bankInterestAccrued === 'number' && Number.isFinite(p.bankInterestAccrued) ? Math.max(0, p.bankInterestAccrued) : 0,
+      bankDayIndex: typeof p.bankDayIndex === 'number' && Number.isFinite(p.bankDayIndex) ? Math.max(0, Math.floor(p.bankDayIndex)) : 0,
+      hunger: typeof p.hunger === 'number' && Number.isFinite(p.hunger) ? Math.min(100, Math.max(0, p.hunger)) : 88,
+      thirst: typeof p.thirst === 'number' && Number.isFinite(p.thirst) ? Math.min(100, Math.max(0, p.thirst)) : 86,
+      bagSlots: Array.isArray(p.bagSlots) ? normalizeGrid(p.bagSlots, BAG_SIZE, false) : createDefaultBag(),
+      fridgeSlots: Array.isArray(p.fridgeSlots) ? normalizeGrid(p.fridgeSlots, FRIDGE_SIZE, true) : createDefaultFridge(),
       updatedAt: typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt) ? p.updatedAt : Date.now(),
     };
   } catch {
@@ -353,7 +377,12 @@ export class SkylineEngine {
   private nearTerminal = false;
   private nearWardrobe = false;
   private nearBed = false;
+  private nearFridge = false;
   private nearElevator = false;
+  private hunger = 88;
+  private thirst = 86;
+  private bagSlots: (InventorySlot | null)[] = createDefaultBag();
+  private fridgeSlots: (InventorySlot | null)[] = createDefaultFridge();
   private elevatorFloor: 'penthouse' | 'ground' = 'penthouse';
   private elevatorState: 'idle_ph' | 'closing' | 'transit_down' | 'idle_ground' | 'transit_up' | 'opening' = 'idle_ph';
   private ridingElevator = false;
@@ -418,6 +447,8 @@ export class SkylineEngine {
   private stuckTimer = 0;
   private stuckRefPos = new THREE.Vector3();
   private stuckLiftTimer = 0;
+  private apDodgeDir: -1 | 0 | 1 = 0;
+  private apDodgeTimer = 0;
   private landmarks: LandmarkEntry[] = [];
   private seatCamPos = new THREE.Vector3(-0.46, 0.30, -0.04);
   private seatShiftTimer = 1;
@@ -621,6 +652,15 @@ export class SkylineEngine {
       });
       this.safeHouse.setPcTexture(this.deskPc.texture);
       this.safeHouse.syncPcVisualState(this.deskPc.getState());
+      this.hunger = typeof this.save.hunger === 'number' ? THREE.MathUtils.clamp(this.save.hunger, 0, 100) : 88;
+      this.thirst = typeof this.save.thirst === 'number' ? THREE.MathUtils.clamp(this.save.thirst, 0, 100) : 86;
+      this.bagSlots = Array.isArray(this.save.bagSlots)
+        ? normalizeGrid(this.save.bagSlots, BAG_SIZE, false)
+        : createDefaultBag();
+      this.fridgeSlots = Array.isArray(this.save.fridgeSlots)
+        ? normalizeGrid(this.save.fridgeSlots, FRIDGE_SIZE, true)
+        : createDefaultFridge();
+      this.safeHouse.syncFridgeItems(countGridItems(this.fridgeSlots));
       this.city.colliders.push(this.safeHouse.collider);
       this.city.landingPads.push(this.safeHouse.padInfo);
       this.city.minimapBuildings.push({ x: 88, z: 83, w: 94, d: 72 });
@@ -1177,6 +1217,10 @@ export class SkylineEngine {
     this.save.pcState = pcFields.pcState;
     this.save.minedBalance = pcFields.minedBalance;
     this.save.rigTemp = pcFields.rigTemp;
+    this.save.hunger = Math.round(this.hunger * 10) / 10;
+    this.save.thirst = Math.round(this.thirst * 10) / 10;
+    this.save.bagSlots = this.bagSlots.map((s) => (s ? { ...s } : null));
+    this.save.fridgeSlots = this.fridgeSlots.map((s) => (s ? { ...s } : null));
     this.save.updatedAt = Date.now();
     writeSlotSave(this.activeSlot, this.save);
   }
@@ -1225,6 +1269,15 @@ export class SkylineEngine {
       rigTemp: this.save.rigTemp,
     });
     this.safeHouse?.syncPcVisualState(this.deskPc.getState());
+    this.hunger = typeof this.save.hunger === 'number' ? THREE.MathUtils.clamp(this.save.hunger, 0, 100) : 88;
+    this.thirst = typeof this.save.thirst === 'number' ? THREE.MathUtils.clamp(this.save.thirst, 0, 100) : 86;
+    this.bagSlots = Array.isArray(this.save.bagSlots)
+      ? normalizeGrid(this.save.bagSlots, BAG_SIZE, false)
+      : createDefaultBag();
+    this.fridgeSlots = Array.isArray(this.save.fridgeSlots)
+      ? normalizeGrid(this.save.fridgeSlots, FRIDGE_SIZE, true)
+      : createDefaultFridge();
+    this.safeHouse?.syncFridgeItems(countGridItems(this.fridgeSlots));
     this.applyDynamicAtmosphere(0);
   }
 
@@ -1559,6 +1612,12 @@ export class SkylineEngine {
       case 'toggleCooling':
         this.toggleDeskPcCooling();
         break;
+      case 'flushCoolant':
+        this.flushDeskPcCoolant();
+        break;
+      case 'solveHash':
+        this.solveDeskPcHash(action.choice);
+        break;
       case 'claim':
         this.claimDeskPcCredits();
         break;
@@ -1567,6 +1626,155 @@ export class SkylineEngine {
         this.uiCallbacks.onOpenGarage?.();
         break;
     }
+  }
+
+  public flushDeskPcCoolant(): void {
+    this.audio.unlock();
+    this.deskPc.flushCoolant(formatGameClock(this.save.dayTime));
+    this.audio.playSwitchClick(true);
+    this.showBanner('info', 'Coolant Flushed', 'Rig temperature dropped 18°C · loop restored');
+    this.emitHud();
+  }
+
+  public solveDeskPcHash(choice: string): void {
+    this.audio.unlock();
+    const res = this.deskPc.solveHashChallenge(choice, formatGameClock(this.save.dayTime));
+    if (res.success) {
+      this.audio.playChime(3);
+      this.showBanner('complete', 'Hash Block Verified', `Difficulty lowered · +${res.reward} CR mined`);
+    } else {
+      this.audio.playSwitchClick(false);
+      this.showBanner('fail', 'Invalid Hash Nonce', 'Thermal spike +11°C · check code carefully');
+    }
+    this.emitHud();
+  }
+
+  public setFridgeOpen(open: boolean): void {
+    this.safeHouse?.setFridgeOpen(open);
+    if (open) {
+      this.audio.playDoorSlide();
+      this.safeHouse?.syncFridgeItems(countGridItems(this.fridgeSlots));
+    } else {
+      this.audio.playSwitchClick(false);
+    }
+  }
+
+  public consumeInventoryItem(gridKind: 'bag' | 'fridge', index: number): void {
+    this.audio.unlock();
+    const grid = gridKind === 'bag' ? this.bagSlots : this.fridgeSlots;
+    const slot = grid[index];
+    if (!slot) return;
+    const def = getItemDef(slot.itemId);
+    if (!def) return;
+
+    const chillMult = slot.chilled ? 1.2 : 1.0;
+    if (def.hungerRestore > 0) {
+      this.hunger = Math.min(100, this.hunger + def.hungerRestore * (def.category === 'food' ? chillMult : 1));
+    }
+    if (def.thirstRestore > 0) {
+      this.thirst = Math.min(100, this.thirst + def.thirstRestore * chillMult);
+    }
+    if (def.boostRestore > 0) {
+      this.boostCharge = Math.min(1.0, this.boostCharge + def.boostRestore);
+    }
+    if (def.ammoRestore) {
+      this.ammo = this.maxAmmo;
+    }
+    if (def.sprintBuffSec > 0) {
+      this.sprintBuffSec = Math.max(this.sprintBuffSec, Math.round(def.sprintBuffSec * chillMult));
+    }
+    if (def.fullRestore) {
+      this.summonCooldown = 0;
+    }
+
+    slot.qty -= 1;
+    if (slot.qty <= 0) grid[index] = null;
+
+    if (gridKind === 'fridge') {
+      this.safeHouse?.syncFridgeItems(countGridItems(this.fridgeSlots));
+    }
+    this.persistCurrentSave();
+    this.audio.playChime(def.category === 'drink' ? 2 : 1);
+    const verb = def.category === 'food' ? 'Ate' : def.category === 'drink' ? 'Drank' : 'Used';
+    const chilledTag = slot.chilled ? ' (Chilled +20%)' : '';
+    this.showBanner('complete', `${verb} ${def.shortName}${chilledTag}`, def.name);
+    this.emitHud();
+  }
+
+  public transferInventoryItem(from: 'bag' | 'fridge', index: number, qty: number): void {
+    this.audio.unlock();
+    const src = from === 'bag' ? this.bagSlots : this.fridgeSlots;
+    const dst = from === 'bag' ? this.fridgeSlots : this.bagSlots;
+    const slot = src[index];
+    if (!slot || qty <= 0) return;
+
+    if (from === 'bag' && !isStorableInFridge(slot.itemId)) {
+      this.showBanner('fail', 'Not Refrigerated', 'Only food & drinks can be stored in the fridge');
+      return;
+    }
+
+    const moveQty = Math.min(slot.qty, Math.max(1, Math.floor(qty)));
+    const toFridge = from === 'bag';
+    const leftover = addItemToGrid(dst, slot.itemId, moveQty, toFridge);
+    const moved = moveQty - leftover;
+    if (moved <= 0) {
+      this.showBanner('fail', toFridge ? 'Fridge Full' : 'Bag Full', 'Free up a slot first');
+      return;
+    }
+    slot.qty -= moved;
+    if (slot.qty <= 0) src[index] = null;
+
+    this.safeHouse?.syncFridgeItems(countGridItems(this.fridgeSlots));
+    this.persistCurrentSave();
+    this.audio.playSwitchClick(true);
+    const def = getItemDef(dst.find((s) => s?.itemId === slot?.itemId)?.itemId ?? '') ?? getItemDef(src[index]?.itemId ?? '');
+    this.showBanner(
+      'info',
+      toFridge ? 'Stored in Fridge' : 'Taken to Bag',
+      `${moved}× ${def?.shortName ?? 'item'} moved`
+    );
+    this.emitHud();
+  }
+
+  public moveOrSwapInventorySlot(gridKind: 'bag' | 'fridge', fromIndex: number, toIndex: number): void {
+    const grid = gridKind === 'bag' ? this.bagSlots : this.fridgeSlots;
+    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= grid.length || toIndex >= grid.length) return;
+    const a = grid[fromIndex];
+    const b = grid[toIndex];
+    if (a && b && a.itemId === b.itemId) {
+      const def = getItemDef(a.itemId);
+      if (def && b.qty < def.maxStack) {
+        const merge = Math.min(a.qty, def.maxStack - b.qty);
+        b.qty += merge;
+        a.qty -= merge;
+        if (a.qty <= 0) grid[fromIndex] = null;
+        this.persistCurrentSave();
+        this.audio.playSwitchClick(true);
+        this.emitHud();
+        return;
+      }
+    }
+    grid[fromIndex] = b;
+    grid[toIndex] = a;
+    this.persistCurrentSave();
+    this.audio.playSwitchClick(true);
+    this.emitHud();
+  }
+
+  public dropInventoryItem(gridKind: 'bag' | 'fridge', index: number): void {
+    const grid = gridKind === 'bag' ? this.bagSlots : this.fridgeSlots;
+    const slot = grid[index];
+    if (!slot) return;
+    const def = getItemDef(slot.itemId);
+    slot.qty -= 1;
+    if (slot.qty <= 0) grid[index] = null;
+    if (gridKind === 'fridge') {
+      this.safeHouse?.syncFridgeItems(countGridItems(this.fridgeSlots));
+    }
+    this.persistCurrentSave();
+    this.audio.playSwitchClick(false);
+    this.showBanner('info', 'Item Removed', `Discarded 1× ${def?.shortName ?? 'item'}`);
+    this.emitHud();
   }
 
   public toggleCameraMode(): void {
@@ -2058,26 +2266,54 @@ export class SkylineEngine {
     this.save.credits -= item.price;
     if (item.effect === 'boost_full') {
       this.boostCharge = 1.0;
+      this.thirst = Math.min(100, this.thirst + 34);
     } else if (item.effect === 'ammo_full') {
       this.ammo = this.maxAmmo;
     } else if (item.effect === 'sprint_buff') {
       this.sprintBuffSec = Math.max(this.sprintBuffSec, 90);
       this.boostCharge = Math.min(1.0, this.boostCharge + 0.35);
+      this.hunger = Math.min(100, this.hunger + 36);
+      this.thirst = Math.min(100, this.thirst + 18);
     } else if (item.effect === 'overdrive_boost') {
       this.boostCharge = 1.0;
       this.sprintBuffSec = Math.max(this.sprintBuffSec, 120);
+      this.thirst = Math.min(100, this.thirst + 42);
     } else if (item.effect === 'heal_full') {
       this.boostCharge = 1.0;
       this.ammo = this.maxAmmo;
       this.summonCooldown = 0;
       this.sprintBuffSec = Math.max(this.sprintBuffSec, 120);
+      this.hunger = 100;
+      this.thirst = 100;
     } else if (item.effect === 'combo_bonus') {
       this.boostCharge = Math.min(1.0, this.boostCharge + 0.5);
       this.sprintBuffSec = Math.max(this.sprintBuffSec, 45);
+      this.hunger = Math.min(100, this.hunger + 22);
+      this.thirst = Math.min(100, this.thirst + 36);
     }
     this.persistCurrentSave();
     this.audio.playChime(2);
     this.showBanner('complete', item.name, `${item.effectLabel} applied`);
+    this.emitHud();
+  }
+
+  public buyCitySpotItemToBag(item: CitySpotItem): void {
+    if (this.save.credits < item.price) {
+      this.showBanner('fail', 'Insufficient Credits', `Need ${item.price} CR`);
+      this.emitHud();
+      return;
+    }
+    const itemId = spotItemToItemId(item);
+    const leftover = addItemToGrid(this.bagSlots, itemId, 1, false);
+    if (leftover > 0) {
+      this.showBanner('fail', 'Bag Full', 'Free up a slot in your bag (B) first');
+      this.emitHud();
+      return;
+    }
+    this.save.credits -= item.price;
+    this.persistCurrentSave();
+    this.audio.playChime(1);
+    this.showBanner('complete', `Added to Bag`, `${item.name} stored in pack`);
     this.emitHud();
   }
 
@@ -2874,43 +3110,77 @@ export class SkylineEngine {
     yaw: number,
     maxDist: number,
     pad = 8.5
-  ): { hitCenter: boolean; hitLeft: boolean; hitRight: boolean; hitUp: boolean; maxHitY: number; minClearFrac: number } {
+  ): {
+    hitCenter: boolean;
+    hitLeft: boolean;
+    hitRight: boolean;
+    hitUp: boolean;
+    maxHitY: number;
+    minClearFrac: number;
+    leftClearScore: number;
+    rightClearScore: number;
+  } {
     let hitCenter = false;
     let hitLeft = false;
     let hitRight = false;
     let hitUp = false;
     let maxHitY = pos.y;
     let minClearFrac = 1.0;
-    if (!this.city) return { hitCenter, hitLeft, hitRight, hitUp, maxHitY, minClearFrac };
+    let leftClearScore = 0;
+    let rightClearScore = 0;
+    if (!this.city) {
+      return { hitCenter, hitLeft, hitRight, hitUp, maxHitY, minClearFrac, leftClearScore: 1, rightClearScore: 1 };
+    }
     const colliders = this.city.colliders;
-    const angles = [0, 0.384, -0.384]; // center, +22 deg left, -22 deg right
-    const steps = 6;
+    // 7-ray fan: center, ±18°, ±36°, ±58° for genuine early skyscraper avoidance
+    const angles = [0, 0.31, -0.31, 0.63, -0.63, 1.01, -1.01];
+    const steps = 8;
 
-    for (let s = 1; s <= steps; s++) {
-      const frac = s / steps;
-      const d = maxDist * frac;
-      for (let a = 0; a < 3; a++) {
-        const ang = yaw + angles[a];
-        const rx = pos.x - Math.sin(ang) * d;
-        const rz = pos.z - Math.cos(ang) * d;
-        const ry = pos.y + (a === 0 ? 0 : 0);
+    for (let a = 0; a < angles.length; a++) {
+      const ang = yaw + angles[a];
+      const sinA = Math.sin(ang);
+      const cosA = Math.cos(ang);
+      let clearFrac = 1.0;
+      for (let s = 1; s <= steps; s++) {
+        const frac = s / steps;
+        const d = maxDist * frac;
+        const rx = pos.x - sinA * d;
+        const rz = pos.z - cosA * d;
+        let blocked = false;
         for (let i = 0; i < colliders.length; i++) {
           const b = colliders[i];
-          if (this.pointHitsCollider(rx, ry, rz, b, pad)) {
-            if (a === 0) hitCenter = true;
-            else if (a === 1) hitLeft = true;
-            else hitRight = true;
+          if (this.pointHitsCollider(rx, pos.y, rz, b, pad)) {
+            blocked = true;
             maxHitY = Math.max(maxHitY, b.maxY);
+            if (a === 0) hitCenter = true;
+            else if (angles[a] > 0 && a <= 3) hitLeft = true;
+            else if (angles[a] < 0 && a <= 4) hitRight = true;
             minClearFrac = Math.min(minClearFrac, frac);
+            break;
           }
-          if (a === 0 && this.pointHitsCollider(rx, pos.y + 12, rz, b, pad * 0.8)) {
+          if (a === 0 && this.pointHitsCollider(rx, pos.y + 16, rz, b, pad * 0.85)) {
             hitUp = true;
             maxHitY = Math.max(maxHitY, b.maxY);
           }
         }
+        if (blocked) {
+          clearFrac = frac;
+          break;
+        }
       }
+      if (angles[a] > 0) leftClearScore += clearFrac;
+      else if (angles[a] < 0) rightClearScore += clearFrac;
     }
-    return { hitCenter, hitLeft, hitRight, hitUp, maxHitY, minClearFrac };
+    return {
+      hitCenter,
+      hitLeft,
+      hitRight,
+      hitUp,
+      maxHitY,
+      minClearFrac,
+      leftClearScore: leftClearScore / 3,
+      rightClearScore: rightClearScore / 3,
+    };
   }
 
   private isDownwardClear(x: number, y: number, z: number, targetY: number): boolean {
@@ -3325,6 +3595,7 @@ export class SkylineEngine {
       nearTerminal: this.nearTerminal,
       nearWardrobe: this.nearWardrobe,
       nearBed: this.nearBed,
+      nearFridge: this.nearFridge,
       nearElevator: this.nearElevator,
       elevatorFloor: this.elevatorFloor,
       elevatorState: this.elevatorState,
@@ -3354,6 +3625,10 @@ export class SkylineEngine {
       bankInterestAccrued: Math.floor(this.save.bankInterestAccrued ?? 0),
       nearSpot: this.nearSpot,
       sprintBuffSec: Math.ceil(this.sprintBuffSec),
+      hunger: Math.round(this.hunger),
+      thirst: Math.round(this.thirst),
+      bagSlots: this.bagSlots.map((s) => (s ? { ...s } : null)),
+      fridgeSlots: this.fridgeSlots.map((s) => (s ? { ...s } : null)),
       ...this.deskPc.getSnapshot(),
     });
   }
@@ -3503,7 +3778,8 @@ export class SkylineEngine {
         const prevX = this.position.x;
         const prevZ = this.position.z;
         const sprintBoost = this.sprintBuffSec > 0 ? 1.28 : 1.0;
-        const walkSpeed = (this.isSprinting ? 18.8 : 11.2) * sprintBoost;
+        const tiredPenalty = this.hunger < 20 || this.thirst < 20 ? 0.78 : 1.0;
+        const walkSpeed = (this.isSprinting ? 18.8 : 11.2) * sprintBoost * tiredPenalty;
         this.position.x += _forward.x * throttleInput * walkSpeed * dt;
         this.position.z += _forward.z * throttleInput * walkSpeed * dt;
 
@@ -3742,45 +4018,78 @@ export class SkylineEngine {
           }
 
           if (this.stuckLiftTimer <= 0) {
-            // Safe transit corridor altitude above nearby building tops
+            if (this.apDodgeTimer > 0) this.apDodgeTimer = Math.max(0, this.apDodgeTimer - dt);
+
+            // Safe transit corridor altitude above every building along the path + generous buffer
             let targetAlt = ty;
-            if (hasExplicitDest && distXZ > 45) {
+            if (hasExplicitDest && distXZ > 36) {
               targetAlt = this.computeCorridorSafeAlt(this.position.x, this.position.z, tx, tz, ty);
             }
 
-            // Multi-ray feeler steering (center, ±22° yaw, upward check)
-            const feel = distXZ > 20 ? this.sampleFeelerObstacles(this.position, this.yaw, 72, 10) : {
+            // Lookahead distance scales dynamically with current speed so fast flight reacts early!
+            const speedNow = this.velocity.length();
+            const lookaheadDist = THREE.MathUtils.clamp(68 + speedNow * 1.15, 72, 138);
+            const feel = distXZ > 18 ? this.sampleFeelerObstacles(this.position, this.yaw, lookaheadDist, 10.5) : {
               hitCenter: false,
               hitLeft: false,
               hitRight: false,
               hitUp: false,
               maxHitY: this.position.y,
               minClearFrac: 1,
+              leftClearScore: 1,
+              rightClearScore: 1,
             };
             const avoiding = feel.hitCenter || feel.hitLeft || feel.hitRight;
             let steerBias = 0;
             if (avoiding) {
-              const urgency = 1.65 - feel.minClearFrac * 0.9;
-              if (feel.hitLeft && !feel.hitRight) steerBias = -urgency;
-              else if (feel.hitRight && !feel.hitLeft) steerBias = urgency;
-              else steerBias = (Math.sin(this.yaw) >= 0 ? 1 : -1) * urgency;
-              targetAlt = Math.max(targetAlt, Math.min(290, feel.maxHitY + 26));
+              // Pick the genuinely more open corridor and COMMIT for 1.4s (prevents wall-oscillation!)
+              if (this.apDodgeTimer <= 0 || this.apDodgeDir === 0) {
+                this.apDodgeDir = feel.leftClearScore >= feel.rightClearScore ? 1 : -1;
+                this.apDodgeTimer = 1.4;
+              }
+              const urgency = 1.85 - feel.minClearFrac * 1.05;
+              if (feel.hitLeft && !feel.hitRight) {
+                steerBias = -urgency;
+                this.apDodgeDir = -1;
+              } else if (feel.hitRight && !feel.hitLeft) {
+                steerBias = urgency;
+                this.apDodgeDir = 1;
+              } else {
+                steerBias = this.apDodgeDir * urgency;
+              }
+              // Only climb aggressively if the blocker rises close to ceiling; otherwise glide around or over
+              targetAlt = Math.max(targetAlt, Math.min(310, feel.maxHitY + 30));
+            } else if (this.apDodgeTimer <= 0) {
+              this.apDodgeDir = 0;
             }
 
             // Auto-landing lock: only descend inside landing radius when downward clearance is unobstructed
-            const landingRadius = isPadDest ? 18 : 26;
+            const landingRadius = isPadDest ? 16 : 24;
             const downClear = !hasExplicitDest || this.isDownwardClear(this.position.x, this.position.y, this.position.z, ty);
-            if (hasExplicitDest && distXZ < 55) {
+            const targetYaw = Math.atan2(-dx, -dz);
+            let diff = targetYaw - this.yaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+
+            if (hasExplicitDest && distXZ < 85) {
+              // Velocity-aware approach braking so hovercar glides smoothly to dead-center instead of orbiting!
+              const horizVel = Math.hypot(this.velocity.x, this.velocity.z);
+              const desiredSpeed = THREE.MathUtils.clamp(distXZ * 0.72, 0, isPadDest ? 38 : 42);
               if (distXZ <= landingRadius && downClear) {
                 this.autopilotPhase = 'final';
                 targetAlt = ty + (isPadDest ? this.getLandingHeightOffset() : 0);
+                // Actively bleed residual horizontal drift over the pad
+                this.velocity.x = THREE.MathUtils.damp(this.velocity.x, dx * 0.55, 3.8, dt);
+                this.velocity.z = THREE.MathUtils.damp(this.velocity.z, dz * 0.55, 3.8, dt);
               } else {
                 this.autopilotPhase = avoiding ? 'avoid' : 'cruise';
-                targetAlt = Math.max(this.position.y, this.computeCorridorSafeAlt(this.position.x, this.position.z, tx, tz, ty));
+                targetAlt = Math.max(
+                  ty + (distXZ > 28 ? 22 : 6),
+                  this.computeCorridorSafeAlt(this.position.x, this.position.z, tx, tz, ty)
+                );
               }
 
-              const speedNow = this.velocity.length();
-              if (distXZ <= landingRadius && downClear && dist3D < 8.5 && speedNow < 12) {
+              if (distXZ <= landingRadius && downClear && dist3D < 7.5 && speedNow < 11) {
                 if (isPadDest) {
                   const surf = this.sampleGroundSurface(this.position.x, this.position.z, this.position.y + 4);
                   this.autoLanded = true;
@@ -3792,6 +4101,8 @@ export class SkylineEngine {
                   this.hoverAltitude = surf.y + this.getLandingHeightOffset();
                   this.autopilotPhase = 'landed';
                   this.switches.autopilot = false;
+                  this.apDodgeDir = 0;
+                  this.apDodgeTimer = 0;
                   this.deskPc.addLog(formatGameClock(this.save.dayTime), 'auto', `Auto-landed at ${this.autopilotLabel}.`);
                   this.audio.playTurbineSpinDown();
                   this.showBanner('complete', `Arrived · ${this.autopilotLabel}`, 'Auto-landed safely');
@@ -3804,14 +4115,16 @@ export class SkylineEngine {
                   verticalInput = 0;
                 }
               } else {
-                const targetYaw = Math.atan2(-dx, -dz);
-                let diff = targetYaw - this.yaw;
-                while (diff > Math.PI) diff -= Math.PI * 2;
-                while (diff < -Math.PI) diff += Math.PI * 2;
-                steerInput = THREE.MathUtils.clamp(diff * 1.65 + steerBias, -1, 1);
-                const throttleCap = avoiding ? Math.max(0.16, feel.minClearFrac * 0.45) : 0.42;
-                throttleInput = THREE.MathUtils.clamp((distXZ - 2) / 44, 0.08, throttleCap);
-                verticalInput = THREE.MathUtils.clamp((targetAlt - this.position.y) * 0.11, -0.65, 0.9);
+                steerInput = THREE.MathUtils.clamp(diff * 1.9 + steerBias, -1, 1);
+                const turnPenalty = Math.max(0.28, 1 - Math.abs(diff) / Math.PI);
+                if (horizVel > desiredSpeed + 3.5) {
+                  // Gently brake when arriving too hot
+                  throttleInput = -THREE.MathUtils.clamp((horizVel - desiredSpeed) * 0.06, 0.08, 0.45);
+                } else {
+                  const throttleCap = avoiding ? Math.max(0.14, feel.minClearFrac * 0.42) : 0.62;
+                  throttleInput = THREE.MathUtils.clamp((distXZ - 2) / 52, 0.06, throttleCap) * turnPenalty;
+                }
+                verticalInput = THREE.MathUtils.clamp((targetAlt - this.position.y) * 0.14, -0.78, 0.95);
               }
             } else {
               if (hasExplicitDest && distXZ > 45 && this.position.y < targetAlt - 18) {
@@ -3821,14 +4134,11 @@ export class SkylineEngine {
               } else {
                 this.autopilotPhase = 'cruise';
               }
-              const targetYaw = Math.atan2(-dx, -dz);
-              let diff = targetYaw - this.yaw;
-              while (diff > Math.PI) diff -= Math.PI * 2;
-              while (diff < -Math.PI) diff += Math.PI * 2;
-              steerInput = THREE.MathUtils.clamp(diff * 1.85 + steerBias, -1, 1);
-              const speedScale = avoiding ? Math.max(0.24, feel.minClearFrac * 0.6) : 1.0;
-              throttleInput = (this.autopilotPhase === 'climb' ? 0.36 : 0.78) * speedScale;
-              verticalInput = THREE.MathUtils.clamp((targetAlt - this.position.y) * 0.1, -0.9, 1.0);
+              steerInput = THREE.MathUtils.clamp(diff * 2.05 + steerBias, -1, 1);
+              const alignFactor = Math.max(0.35, 1 - Math.abs(diff) * 0.55);
+              const speedScale = avoiding ? Math.max(0.22, feel.minClearFrac * 0.58) : 1.0;
+              throttleInput = (this.autopilotPhase === 'climb' ? 0.34 : 0.84) * speedScale * alignFactor;
+              verticalInput = THREE.MathUtils.clamp((targetAlt - this.position.y) * 0.12, -0.9, 1.0);
             }
           }
         }
@@ -4048,6 +4358,11 @@ export class SkylineEngine {
     if (this.sprintBuffSec > 0) {
       this.sprintBuffSec = Math.max(0, this.sprintBuffSec - dt);
     }
+    if (this.mode !== 'title' && !this.pendingRest && !this.wakeUpActive) {
+      const sprintDrain = this.mode === 'onfoot' && this.isSprinting ? 2.1 : 1.0;
+      this.hunger = Math.max(0, this.hunger - dt * 0.095 * sprintDrain);
+      this.thirst = Math.max(0, this.thirst - dt * 0.135 * sprintDrain);
+    }
     if (this.mode !== 'onfoot') {
       this.nearSpot = null;
     }
@@ -4091,6 +4406,7 @@ export class SkylineEngine {
       this.nearTerminal = shState.nearTerminal;
       this.nearWardrobe = shState.nearWardrobe;
       this.nearBed = shState.nearBed;
+      this.nearFridge = shState.nearFridge;
       this.nearElevator = shState.nearElevator;
       this.elevatorFloor = shState.elevatorFloor;
       this.elevatorState = shState.elevatorState;

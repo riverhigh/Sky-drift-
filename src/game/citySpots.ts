@@ -24,6 +24,14 @@ export interface CitySpotInfo {
 export const CITY_SPOT_ITEMS: Record<CitySpotKind, CitySpotItem[]> = {
   supermarket: [
     {
+      id: 'cyber_water',
+      name: 'Glacier Cyber Water',
+      desc: 'Crisp purified water. Store in the fridge for a chilled bonus.',
+      price: 15,
+      effectLabel: 'Hydrate +38',
+      effect: 'combo_bonus',
+    },
+    {
       id: 'turbo_drink',
       name: 'Volt Fizz Energy',
       desc: 'Chilled electrolyte surge for instant thruster reserve.',

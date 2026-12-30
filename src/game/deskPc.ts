@@ -39,6 +39,14 @@ export interface PcTelemetryContext {
   weather: string;
 }
 
+export interface PcHashChallenge {
+  active: boolean;
+  code: string;
+  options: string[];
+  expiresIn: number;
+  rewardCr: number;
+}
+
 export interface PcSnapshot {
   pcState: PcState;
   pcActiveApp: PcAppId;
@@ -53,6 +61,13 @@ export interface PcSnapshot {
   pcUptimeSec: number;
   pcGpuLoad: number;
   pcLogs: PcLogEntry[];
+  pcDifficulty: number;
+  pcCoolantWear: number; // 0..100 (higher = worse cooling)
+  pcPowerCostPerMin: number;
+  pcHeatSpikeActive: boolean;
+  pcOverheatCount: number;
+  pcBlocksSolved: number;
+  pcHashChallenge: PcHashChallenge | null;
 }
 
 export type PcHitAction =
@@ -62,6 +77,8 @@ export type PcHitAction =
   | { type: 'selectApp'; app: PcAppId }
   | { type: 'setThrottle'; mode: PcThrottleMode }
   | { type: 'toggleCooling' }
+  | { type: 'flushCoolant' }
+  | { type: 'solveHash'; choice: string }
   | { type: 'claim' }
   | { type: 'openGarage' };
 
@@ -79,13 +96,22 @@ const BOOT_LINES = [
   'MEM: 128 GB QUANTUM ECC  OK',
   'GPU: SKYCORE-RTX 9900   LINKED',
   'MINER DAEMON ........... READY',
-  'FLEET TELEMETRY UPLINK . SYNCED',
+  'THERMAL GUARD v2.8 ..... ARMED',
   'LOADING DESKTOP SHELL...',
 ];
 
+const HEX_CHARS = '0123456789ABCDEF';
 const CW = 640;
 const CH = 360;
 const BOOT_DURATION = 1.5;
+
+function randomHexCode(len = 4): string {
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += HEX_CHARS[Math.floor(Math.random() * HEX_CHARS.length)];
+  }
+  return out;
+}
 
 export class DeskPcController {
   public readonly canvas: HTMLCanvasElement;
@@ -108,6 +134,17 @@ export class DeskPcController {
   private logs: PcLogEntry[] = [];
   private redrawAccum = 0;
   private dirty = true;
+
+  // Challenge & risk mechanics
+  private difficulty = 1.15; // rises as blocks are mined, cuts passive CR/s
+  private coolantWear = 0; // 0..100; degrades cooling efficiency until flushed
+  private heatSpikeTimer = 0;
+  private heatSpikeRemaining = 0;
+  private overheatCount = 0;
+  private blocksSolved = 0;
+  private challengeTimer = 14;
+  private activeChallenge: PcHashChallenge | null = null;
+  private lastOverheatCooldown = 0;
 
   constructor() {
     this.canvas = document.createElement('canvas');
@@ -150,6 +187,7 @@ export class DeskPcController {
       this.powerDraw = 0;
       this.gpuLoad = 0;
       this.thermalThrottled = false;
+      this.activeChallenge = null;
     }
     this.dirty = true;
   }
@@ -174,9 +212,15 @@ export class DeskPcController {
 
   public powerOn(clock: string): void {
     if (this.state !== 'off') return;
+    if (this.lastOverheatCooldown > 0) {
+      this.addLog(clock, 'miner', `Wait ${Math.ceil(this.lastOverheatCooldown)}s — thermal lockout active.`);
+      this.dirty = true;
+      return;
+    }
     this.state = 'booting';
     this.bootTimer = 0;
     this.uptimeSec = 0;
+    this.challengeTimer = 10;
     this.addLog(clock, 'sys', 'Power switch engaged — running POST...');
     this.dirty = true;
   }
@@ -189,6 +233,8 @@ export class DeskPcController {
     this.powerDraw = 0;
     this.gpuLoad = 0;
     this.thermalThrottled = false;
+    this.heatSpikeRemaining = 0;
+    this.activeChallenge = null;
     this.addLog(clock, 'sys', 'Workstation shut down. Miner draw stopped.');
     this.dirty = true;
   }
@@ -210,16 +256,82 @@ export class DeskPcController {
     this.dirty = true;
   }
 
+  public flushCoolant(clock: string): void {
+    if (this.state !== 'on') return;
+    this.coolantWear = 0;
+    this.heatSpikeRemaining = 0;
+    this.rigTemp = Math.max(36, this.rigTemp - 18);
+    this.addLog(clock, 'miner', 'Coolant loop flushed — temp dropped 18°C.');
+    this.dirty = true;
+  }
+
+  public solveHashChallenge(choice: string, clock: string): { success: boolean; reward: number } {
+    if (!this.activeChallenge || !this.activeChallenge.active) {
+      return { success: false, reward: 0 };
+    }
+    const ch = this.activeChallenge;
+    this.activeChallenge = null;
+    this.challengeTimer = 14 + Math.random() * 10;
+
+    if (choice === ch.code) {
+      const reward = ch.rewardCr;
+      this.minedBalance = Math.min(99999, this.minedBalance + reward);
+      this.blocksSolved += 1;
+      this.difficulty = Math.max(1.05, this.difficulty - 0.14);
+      this.rigTemp = Math.max(36, this.rigTemp - 5);
+      this.addLog(clock, 'miner', `Hash lock ${ch.code} verified! +${reward} CR bonus.`);
+      this.dirty = true;
+      return { success: true, reward };
+    }
+
+    // Wrong hash spikes temperature & burns unbanked partial progress
+    this.rigTemp = Math.min(99, this.rigTemp + 11);
+    this.difficulty = Math.min(2.8, this.difficulty + 0.08);
+    this.minedBalance = Math.max(0, this.minedBalance - 0.6);
+    this.addLog(clock, 'miner', `Bad nonce ${choice}! Thermal spike +11°C.`);
+    this.dirty = true;
+    return { success: false, reward: 0 };
+  }
+
   public claimCredits(clock: string): number {
     const payout = Math.floor(this.minedBalance);
     if (payout <= 0) return 0;
     this.minedBalance -= payout;
+    this.difficulty = Math.min(2.8, this.difficulty + 0.06);
     this.addLog(clock, 'miner', `Claimed +${payout} CR to pilot wallet.`);
     this.dirty = true;
     return payout;
   }
 
+  private spawnChallenge(clock: string): void {
+    const code = randomHexCode(4);
+    const opts = new Set<string>([code]);
+    while (opts.size < 4) {
+      // Create tricky near-miss hex codes so players have to read carefully
+      const arr = code.split('');
+      const idx = Math.floor(Math.random() * arr.length);
+      arr[idx] = HEX_CHARS[(HEX_CHARS.indexOf(arr[idx]) + 1 + Math.floor(Math.random() * 14)) % HEX_CHARS.length];
+      opts.add(arr.join(''));
+    }
+    const options = Array.from(opts).sort(() => Math.random() - 0.5);
+    const baseReward = this.throttleMode === 'turbo' ? 7 : this.throttleMode === 'normal' ? 5 : 3;
+    const rewardCr = Math.round(baseReward + Math.min(4, this.difficulty));
+    this.activeChallenge = {
+      active: true,
+      code,
+      options,
+      expiresIn: 14,
+      rewardCr,
+    };
+    this.addLog(clock, 'miner', `Encrypted block ready! Verify ${code} (+${rewardCr} CR).`);
+    this.dirty = true;
+  }
+
   public getSnapshot(): PcSnapshot {
+    const powerCostPerMin =
+      this.state === 'on'
+        ? Math.round((this.powerDraw / 300) * 1.45 * 100) / 100
+        : 0;
     return {
       pcState: this.state,
       pcActiveApp: this.activeApp,
@@ -234,6 +346,13 @@ export class DeskPcController {
       pcUptimeSec: Math.floor(this.uptimeSec),
       pcGpuLoad: Math.round(this.gpuLoad),
       pcLogs: this.logs.slice(0, 10),
+      pcDifficulty: Math.round(this.difficulty * 100) / 100,
+      pcCoolantWear: Math.round(this.coolantWear),
+      pcPowerCostPerMin: powerCostPerMin,
+      pcHeatSpikeActive: this.heatSpikeRemaining > 0,
+      pcOverheatCount: this.overheatCount,
+      pcBlocksSolved: this.blocksSolved,
+      pcHashChallenge: this.activeChallenge ? { ...this.activeChallenge, options: [...this.activeChallenge.options] } : null,
     };
   }
 
@@ -249,44 +368,117 @@ export class DeskPcController {
 
   public update(dt: number, ctx: PcTelemetryContext, forceRedraw = false): boolean {
     let stateChanged = false;
+    if (this.lastOverheatCooldown > 0) {
+      this.lastOverheatCooldown = Math.max(0, this.lastOverheatCooldown - dt);
+    }
+
     if (this.state === 'booting') {
       this.bootTimer += dt;
       this.dirty = true;
       if (this.bootTimer >= BOOT_DURATION) {
         this.state = 'on';
-        this.addLog(ctx.clockLabel, 'sys', 'Boot complete. Miner daemon active.');
+        this.addLog(ctx.clockLabel, 'sys', 'Boot complete. Difficulty guard online.');
         stateChanged = true;
       }
     } else if (this.state === 'on') {
       this.uptimeSec += dt;
-      const baseHash = this.throttleMode === 'eco' ? 42 : this.throttleMode === 'turbo' ? 118 : 76;
-      const targetTemp =
-        this.throttleMode === 'eco'
-          ? this.coolingOn ? 46 : 62
-          : this.throttleMode === 'turbo'
-            ? this.coolingOn ? 74 : 94
-            : this.coolingOn ? 58 : 80;
 
-      const tempRate = this.rigTemp < targetTemp ? 1.8 : 2.6;
-      this.rigTemp = THREE.MathUtils.lerp(this.rigTemp, targetTemp, Math.min(1, dt * tempRate * 0.14));
-      this.thermalThrottled = this.rigTemp >= 88;
-      const throttleMult = this.thermalThrottled ? 0.52 : 1.0;
-      const ripple = 1 + Math.sin(this.uptimeSec * 1.9) * 0.035;
-      this.hashrate = baseHash * throttleMult * ripple;
-      const baseWatts = this.throttleMode === 'eco' ? 145 : this.throttleMode === 'turbo' ? 385 : 245;
-      this.powerDraw = baseWatts * throttleMult + (this.coolingOn ? 38 : 0);
-      this.gpuLoad = THREE.MathUtils.clamp(
-        (this.throttleMode === 'eco' ? 48 : this.throttleMode === 'turbo' ? 96 : 74) * throttleMult +
-          Math.sin(this.uptimeSec * 2.6) * 3,
-        12,
-        99
-      );
-      // Smooth credit trickle while PC runs (~0.18 CR/s eco, ~0.32 normal, ~0.50 turbo)
-      const crPerSec = (this.hashrate / 240);
-      this.minedBalance = Math.min(99999, this.minedBalance + crPerSec * dt);
+      // Coolant degrades gradually under load (faster on Turbo)
+      const wearRate = this.throttleMode === 'turbo' ? 2.4 : this.throttleMode === 'normal' ? 1.1 : 0.45;
+      if (this.coolingOn) {
+        this.coolantWear = Math.min(100, this.coolantWear + wearRate * dt);
+      }
+
+      // Periodic thermal spike waves (forces players to manage temp or flush coolant)
+      this.heatSpikeTimer += dt;
+      if (this.heatSpikeRemaining > 0) {
+        this.heatSpikeRemaining = Math.max(0, this.heatSpikeRemaining - dt);
+      } else if (this.heatSpikeTimer >= (this.throttleMode === 'turbo' ? 18 : 30)) {
+        this.heatSpikeTimer = 0;
+        this.heatSpikeRemaining = this.throttleMode === 'turbo' ? 8 : 5.5;
+        this.addLog(ctx.clockLabel, 'miner', 'Thermal wave detected! Flush coolant or throttle down.');
+        this.dirty = true;
+      }
+
+      const wearPenalty = (this.coolantWear / 100) * 16; // up to +16°C penalty when worn
+      const spikePenalty = this.heatSpikeRemaining > 0 ? (this.throttleMode === 'turbo' ? 15 : 10) : 0;
+
+      const baseHash = this.throttleMode === 'eco' ? 32 : this.throttleMode === 'turbo' ? 98 : 60;
+      const baseTargetTemp =
+        this.throttleMode === 'eco'
+          ? this.coolingOn ? 48 : 70
+          : this.throttleMode === 'turbo'
+            ? this.coolingOn ? 78 : 104
+            : this.coolingOn ? 63 : 90;
+      const targetTemp = Math.min(106, baseTargetTemp + wearPenalty + spikePenalty);
+
+      const tempRate = this.rigTemp < targetTemp ? 2.4 : 2.8;
+      this.rigTemp = THREE.MathUtils.lerp(this.rigTemp, targetTemp, Math.min(1, dt * tempRate * 0.16));
+      this.thermalThrottled = this.rigTemp >= 86;
+
+      // Critical overheat shutdown!
+      if (this.rigTemp >= 98) {
+        const lost = Math.min(this.minedBalance, 1.5);
+        this.minedBalance = Math.max(0, this.minedBalance - lost);
+        this.overheatCount += 1;
+        this.lastOverheatCooldown = 8;
+        this.state = 'off';
+        this.heatSpikeRemaining = 0;
+        this.activeChallenge = null;
+        this.hashrate = 0;
+        this.powerDraw = 0;
+        this.gpuLoad = 0;
+        this.thermalThrottled = false;
+        this.addLog(
+          ctx.clockLabel,
+          'miner',
+          `OVERHEAT SHUTDOWN! Lost ${lost.toFixed(1)} CR. Cool down 8s.`
+        );
+        this.dirty = true;
+        stateChanged = true;
+      } else {
+        const throttleMult = this.thermalThrottled ? 0.35 : 1.0;
+        const ripple = 1 + Math.sin(this.uptimeSec * 1.9) * 0.04;
+        this.hashrate = baseHash * throttleMult * ripple;
+        const baseWatts = this.throttleMode === 'eco' ? 165 : this.throttleMode === 'turbo' ? 460 : 285;
+        this.powerDraw = baseWatts * (this.thermalThrottled ? 0.8 : 1) + (this.coolingOn ? 48 : 0);
+        this.gpuLoad = THREE.MathUtils.clamp(
+          (this.throttleMode === 'eco' ? 50 : this.throttleMode === 'turbo' ? 98 : 76) * throttleMult +
+            Math.sin(this.uptimeSec * 2.6) * 3,
+          14,
+          99
+        );
+
+        // Network difficulty slowly climbs as rig runs, cutting passive CR/s
+        this.difficulty = Math.min(2.8, this.difficulty + dt * 0.0022);
+
+        // Much harder passive rate (~0.032 eco, ~0.068 normal, ~0.125 turbo before difficulty/upkeep)
+        const rawCrPerSec = this.hashrate / (680 * this.difficulty);
+        const upkeepPerSec = (this.powerDraw / 300) * (1.45 / 60);
+        const netCrPerSec = Math.max(-0.004, rawCrPerSec - upkeepPerSec * 0.35);
+        this.minedBalance = THREE.MathUtils.clamp(this.minedBalance + netCrPerSec * dt, 0, 99999);
+
+        // Active encrypted hash challenge loop
+        if (this.activeChallenge) {
+          this.activeChallenge.expiresIn -= dt;
+          if (this.activeChallenge.expiresIn <= 0) {
+            this.activeChallenge = null;
+            this.difficulty = Math.min(2.8, this.difficulty + 0.05);
+            this.challengeTimer = 16 + Math.random() * 8;
+            this.addLog(ctx.clockLabel, 'miner', 'Hash window expired — difficulty rose.');
+            this.dirty = true;
+          }
+        } else {
+          this.challengeTimer -= dt;
+          if (this.challengeTimer <= 0) {
+            this.spawnChallenge(ctx.clockLabel);
+          }
+        }
+      }
     } else {
       // Cool down gently when powered off
-      this.rigTemp = THREE.MathUtils.lerp(this.rigTemp, 29, Math.min(1, dt * 0.2));
+      this.rigTemp = THREE.MathUtils.lerp(this.rigTemp, 29, Math.min(1, dt * 0.25));
+      this.coolantWear = Math.max(0, this.coolantWear - dt * 1.6);
       this.hashrate = 0;
       this.powerDraw = 0;
       this.gpuLoad = 0;
@@ -309,19 +501,23 @@ export class DeskPcController {
     if (this.state === 'off') {
       ctx.fillStyle = '#060a12';
       ctx.fillRect(0, 0, CW, CH);
-      // Subtle standby dot & faint bezel
-      ctx.strokeStyle = 'rgba(51,65,85,0.45)';
+      ctx.strokeStyle = this.lastOverheatCooldown > 0 ? 'rgba(251,113,133,0.65)' : 'rgba(51,65,85,0.45)';
       ctx.lineWidth = 2;
       ctx.strokeRect(10, 10, CW - 20, CH - 20);
-      ctx.fillStyle = '#1e293b';
+      ctx.fillStyle = this.lastOverheatCooldown > 0 ? '#fb7185' : '#1e293b';
       ctx.font = '700 22px Oxanium, system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('AEGIS SAFE-01', CW * 0.5, CH * 0.44);
-      ctx.fillStyle = '#334155';
+      ctx.fillText(this.lastOverheatCooldown > 0 ? 'THERMAL LOCKOUT' : 'AEGIS SAFE-01', CW * 0.5, CH * 0.44);
+      ctx.fillStyle = this.lastOverheatCooldown > 0 ? '#fda4af' : '#334155';
       ctx.font = '500 13px "Plus Jakarta Sans", system-ui, sans-serif';
-      ctx.fillText('STANDBY · PRESS POWER SWITCH OR [E]', CW * 0.5, CH * 0.54);
-      // Standby LED
-      ctx.fillStyle = '#f59e0b';
+      ctx.fillText(
+        this.lastOverheatCooldown > 0
+          ? `COOLING DOWN · ${Math.ceil(this.lastOverheatCooldown)}s`
+          : 'STANDBY · PRESS POWER SWITCH OR [E]',
+        CW * 0.5,
+        CH * 0.54
+      );
+      ctx.fillStyle = this.lastOverheatCooldown > 0 ? '#fb7185' : '#f59e0b';
       ctx.beginPath();
       ctx.arc(CW - 26, CH - 22, 4, 0, Math.PI * 2);
       ctx.fill();
@@ -344,7 +540,6 @@ export class DeskPcController {
         ctx.fillStyle = i === 0 ? '#38bdf8' : i === count - 1 ? '#fde68a' : '#34d399';
         ctx.fillText(`> ${BOOT_LINES[i]}`, 30, 56 + i * 32);
       }
-      // Boot progress bar
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(30, CH - 52, CW - 60, 16);
       ctx.fillStyle = '#38bdf8';
@@ -360,7 +555,6 @@ export class DeskPcController {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, CW, CH);
 
-    // Subtle crisp frame & top bar
     ctx.strokeStyle = 'rgba(56,189,248,0.55)';
     ctx.lineWidth = 2;
     ctx.strokeRect(6, 6, CW - 12, CH - 12);
@@ -398,7 +592,6 @@ export class DeskPcController {
       this.hitRects.push({ x0: tabX, y0: y, x1: tabX + tabW, y1: y + 46, action: { type: 'selectApp', app: app.id } });
     });
 
-    // Bottom sidebar actions: STEP BACK & SHUT DOWN
     ctx.fillStyle = 'rgba(30,41,59,0.85)';
     ctx.fillRect(tabX, 278, tabW, 30);
     ctx.strokeStyle = 'rgba(148,163,184,0.35)';
@@ -417,7 +610,6 @@ export class DeskPcController {
     ctx.fillText('SHUT DOWN', tabX + tabW * 0.5, 333);
     this.hitRects.push({ x0: tabX, y0: 314, x1: tabX + tabW, y1: 344, action: { type: 'shutdown' } });
 
-    // Main content pane
     const px = 140;
     const py = 56;
     const pw = CW - px - 14;
@@ -431,84 +623,130 @@ export class DeskPcController {
     if (this.activeApp === 'miner') {
       ctx.textAlign = 'left';
       ctx.fillStyle = '#34d399';
-      ctx.font = '700 16px Oxanium, system-ui, sans-serif';
-      ctx.fillText('CRYPTO HASH MINER', px + 16, py + 28);
-      if (this.thermalThrottled) {
+      ctx.font = '700 15px Oxanium, system-ui, sans-serif';
+      ctx.fillText(`HASH MINER · DIFF ${this.difficulty.toFixed(2)}x`, px + 16, py + 26);
+      if (this.thermalThrottled || this.heatSpikeRemaining > 0) {
         ctx.fillStyle = '#fb7185';
-        ctx.font = '700 11px ui-monospace, monospace';
+        ctx.font = '700 10px ui-monospace, monospace';
         ctx.textAlign = 'right';
-        ctx.fillText('THERMAL THROTTLE ACTIVE', px + pw - 16, py + 27);
+        ctx.fillText(this.rigTemp >= 86 ? 'THERMAL THROTTLE!' : 'HEAT WAVE!', px + pw - 16, py + 25);
       }
       ctx.textAlign = 'left';
 
       const cards = [
-        { label: 'HASHRATE', val: `${this.hashrate.toFixed(1)} MH/s`, col: '#34d399' },
+        { label: 'HASHRATE', val: `${this.hashrate.toFixed(1)} MH`, col: '#34d399' },
         { label: 'RIG TEMP', val: `${this.rigTemp.toFixed(1)}°C`, col: this.rigTemp > 84 ? '#fb7185' : '#fde68a' },
-        { label: 'POWER DRAW', val: `${Math.round(this.powerDraw)} W`, col: '#38bdf8' },
+        { label: 'COOLANT', val: `${Math.round(100 - this.coolantWear)}%`, col: this.coolantWear > 60 ? '#fb7185' : '#38bdf8' },
       ];
       cards.forEach((c, i) => {
         const cx = px + 16 + i * 154;
         ctx.fillStyle = 'rgba(15,23,42,0.9)';
-        ctx.fillRect(cx, py + 44, 144, 66);
+        ctx.fillRect(cx, py + 38, 144, 56);
         ctx.strokeStyle = 'rgba(148,163,184,0.2)';
-        ctx.strokeRect(cx, py + 44, 144, 66);
+        ctx.strokeRect(cx, py + 38, 144, 56);
         ctx.fillStyle = '#94a3b8';
         ctx.font = '600 10px ui-monospace, monospace';
-        ctx.fillText(c.label, cx + 10, py + 64);
+        ctx.fillText(c.label, cx + 10, py + 55);
         ctx.fillStyle = c.col;
-        ctx.font = '700 20px Oxanium, system-ui, sans-serif';
-        ctx.fillText(c.val, cx + 10, py + 94);
+        ctx.font = '700 19px Oxanium, system-ui, sans-serif';
+        ctx.fillText(c.val, cx + 10, py + 82);
       });
 
       // Balance & claim button
       ctx.fillStyle = 'rgba(6,78,59,0.35)';
-      ctx.fillRect(px + 16, py + 126, pw - 32, 62);
+      ctx.fillRect(px + 16, py + 104, pw - 32, 54);
       ctx.strokeStyle = 'rgba(52,211,153,0.45)';
-      ctx.strokeRect(px + 16, py + 126, pw - 32, 62);
+      ctx.strokeRect(px + 16, py + 104, pw - 32, 54);
       ctx.fillStyle = '#a7f3d0';
-      ctx.font = '600 11px ui-monospace, monospace';
-      ctx.fillText('MINED BALANCE (RUNS IN BACKGROUND)', px + 28, py + 148);
+      ctx.font = '600 10px ui-monospace, monospace';
+      ctx.fillText('MINED BALANCE (98°C = SHUTDOWN)', px + 26, py + 123);
       ctx.fillStyle = '#ffffff';
-      ctx.font = '700 24px Oxanium, system-ui, sans-serif';
-      ctx.fillText(`${this.minedBalance.toFixed(2)} CR`, px + 28, py + 176);
+      ctx.font = '700 22px Oxanium, system-ui, sans-serif';
+      ctx.fillText(`${this.minedBalance.toFixed(2)} CR`, px + 26, py + 148);
 
-      const claimX = px + pw - 166;
-      const claimY = py + 138;
+      const claimX = px + pw - 160;
+      const claimY = py + 114;
       const canClaim = Math.floor(this.minedBalance) > 0;
       ctx.fillStyle = canClaim ? '#34d399' : '#1e293b';
-      ctx.fillRect(claimX, claimY, 136, 38);
+      ctx.fillRect(claimX, claimY, 132, 34);
       ctx.textAlign = 'center';
       ctx.fillStyle = canClaim ? '#020617' : '#64748b';
-      ctx.font = '700 13px Oxanium, system-ui, sans-serif';
-      ctx.fillText('CLAIM TO CR', claimX + 68, claimY + 24);
-      this.hitRects.push({ x0: claimX, y0: claimY, x1: claimX + 136, y1: claimY + 38, action: { type: 'claim' } });
+      ctx.font = '700 12px Oxanium, system-ui, sans-serif';
+      ctx.fillText('CLAIM CR', claimX + 66, claimY + 21);
+      this.hitRects.push({ x0: claimX, y0: claimY, x1: claimX + 132, y1: claimY + 34, action: { type: 'claim' } });
 
-      // Throttle & cooling buttons
+      // Active Nonce Challenge on 3D monitor
+      if (this.activeChallenge) {
+        const ch = this.activeChallenge;
+        ctx.fillStyle = 'rgba(120,53,15,0.42)';
+        ctx.fillRect(px + 16, py + 166, pw - 32, 60);
+        ctx.strokeStyle = 'rgba(251,191,36,0.65)';
+        ctx.strokeRect(px + 16, py + 166, pw - 32, 60);
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#fde68a';
+        ctx.font = '700 11px ui-monospace, monospace';
+        ctx.fillText(`VERIFY BLOCK: ${ch.code}  (+${ch.rewardCr} CR · ${Math.ceil(ch.expiresIn)}s)`, px + 26, py + 183);
+        ch.options.forEach((opt, i) => {
+          const ox = px + 24 + i * 108;
+          const oy = py + 191;
+          ctx.fillStyle = 'rgba(15,23,42,0.92)';
+          ctx.fillRect(ox, oy, 98, 28);
+          ctx.strokeStyle = '#fbbf24';
+          ctx.strokeRect(ox, oy, 98, 28);
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#fef3c7';
+          ctx.font = '700 11px ui-monospace, monospace';
+          ctx.fillText(opt, ox + 49, oy + 18);
+          this.hitRects.push({ x0: ox, y0: oy, x1: ox + 98, y1: oy + 28, action: { type: 'solveHash', choice: opt } });
+        });
+      } else {
+        ctx.fillStyle = 'rgba(15,23,42,0.58)';
+        ctx.fillRect(px + 16, py + 166, pw - 32, 54);
+        ctx.strokeStyle = 'rgba(148,163,184,0.22)';
+        ctx.strokeRect(px + 16, py + 166, pw - 32, 54);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '600 11px ui-monospace, monospace';
+        ctx.fillText(`NEXT ENCRYPTED BLOCK IN ${Math.max(1, Math.ceil(this.challengeTimer))}s · SOLVE TO DROP DIFF`, px + pw * 0.5, py + 197);
+      }
+
+      // Throttle & cooling/flush buttons
       const modes: PcThrottleMode[] = ['eco', 'normal', 'turbo'];
       modes.forEach((m, i) => {
-        const bx = px + 16 + i * 98;
-        const by = py + 206;
+        const bx = px + 16 + i * 80;
+        const by = py + 236;
         const active = this.throttleMode === m;
         ctx.fillStyle = active ? 'rgba(56,189,248,0.28)' : 'rgba(15,23,42,0.85)';
-        ctx.fillRect(bx, by, 90, 38);
+        ctx.fillRect(bx, by, 74, 36);
         ctx.strokeStyle = active ? '#38bdf8' : 'rgba(148,163,184,0.25)';
-        ctx.strokeRect(bx, by, 90, 38);
+        ctx.strokeRect(bx, by, 74, 36);
+        ctx.textAlign = 'center';
         ctx.fillStyle = active ? '#7dd3fc' : '#cbd5e1';
-        ctx.font = '700 12px Oxanium, system-ui, sans-serif';
-        ctx.fillText(m.toUpperCase(), bx + 45, by + 23);
-        this.hitRects.push({ x0: bx, y0: by, x1: bx + 90, y1: by + 38, action: { type: 'setThrottle', mode: m } });
+        ctx.font = '700 11px Oxanium, system-ui, sans-serif';
+        ctx.fillText(m.toUpperCase(), bx + 37, by + 22);
+        this.hitRects.push({ x0: bx, y0: by, x1: bx + 74, y1: by + 36, action: { type: 'setThrottle', mode: m } });
       });
 
-      const coolX = px + pw - 166;
-      const coolY = py + 206;
-      ctx.fillStyle = this.coolingOn ? 'rgba(56,189,248,0.25)' : 'rgba(127,29,29,0.5)';
-      ctx.fillRect(coolX, coolY, 150, 38);
-      ctx.strokeStyle = this.coolingOn ? '#38bdf8' : '#fb7185';
-      ctx.strokeRect(coolX, coolY, 150, 38);
-      ctx.fillStyle = this.coolingOn ? '#bae6fd' : '#fecdd3';
+      const flushX = px + pw - 216;
+      const by = py + 236;
+      ctx.fillStyle = 'rgba(14,116,144,0.35)';
+      ctx.fillRect(flushX, by, 98, 36);
+      ctx.strokeStyle = '#22d3ee';
+      ctx.strokeRect(flushX, by, 98, 36);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#a5f3fc';
       ctx.font = '700 11px Oxanium, system-ui, sans-serif';
-      ctx.fillText(`COOLING: ${this.coolingOn ? 'ON' : 'OFF'}`, coolX + 75, coolY + 23);
-      this.hitRects.push({ x0: coolX, y0: coolY, x1: coolX + 150, y1: coolY + 38, action: { type: 'toggleCooling' } });
+      ctx.fillText('FLUSH', flushX + 49, by + 22);
+      this.hitRects.push({ x0: flushX, y0: by, x1: flushX + 98, y1: by + 36, action: { type: 'flushCoolant' } });
+
+      const coolX = px + pw - 112;
+      ctx.fillStyle = this.coolingOn ? 'rgba(56,189,248,0.25)' : 'rgba(127,29,29,0.5)';
+      ctx.fillRect(coolX, by, 96, 36);
+      ctx.strokeStyle = this.coolingOn ? '#38bdf8' : '#fb7185';
+      ctx.strokeRect(coolX, by, 96, 36);
+      ctx.fillStyle = this.coolingOn ? '#bae6fd' : '#fecdd3';
+      ctx.fillText(this.coolingOn ? 'COOL ON' : 'COOL OFF', coolX + 48, by + 22);
+      this.hitRects.push({ x0: coolX, y0: by, x1: coolX + 96, y1: by + 36, action: { type: 'toggleCooling' } });
     } else if (this.activeApp === 'fleet') {
       ctx.textAlign = 'left';
       ctx.fillStyle = '#38bdf8';
@@ -595,13 +833,12 @@ export class DeskPcController {
       ctx.strokeRect(px + 16, py + 46, pw - 32, 66);
       ctx.fillStyle = '#94a3b8';
       ctx.font = '600 11px ui-monospace, monospace';
-      ctx.fillText(`UPTIME: ${upStr}    GPU LOAD: ${Math.round(this.gpuLoad)}%    MISSIONS: ${t.missionsCompleted}`, px + 28, py + 72);
+      ctx.fillText(`UPTIME: ${upStr}    GPU: ${Math.round(this.gpuLoad)}%    BLOCKS: ${this.blocksSolved}`, px + 28, py + 72);
       ctx.fillStyle = '#1e293b';
       ctx.fillRect(px + 28, py + 86, pw - 56, 12);
       ctx.fillStyle = this.gpuLoad > 85 ? '#fb7185' : '#a78bfa';
       ctx.fillRect(px + 28, py + 86, (pw - 56) * (this.gpuLoad / 100), 12);
 
-      // 2 Reserved Future App Slots
       for (let i = 0; i < 2; i++) {
         const sx = px + 16 + i * 232;
         const sy = py + 132;

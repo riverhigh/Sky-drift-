@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import type { PcAppId, PcLogEntry, PcState, PcThrottleMode } from './deskPc';
+import type { PcAppId, PcHashChallenge, PcLogEntry, PcState, PcThrottleMode } from './deskPc';
 import type { CitySpotInfo } from './citySpots';
+import type { InventorySlot } from './inventory';
 
 export type TimeOfDay = 'dusk' | 'sunset' | 'day';
 
@@ -412,6 +413,7 @@ export interface HudSnapshot {
   nearTerminal: boolean;
   nearWardrobe: boolean;
   nearBed: boolean;
+  nearFridge: boolean;
   nearElevator: boolean;
   elevatorFloor: 'penthouse' | 'ground';
   elevatorState: 'idle_ph' | 'closing' | 'transit_down' | 'idle_ground' | 'transit_up' | 'opening';
@@ -456,10 +458,21 @@ export interface HudSnapshot {
   pcUptimeSec: number;
   pcGpuLoad: number;
   pcLogs: PcLogEntry[];
+  pcDifficulty: number;
+  pcCoolantWear: number;
+  pcPowerCostPerMin: number;
+  pcHeatSpikeActive: boolean;
+  pcOverheatCount: number;
+  pcBlocksSolved: number;
+  pcHashChallenge: PcHashChallenge | null;
   bankBalance: number;
   bankInterestAccrued: number;
   nearSpot: CitySpotInfo | null;
   sprintBuffSec: number;
+  hunger: number; // 0..100
+  thirst: number; // 0..100
+  bagSlots: (InventorySlot | null)[];
+  fridgeSlots: (InventorySlot | null)[];
 }
 
 export interface SaveSlotMeta {
@@ -500,6 +513,10 @@ export interface SaveData {
   bankBalance?: number;
   bankInterestAccrued?: number;
   bankDayIndex?: number;
+  hunger?: number;
+  thirst?: number;
+  bagSlots?: (InventorySlot | null)[];
+  fridgeSlots?: (InventorySlot | null)[];
 }
 
 export interface TouchInputState {
