@@ -1272,12 +1272,14 @@ export function buildCityWorld(
     }
   }
 
-  // Outer silhouette horizon ring (960m..1520m) framing the massive 2x city cleanly!
+  // Outer silhouette horizon ring (960m..1520m) framing the massive city cleanly (kept OUT of the south desert corridor!)
   for (let i = 0; i < 84; i++) {
     const angle = (i / 84) * Math.PI * 2 + (rng() - 0.5) * 0.06;
     const dist = 960 + rng() * 540;
     const cx = Math.cos(angle) * dist;
     const cz = Math.sin(angle) * dist;
+    // Never place skyscrapers south of the city perimeter wall (desert approach zone!)
+    if (cz > 720 || (cz > 580 && Math.abs(cx) < 280)) continue;
     const w = 48 + rng() * 44;
     const h = 95 + rng() * 215;
     _dummy.position.set(cx, h * 0.5, cz);

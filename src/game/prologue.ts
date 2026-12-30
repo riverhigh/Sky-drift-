@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { BuildingCollider } from './types';
+import { animateHumanoid, buildSculptedHumanoid, type HumanoidRig } from './humanoid';
 
 export type ProloguePhase =
   | 'inactive'
@@ -242,7 +243,7 @@ function buildSculptedHoverCoupe(
   bodyBob: THREE.Group;
   trunkHinge: THREE.Group;
   trunkCrate: THREE.Group;
-  vexHead: THREE.Mesh;
+  vexRig: HumanoidRig;
   repulsorGlowMats: THREE.MeshBasicMaterial[];
   groundGlowDiscs: THREE.Mesh[];
 } {
@@ -444,30 +445,17 @@ function buildSculptedHoverCoupe(
     groundGlowDiscs.push(disc);
   }
 
-  // VEX sitting visibly inside the left driver seat!
-  const vexDriver = new THREE.Group();
-  vexDriver.position.set(-0.44, 0.62, -0.05);
-  const vexTorso = new THREE.Mesh(
-    new THREE.BoxGeometry(0.46, 0.46, 0.28),
-    new THREE.MeshStandardMaterial({ color: 0x3b2f2f, roughness: 0.82 })
-  );
-  vexTorso.position.y = 0.22;
-  const vexHead = new THREE.Mesh(
-    new THREE.SphereGeometry(0.155, 12, 12),
-    new THREE.MeshStandardMaterial({ color: 0xd9b394, roughness: 0.7 })
-  );
-  vexHead.position.y = 0.56;
-  const vexVisor = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.06, 0.12), cyanTrimMat);
-  vexVisor.position.set(0, 0.57, -0.11);
-  vexDriver.add(vexTorso, vexHead, vexVisor);
-  bodyBob.add(vexDriver);
+  // Sculpted VEX sitting visibly inside the left driver seat!
+  const vexRig = buildSculptedHumanoid({ preset: 'vex', seated: true, scale: 0.92 });
+  vexRig.group.position.set(-0.44, 0.72, 0.02);
+  bodyBob.add(vexRig.group);
 
   return {
     shell,
     bodyBob,
     trunkHinge,
     trunkCrate,
-    vexHead,
+    vexRig,
     repulsorGlowMats,
     groundGlowDiscs,
   };
@@ -486,20 +474,20 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
 
   const disposables: THREE.Texture[] = [];
 
-  // Coordinates strictly OUTSIDE the city grid (city ends at z = +774)
-  // Spawn & rendezvous beacon pushed ~600m south so Border Gate 04 is hidden in warm dusk fog on frame 1!
-  const borderZ = 792;
+  // Coordinates strictly OUTSIDE the 1600m city grid (-800..+800)
+  // Border Gate sits at z = +850, enclosed corridor runs z = 850..650, spawn sits 620m south at z = 1470!
+  const borderZ = 850;
   const wallHeight = 100;
   const portalClearHeight = 12.2;
   const HOVER_HEIGHT = 0.65;
 
-  const playerSpawnPos = new THREE.Vector3(0, 2.53, 1412);
-  const rendezvousPos = new THREE.Vector3(2.8, 0.14, 1392);
-  const carParkPos = new THREE.Vector3(-2.4, 0.14, 1392);
-  const carSpawnPos = new THREE.Vector3(-2.4, 0.14, 1482);
+  const playerSpawnPos = new THREE.Vector3(0, 2.53, 1470);
+  const rendezvousPos = new THREE.Vector3(2.8, 0.14, 1450);
+  const carParkPos = new THREE.Vector3(-2.4, 0.14, 1450);
+  const carSpawnPos = new THREE.Vector3(-2.4, 0.14, 1540);
   const carPos = carParkPos.clone();
-  const cratePos = new THREE.Vector3(-2.4, 0.14, 1396.4);
-  const trunkLocalOffset = new THREE.Vector3(-2.4, HOVER_HEIGHT + 0.92, 1394.0);
+  const cratePos = new THREE.Vector3(-2.4, 0.14, 1454.4);
+  const trunkLocalOffset = new THREE.Vector3(-2.4, HOVER_HEIGHT + 0.92, 1452.0);
 
   // Shared cached scratch vectors (ZERO allocations in update/fire loops!)
   const _mid = new THREE.Vector3();
@@ -532,13 +520,13 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
   const amberGlowMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, toneMapped: false });
 
   // ==================================================================
-  // 1. ENDLESS OPEN DESERT EXPANSE & HIGHWAY (z: 792 -> 2600)
+  // 1. ENDLESS OPEN DESERT EXPANSE & HIGHWAY (z: 850 -> 2670)
   // ==================================================================
   const desertGroup = new THREE.Group();
 
-  const desertFloor = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400), sandMat);
+  const desertFloor = new THREE.Mesh(new THREE.PlaneGeometry(2600, 2400), sandMat);
   desertFloor.rotation.x = -Math.PI * 0.5;
-  desertFloor.position.set(0, 0.08, 1780);
+  desertFloor.position.set(0, 0.08, 1950);
   desertFloor.receiveShadow = false;
   desertGroup.add(desertFloor);
 
@@ -566,13 +554,13 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
   const dashGeo = new THREE.PlaneGeometry(0.45, 7.5);
   const bollardPostGeo = new THREE.CylinderGeometry(0.14, 0.18, 1.35, 6);
   const bollardCapGeo = new THREE.BoxGeometry(0.34, 0.24, 0.34);
-  for (let z = 810; z <= 2280; z += 26) {
+  for (let z = borderZ + 18; z <= 2340; z += 26) {
     const dash = new THREE.Mesh(dashGeo, dashMat);
     dash.rotation.x = -Math.PI * 0.5;
     dash.position.set(0, 0.16, z);
     desertGroup.add(dash);
 
-    if ((z - 810) % 52 === 0 || z <= 864) {
+    if ((z - (borderZ + 18)) % 52 === 0 || z <= borderZ + 72) {
       for (const bx of [-13.2, 13.2]) {
         const post = new THREE.Mesh(bollardPostGeo, darkConcreteMat);
         post.position.set(bx, 0.72, z);
@@ -586,17 +574,17 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
   // Low-poly sand dune berms flanking the full highway expanse (zero buildings!)
   const duneGeo = new THREE.ConeGeometry(1, 1, 7);
   const duneConfigs = [
-    [-46, 860, 24, 7, 46], [48, 880, 26, 7.5, 48],
-    [-56, 975, 30, 8.5, 56], [58, 995, 32, 9.0, 58],
-    [-50, 1085, 28, 8, 52], [54, 1110, 30, 8.5, 54],
-    [-62, 1210, 34, 10, 62], [60, 1235, 32, 9.5, 60],
-    [-58, 1345, 34, 9.5, 64], [56, 1370, 32, 9.0, 58],
-    [-66, 1485, 38, 11, 68], [64, 1510, 36, 10.5, 66],
-    [-70, 1650, 42, 12, 74], [74, 1680, 44, 13, 78],
-    [-82, 1850, 48, 14, 86], [86, 1880, 50, 14.5, 88],
-    [-128, 1020, 58, 15, 102], [132, 1060, 60, 16, 108],
-    [-138, 1290, 62, 16, 112], [142, 1320, 64, 17, 116],
-    [-148, 1590, 68, 18, 120], [154, 1620, 72, 19, 128],
+    [-46, 918, 24, 7, 46], [48, 938, 26, 7.5, 48],
+    [-56, 1033, 30, 8.5, 56], [58, 1053, 32, 9.0, 58],
+    [-50, 1143, 28, 8, 52], [54, 1168, 30, 8.5, 54],
+    [-62, 1268, 34, 10, 62], [60, 1293, 32, 9.5, 60],
+    [-58, 1403, 34, 9.5, 64], [56, 1428, 32, 9.0, 58],
+    [-66, 1543, 38, 11, 68], [64, 1568, 36, 10.5, 66],
+    [-70, 1708, 42, 12, 74], [74, 1738, 44, 13, 78],
+    [-82, 1908, 48, 14, 86], [86, 1938, 50, 14.5, 88],
+    [-128, 1078, 58, 15, 102], [132, 1118, 60, 16, 108],
+    [-138, 1348, 62, 16, 112], [142, 1378, 64, 17, 116],
+    [-148, 1648, 68, 18, 120], [154, 1678, 72, 19, 128],
   ];
   for (const [dx, dz, rx, ry, rz] of duneConfigs) {
     const dune = new THREE.Mesh(duneGeo, duneMat);
@@ -608,10 +596,10 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
 
   // Terraced sandstone desert rock mesas (distant horizon landmarks)
   const mesaCoords = [
-    [-98, 940, 28, 18], [104, 960, 32, 22],
-    [-112, 1160, 36, 26], [116, 1190, 34, 24],
-    [-96, 1395, 34, 22], [102, 1425, 32, 20],
-    [-122, 1620, 42, 28], [126, 1650, 40, 26],
+    [-98, 998, 28, 18], [104, 1018, 32, 22],
+    [-112, 1218, 36, 26], [116, 1248, 34, 24],
+    [-96, 1453, 34, 22], [102, 1483, 32, 20],
+    [-122, 1678, 42, 28], [126, 1708, 40, 26],
   ];
   for (const [mx, mz, mw, mh] of mesaCoords) {
     const lower = new THREE.Mesh(new THREE.CylinderGeometry(mw * 0.72, mw, mh * 0.65, 7), rockMat);
@@ -627,7 +615,7 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
   for (let i = 0; i < 64; i++) {
     const side = i % 2 === 0 ? -1 : 1;
     const bx = side * (16.5 + ((i * 19) % 44));
-    const bz = 830 + ((i * 41) % 1100);
+    const bz = borderZ + 38 + ((i * 41) % 1100);
     const s = 0.65 + ((i * 7) % 10) * 0.16;
     const boulder = new THREE.Mesh(boulderGeo, rockMat);
     boulder.position.set(bx, s * 0.42, bz);
@@ -662,15 +650,15 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
     gg.add(legL, legR, beam, board);
     desertGroup.add(gg);
   };
-  addHighwayGantry(1240, 'BORDER GATE · 445M', 'CARGO CHECKPOINT AHEAD');
-  addHighwayGantry(1090, 'BORDER GATE · 295M', 'MAINTAIN LANE SPEED');
-  addHighwayGantry(960, 'CITY BORDER · 165M', 'AIRSPACE LOCKED');
-  addHighwayGantry(880, 'CITY BORDER · 85M', 'PREPARE CARGO SCAN');
-  addHighwayGantry(826, 'SCAN ZONE · 35M', 'OBEY OFFICER SIGNALS');
+  addHighwayGantry(1298, 'BORDER GATE · 445M', 'CARGO CHECKPOINT AHEAD');
+  addHighwayGantry(1148, 'BORDER GATE · 295M', 'MAINTAIN LANE SPEED');
+  addHighwayGantry(1018, 'CITY BORDER · 165M', 'AIRSPACE LOCKED');
+  addHighwayGantry(938, 'CITY BORDER · 85M', 'PREPARE CARGO SCAN');
+  addHighwayGantry(884, 'SCAN ZONE · 35M', 'OBEY OFFICER SIGNALS');
 
   // Desert Staging Outpost Shack near the rendezvous (zero dynamic PointLight for smooth mobile FPS!)
   const shack = new THREE.Group();
-  shack.position.set(20.5, 0.14, 1395);
+  shack.position.set(20.5, 0.14, 1453);
   const shackBody = new THREE.Mesh(new THREE.BoxGeometry(8.5, 3.8, 6.8), concreteMat);
   shackBody.position.y = 1.9;
   const shackRoof = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.45, 7.8), rustySlateMat);
@@ -691,19 +679,19 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
 
   const barrelGeo = new THREE.CylinderGeometry(0.42, 0.42, 1.25, 8);
   const barrelMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.65, metalness: 0.35 });
-  for (const [ox, oz] of [[15.2, 1392.4], [15.8, 1393.5], [14.7, 1393.8]]) {
+  for (const [ox, oz] of [[15.2, 1450.4], [15.8, 1451.5], [14.7, 1451.8]]) {
     const b = new THREE.Mesh(barrelGeo, barrelMat);
     b.position.set(ox, 0.76, oz);
     desertGroup.add(b);
   }
 
   // ==================================================================
-  // 1B. 200M ENCLOSED FORTIFIED POST-GATE ENTRY CORRIDOR (z: 792 -> 592)
+  // 1B. 200M ENCLOSED FORTIFIED POST-GATE ENTRY CORRIDOR (z: 850 -> 650)
   // Masks the city reveal cleanly so Tech Pirates ambush in a tense choke point!
   // ==================================================================
   const corridorGroup = new THREE.Group();
   const corrLen = 200;
-  const corrCenterZ = borderZ - corrLen * 0.5; // 692
+  const corrCenterZ = borderZ - corrLen * 0.5; // 750
   const corrFloor = new THREE.Mesh(new THREE.PlaneGeometry(25.6, corrLen), roadMat);
   corrFloor.rotation.x = -Math.PI * 0.5;
   corrFloor.position.set(0, 0.145, corrCenterZ);
@@ -751,7 +739,7 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
 
   // Single lightweight directional fill light for warm desert readability (no shadows!)
   const desertFill = new THREE.DirectionalLight(0xffcf99, 1.05);
-  desertFill.position.set(-45, 72, 1420);
+  desertFill.position.set(-45, 72, 1478);
   desertGroup.add(desertFill);
 
   group.add(desertGroup);
@@ -992,21 +980,22 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
   boothWin.position.set(11.15, 2.7, 13.5);
   booth.add(boothWin);
 
+  // Sculpted Lead Border Officer (walks up to the car window during cargo scan!) + Support Officer on left lane
+  const leadOfficerRig = buildSculptedHumanoid({ preset: 'officer', scale: 1.06, visorColor: 0x38bdf8 });
+  const leadOfficer = leadOfficerRig.group;
+  const leadOfficerHomeX = 9.4;
+  const leadOfficerCarX = 2.65;
+  let leadOfficerX = leadOfficerHomeX;
+  leadOfficer.position.set(leadOfficerX, 0.14, 13.5);
+  leadOfficer.rotation.y = Math.PI * 0.5; // Facing west (-X) toward the lane
+
+  const supportOfficerRig = buildSculptedHumanoid({ preset: 'officer', scale: 1.04, visorColor: 0xf59e0b });
+  const supportOfficer = supportOfficerRig.group;
+  supportOfficer.position.set(-9.6, 0.14, 12.8);
+  supportOfficer.rotation.y = -Math.PI * 0.62; // Facing toward approaching vehicles
+
   const officer = new THREE.Group();
-  officer.position.set(10.2, 0.14, 13.5);
-  const offBody = new THREE.Mesh(
-    new THREE.BoxGeometry(0.56, 1.05, 0.38),
-    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72 })
-  );
-  offBody.position.y = 0.92;
-  const offHead = new THREE.Mesh(
-    new THREE.SphereGeometry(0.22, 10, 10),
-    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45 })
-  );
-  offHead.position.y = 1.66;
-  const offVisor = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.2), cyanTrimMat);
-  offVisor.position.set(-0.14, 1.68, 0);
-  officer.add(offBody, offHead, offVisor);
+  officer.add(leadOfficer, supportOfficer);
 
   // Dynamic laser scanner arch projecting south of the gate (z = 804)
   const archFrameL = new THREE.Mesh(new THREE.BoxGeometry(0.65, 9.2, 0.65), steelMat);
@@ -1296,6 +1285,21 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
     blastDoor.position.y = doorCurrentY;
     gateCollider.minY = doorCurrentY;
     gateCollider.maxY = doorCurrentY + doorSlabHeight;
+
+    // Animate Border Officers: lead officer steps up to the passenger window during scan/alert!
+    const officerTargetX =
+      scanState === 'scanning' || scanState === 'alert'
+        ? leadOfficerCarX
+        : scanState === 'cleared'
+          ? 6.2
+          : leadOfficerHomeX;
+    const prevOffX = leadOfficerX;
+    leadOfficerX = THREE.MathUtils.damp(leadOfficerX, officerTargetX, 1.9, dt);
+    leadOfficer.position.x = leadOfficerX;
+    const offWalkSpeed = Math.abs(leadOfficerX - prevOffX) / Math.max(0.001, dt);
+    leadOfficer.rotation.y = officerTargetX < prevOffX + 0.05 ? Math.PI * 0.5 : -Math.PI * 0.5;
+    animateHumanoid(leadOfficerRig, dt, elapsed, offWalkSpeed, false);
+    animateHumanoid(supportOfficerRig, dt, elapsed, 0, false);
   };
 
   const update = (dt: number, elapsed: number, playerPos: THREE.Vector3, phase: ProloguePhase) => {
@@ -1334,7 +1338,7 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
       carDriveSpeed = THREE.MathUtils.damp(carDriveSpeed, targetSpd, 4.5, dt);
       carShell.position.z = Math.max(carParkPos.z, carShell.position.z - carDriveSpeed * dt);
       carPos.copy(carShell.position);
-      coupe.vexHead.position.y = 0.56 + Math.sin(elapsed * 3.2) * 0.015;
+      animateHumanoid(coupe.vexRig, dt, elapsed, 0, true);
       if (carShell.position.z <= carParkPos.z + 0.2) {
         carShell.position.copy(carParkPos);
         carPos.copy(carParkPos);
@@ -1348,7 +1352,7 @@ export function createPrologueSystem(scene: THREE.Scene): PrologueSystem {
     } else if (phase === 'rendezvous_crate' || phase === 'rendezvous_board') {
       beaconGroup.visible = false;
       carShell.visible = true;
-      coupe.vexHead.position.y = 0.56 + Math.sin(elapsed * 2.4) * 0.015;
+      animateHumanoid(coupe.vexRig, dt, elapsed, 0, true);
       if (crateStowT >= 0 && !crateStowed) {
         crateStowT = Math.min(1, crateStowT + dt * 1.9);
         crateGroup.position.lerpVectors(cratePos, trunkLocalOffset, crateStowT);

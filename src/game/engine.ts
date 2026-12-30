@@ -595,6 +595,7 @@ export class SkylineEngine {
   private prologue: PrologueSystem | null = null;
   private prologuePhase: ProloguePhase = 'inactive';
   private prologueScanTimer = 0;
+  private borderScanStep = 0;
   private prologueDialogue = '';
   private drivingPrologueCar = false;
   private lastProloguePrompt = '';
@@ -3639,6 +3640,7 @@ export class SkylineEngine {
     this.audio.unlock();
     this.prologuePhase = 'rendezvous_walk';
     this.prologueScanTimer = 0;
+    this.borderScanStep = 0;
     this.desertCommsStep = 0;
     this.lastProloguePrompt = '';
     this.prologueDialogue = 'VEX (COMMS): Meet me at the beacon on the desert highway. Don’t draw attention.';
@@ -3696,7 +3698,7 @@ export class SkylineEngine {
     this.prologue.setCrateStowed(false);
     this.prologue.setScanState('idle');
     this.prologue.clearPirates();
-    // Spawn on foot far down the desert highway facing straight north (-Z) toward the beacon & Border Gate 04 (z=792)
+    // Spawn on foot far down the desert highway facing straight north (-Z) toward the beacon & Border Gate 04 (z=850)
     this.position.copy(this.prologue.playerSpawnPos);
     this.yaw = 0;
     this.pitch = 0;
@@ -5736,10 +5738,21 @@ export class SkylineEngine {
       const isDriver = this.seat === 'driver';
 
       if (this.prologuePhase === 'border_drive' && this.mode === 'playing') {
-        // Chauffeured VEX drive from rendezvous bay straight to Border Gate 04 scanner arch (z=805)
+        // Chauffeured VEX drive from rendezvous bay straight to Border Gate 04 scanner arch (borderZ + 13 = 863)
         this.seat = 'passenger';
-        const remZ = this.position.z - 805;
-        throttleInput = remZ > 1.2 ? THREE.MathUtils.clamp(remZ * 0.042, 0.18, 0.92) : 0;
+        const stopZ = (this.prologue?.borderZ ?? 850) + 13.0;
+        const remZ = Math.max(0, this.position.z - stopZ);
+        // Smooth 30–60 km/h (~9.4–16.5 m/s) highway cruise, tapering gently to 0 under the scanner arch
+        const targetSpeedMs = remZ > 45 ? 16.2 : remZ > 2.5 ? THREE.MathUtils.clamp(remZ * 0.38, 3.2, 16.2) : 0;
+        const curFwdSpeed = Math.max(0, -this.velocity.z);
+        throttleInput =
+          targetSpeedMs <= 0.1
+            ? 0
+            : curFwdSpeed < targetSpeedMs - 0.8
+              ? THREE.MathUtils.clamp((targetSpeedMs - curFwdSpeed) * 0.16, 0.14, 0.58)
+              : curFwdSpeed > targetSpeedMs + 1.2
+                ? -THREE.MathUtils.clamp((curFwdSpeed - targetSpeedMs) * 0.14, 0.10, 0.42)
+                : 0.14;
         steerInput = 0;
         verticalInput = 0;
         this.throttleSetting = 0;
@@ -6133,9 +6146,10 @@ export class SkylineEngine {
         this.position.y = THREE.MathUtils.damp(this.position.y, roadY, 12.0, dt);
         this.hoverAltitude = roadY;
         if (this.prologuePhase === 'border_drive' || this.prologuePhase === 'border_scan' || this.prologuePhase === 'border_bribe_take' || this.prologuePhase === 'border_bribe_hand') {
-          // Hold car cleanly right in front of the locked Border Gate 04 blast door (z=792) until bribe clears it
-          if (!this.prologue?.borderCleared() && this.position.z < 799) {
-            this.position.z = 799;
+          // Hold car cleanly right in front of the locked Border Gate 04 blast door until bribe clears it
+          const holdZ = (this.prologue?.borderZ ?? 850) + 7.0;
+          if (!this.prologue?.borderCleared() && this.position.z < holdZ) {
+            this.position.z = holdZ;
             this.velocity.z = Math.max(0, this.velocity.z);
           }
         }
@@ -7018,46 +7032,61 @@ export class SkylineEngine {
           this.emitHud();
         }
       } else if (this.prologuePhase === 'border_drive' && this.mode === 'playing') {
-        // Multi-beat comms exchange across the long 600m desert highway approach
-        if (this.desertCommsStep === 0 && this.position.z <= 1265) {
+        const stopZ = this.prologue.borderZ + 13.0;
+        // Multi-beat comms exchange across the long 600m desert highway approach (borderZ = 850)
+        if (this.desertCommsStep === 0 && this.position.z <= 1320) {
           this.desertCommsStep = 1;
-          this.prologueDialogue = 'VEX: Easy ride out here—no patrol drones past milepost 40. Keep your head down.';
+          this.prologueDialogue = 'VEX: Easy cruise out here—no patrol drones past milepost 40. Keep your head down.';
           this.audio.playChime(1);
           this.emitHud();
-        } else if (this.desertCommsStep === 1 && this.position.z <= 1110) {
+        } else if (this.desertCommsStep === 1 && this.position.z <= 1170) {
           this.desertCommsStep = 2;
           this.prologueDialogue = 'VEX: Cargo’s shielded against standard sweeps, mostly. If the gate flags us, follow my lead.';
           this.audio.playChime(1);
           this.emitHud();
-        } else if (this.desertCommsStep === 2 && this.position.z <= 965) {
+        } else if (this.desertCommsStep === 2 && this.position.z <= 1020) {
           this.desertCommsStep = 3;
-          this.prologueDialogue = 'VEX: Border Gate 04 ahead in the fog. Slowing down for the scanner arch.';
+          this.prologueDialogue = 'VEX: Border Gate 04 rising out of the dusk. Easing down for the scanner arch.';
           this.audio.playChime(2);
           this.emitHud();
         }
-        if (this.position.z <= 806.5) {
+        // Keep hard cruise cap at ~58 km/h (18.0 m/s) during the desert drive
+        if (this.velocity.z < -18.0) this.velocity.z = -18.0;
+        if (this.position.z <= stopZ + 1.5) {
           this.velocity.set(0, 0, 0);
-          this.position.z = 805.5;
+          this.position.z = stopZ + 0.5;
           this.prologuePhase = 'border_scan';
-          this.prologueScanTimer = 2.1;
+          this.prologueScanTimer = 6.2;
+          this.borderScanStep = 0;
           this.prologue.setScanState('scanning');
-          this.prologueDialogue = 'BORDER OS: Scanning vehicle cargo bay... hold position.';
+          this.prologueDialogue = 'BORDER OS: Scanning vehicle cargo bay... hold position under the arch.';
           this.audio.playChime(2);
           this.emitHud();
         }
       } else if (this.prologuePhase === 'border_scan') {
         this.velocity.multiplyScalar(Math.exp(-8 * dt));
         this.prologueScanTimer -= dt;
+        if (this.borderScanStep === 0 && this.prologueScanTimer <= 4.3) {
+          this.borderScanStep = 1;
+          this.prologue.setScanState('alert');
+          this.prologueDialogue = 'OFFICER: Hold it. Cargo scan flagged something hot in the trunk.';
+          this.audio.playBump();
+          this.emitHud();
+        } else if (this.borderScanStep === 1 && this.prologueScanTimer <= 2.1) {
+          this.borderScanStep = 2;
+          this.prologueDialogue = 'VEX: Just diagnostic gear, officer. Keep it cool — grab the chip.';
+          this.audio.playChime(1);
+          this.emitHud();
+        }
         if (this.prologueScanTimer <= 0) {
           this.prologuePhase = 'border_bribe_take';
-          this.prologue.setScanState('alert');
-          this.prologueDialogue = 'VEX: Flagged the tech! Take this ID chip—there’s a bribe chip hidden underneath.';
-          this.audio.playBump();
+          this.prologueDialogue = 'VEX: Hidden bribe chip is tucked under the ID. Take it, then hand it to him.';
+          this.audio.playSwitchClick(true);
           this.emitHud();
         }
       } else if (this.prologuePhase === 'wave1' && this.mode === 'playing') {
-        // Silently swap Desert -> City while inside the enclosed 200m concrete corridor (zero pop-in!)
-        if (this.worldZone === 'desert' && this.position.z <= 750) {
+        // Silently swap Desert -> City while inside the enclosed 200m concrete corridor (z: 850 -> 650)
+        if (this.worldZone === 'desert' && this.position.z <= this.prologue.borderZ - 40) {
           this.setWorldZone('city');
         }
         const res = this.prologue.fireVexTracer(
@@ -7065,7 +7094,7 @@ export class SkylineEngine {
           dt
         );
         if (res.killed > 0) this.audio.playExplosion();
-        if (this.prologue.getAlivePirateCount() === 0 || this.position.z < 590) {
+        if (this.prologue.getAlivePirateCount() === 0 || this.position.z < this.prologue.borderZ - 202) {
           this.setWorldZone('city');
           this.prologuePhase = 'wave2';
           this.seat = 'passenger';
@@ -7077,7 +7106,7 @@ export class SkylineEngine {
           this.emitHud();
         }
       } else if (this.prologuePhase === 'wave2' && this.mode === 'playing') {
-        if (this.position.z < 430 || this.prologue.getAlivePirateCount() === 0) {
+        if (this.position.z < this.prologue.borderZ - 362 || this.prologue.getAlivePirateCount() === 0) {
           this.completePrologue(false);
         }
       }
