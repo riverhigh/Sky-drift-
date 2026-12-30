@@ -4,6 +4,8 @@ import type { CitySpotInfo } from './citySpots';
 import type { InventorySlot } from './inventory';
 import type { JetpackStallInfo } from './jetpack';
 import type { ActiveCallState, CommsSaveData, IncomingCallState } from './comms';
+import type { BlackjackJobId } from './hangarClub';
+import type { DroneHudState } from './miniDrone';
 
 export type TimeOfDay = 'dusk' | 'sunset' | 'day';
 
@@ -151,7 +153,7 @@ export type MissionKind = 'courier' | 'checkpoint' | 'taxi' | 'contraband' | 'bo
 
 export type HeatState = 'clear' | 'searching' | 'pursuit';
 
-export type GameMode = 'title' | 'playing' | 'onfoot' | 'taxiRide';
+export type GameMode = 'title' | 'playing' | 'onfoot' | 'taxiRide' | 'drone';
 
 export type CameraMode = 'cockpit' | 'chase';
 
@@ -496,6 +498,17 @@ export interface HudSnapshot {
   commsUnread: number;
   incomingCall: IncomingCallState | null;
   activeCall: ActiveCallState | null;
+  nearBlackjack: boolean;
+  nearClubElevator: 'ground' | 'roof' | null;
+  activeClubJob: {
+    id: BlackjackJobId;
+    title: string;
+    phase: 'pickup' | 'deliver';
+    objective: string;
+    distanceM: number;
+    rewardHotCr: number;
+  } | null;
+  drone: DroneHudState;
 }
 
 export interface SaveSlotMeta {

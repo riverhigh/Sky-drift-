@@ -87,6 +87,18 @@ import {
   type CommsSaveData,
   type IncomingCallState,
 } from './comms';
+import {
+  BLACKJACK_JOBS,
+  buildHangarClub,
+  type BlackjackJobId,
+  type HangarClubRig,
+} from './hangarClub';
+import {
+  DRONE_MAX_RANGE,
+  createMiniDroneSystem,
+  type DronePayloadId,
+  type MiniDroneSystem,
+} from './miniDrone';
 import type { CitySpotInfo, CitySpotItem } from './citySpots';
 import {
   BAG_SIZE,
@@ -470,6 +482,30 @@ export class SkylineEngine {
   private incomingCall: IncomingCallState | null = null;
   private activeCall: ActiveCallState | null = null;
 
+  // THE HANGAR CLUB, Blackjack NPC & 4 Theft Contracts
+  private hangarClub: HangarClubRig | null = null;
+  private nearBlackjack = false;
+  private nearClubElevator: 'ground' | 'roof' | null = null;
+  private clubVentBreached = false;
+  private activeClubJob: {
+    id: BlackjackJobId;
+    title: string;
+    phase: 'pickup' | 'deliver';
+    targetPos: THREE.Vector3;
+    rewardHotCr: number;
+    heatSpike: number;
+    targetMesh: THREE.Group | null;
+  } | null = null;
+
+  // Deployable FPV Mini-Drone (mode === 'drone')
+  private miniDrone: MiniDroneSystem | null = null;
+  private droneAnchorPos = new THREE.Vector3();
+  private droneAnchorYaw = 0;
+  private dronePrevMode: 'onfoot' | 'playing' = 'onfoot';
+  private touchDroneAction = false;
+  private touchDroneUp = false;
+  private touchDroneDown = false;
+
   // Player flight / on-foot state
   private shipRig = new THREE.Group();
   private position = new THREE.Vector3(0, 48, 210);
@@ -723,6 +759,11 @@ export class SkylineEngine {
       this.city.landingPads.push(this.safeHouse.padInfo);
       this.city.minimapBuildings.push({ x: 88, z: 83, w: 94, d: 72 });
       this.jetpacks = buildJetpackSystem(this.scene);
+      this.hangarClub = buildHangarClub(this.scene);
+      this.city.colliders.push(this.hangarClub.collider);
+      this.city.landingPads.push(this.hangarClub.padInfo);
+      this.city.minimapBuildings.push({ x: -74, z: 74, w: 56, d: 52 });
+      this.miniDrone = createMiniDroneSystem(this.scene);
 
       this.cockpit = createCockpitRig(this.save.accent, this.save.equippedSuit);
       this.cockpit.setVehicleView(this.save.activeVehicle);
@@ -751,6 +792,16 @@ export class SkylineEngine {
           z: Math.round(this.safeHouse.padCenter.z),
           isPad: true,
           tags: ['home', 'base', 'safe', 'house', 'pad', 'garage', 'wardrobe'],
+        },
+        {
+          id: 'hangar-club',
+          name: 'THE HANGAR CLUB',
+          district: 'Underworld West',
+          x: -68,
+          y: 28,
+          z: 74,
+          isPad: true,
+          tags: ['club', 'hangar', 'blackjack', 'fixer', 'crime', 'heist', 'pad'],
         },
         {
           id: 'downtown-spire',
@@ -946,16 +997,17 @@ export class SkylineEngine {
   }
 
   private syncVehicleVisibility(): void {
+    const isDrone = this.mode === 'drone';
     const showChase = this.mode === 'playing' && this.cameraMode === 'chase';
     if (this.chaseVehicleMesh) this.chaseVehicleMesh.visible = showChase;
     if (this.cockpit) {
-      this.cockpit.group.visible = this.mode !== 'onfoot' && !showChase;
+      this.cockpit.group.visible = this.mode !== 'onfoot' && !isDrone && !showChase;
     }
     if (this.viewModel) {
       this.viewModel.group.visible = this.mode === 'onfoot';
     }
     if (this.parkedVehicleMesh) {
-      this.parkedVehicleMesh.visible = this.mode === 'onfoot';
+      this.parkedVehicleMesh.visible = this.mode === 'onfoot' || isDrone;
     }
   }
 
@@ -1025,8 +1077,10 @@ export class SkylineEngine {
         return;
       }
       if (code === 'KeyP') this.toggleWatch();
+      if (code === 'KeyV') this.deployMiniDrone();
       if (code === 'KeyE' && this.nearParkedVehicle) this.boardVehicle();
       else if (code === 'KeyE' && this.nearHijackCar) this.hijackStreetCar();
+      else if (code === 'KeyE' && this.nearClubElevator) this.rideClubElevator();
       else if (code === 'KeyE' && this.nearElevator) this.rideElevator();
       else if (code === 'KeyE' && this.nearToilet) this.useToilet();
       else if (code === 'KeyE' && this.nearBath) this.takeBath();
@@ -1034,8 +1088,16 @@ export class SkylineEngine {
       else if (code === 'KeyE' && this.nearTerminal) this.openDeskPc();
       if (code === 'KeyH') this.toggleHolster();
       if (code === 'KeyR') this.reloadWeapon();
-      if (code === 'Space' || code === 'KeyC' || code === 'ControlLeft') this.fireWeapon();
+      if ((code === 'Space' && !this.jetpackActive) || code === 'KeyC' || code === 'ControlLeft') this.fireWeapon();
       if (code === 'KeyM') this.toggleMute();
+    } else if (this.mode === 'drone') {
+      if (code === 'KeyV' || code === 'Escape') this.recallMiniDrone();
+      if (code === 'Digit1') this.setDronePayload('recon');
+      if (code === 'Digit2') this.setDronePayload('drill');
+      if (code === 'Digit3') this.setDronePayload('dart');
+      if (code === 'Digit4') this.setDronePayload('smoke');
+      if (code === 'KeyT') this.toggleDroneThermal();
+      if (code === 'KeyF') this.triggerDroneAction();
     }
   };
 
@@ -2756,6 +2818,19 @@ export class SkylineEngine {
       }
     }
 
+    // 1b. Check THE HANGAR CLUB interior lounge vs rooftop hangar deck
+    if (this.hangarClub && x >= -102 && x <= -46 && z >= 48 && z <= 100) {
+      if (refY >= this.hangarClub.roofY - 3.5) {
+        bestY = this.hangarClub.roofY + 0.1;
+        bestName = 'THE HANGAR CLUB';
+        bestIsSafeHouse = false;
+      } else {
+        bestY = this.hangarClub.groundY;
+        bestName = 'The Hangar Lounge';
+        bestIsSafeHouse = false;
+      }
+    }
+
     // 2. Check all building rooftops, landing pads, bridges & curved highway decks
     if (this.city) {
       const cols = this.city.colliders;
@@ -3123,9 +3198,232 @@ export class SkylineEngine {
 
   public requestNextContractFromCall(): void {
     this.activeCall = null;
-    const pool: MissionKind[] = ['contraband', 'boost', 'heist'];
-    const next = pool[this.save.missionsCompleted % pool.length];
-    this.startMission(next);
+    const pool: BlackjackJobId[] = ['tech_heist', 'car_boost', 'bike_snatch', 'drone_hijack'];
+    this.startBlackjackJob(pool[this.save.missionsCompleted % pool.length]);
+    this.emitHud();
+  }
+
+  // ------------------------------------------------------------------
+  // THE HANGAR CLUB Elevator & Blackjack Theft Contracts
+  // ------------------------------------------------------------------
+  public rideClubElevator(): void {
+    if (!this.hangarClub || !this.nearClubElevator || this.mode !== 'onfoot') return;
+    this.audio.unlock();
+    if (this.nearClubElevator === 'ground') {
+      const rp = this.hangarClub.elevatorRoofPos;
+      this.position.set(rp.x + 2.5, rp.y + 2.25, rp.z);
+      this.landedSurfaceY = rp.y;
+      this.showBanner('info', 'Rooftop Hangar Bay', 'Wide landing deck · fly straight in or step out');
+    } else {
+      const gp = this.hangarClub.elevatorGroundPos;
+      this.position.set(gp.x + 3.0, gp.y + 2.25, gp.z);
+      this.landedSurfaceY = gp.y;
+      this.showBanner('info', 'The Hangar Club Lounge', 'Find Blackjack at the north VIP booth');
+    }
+    this.fallStartY = this.position.y;
+    this.onFootVy = 0;
+    this.audio.playChime(2);
+    this.emitHud();
+  }
+
+  private clearClubJobMesh(): void {
+    if (this.activeClubJob?.targetMesh) {
+      this.scene.remove(this.activeClubJob.targetMesh);
+      this.activeClubJob.targetMesh = null;
+    }
+  }
+
+  public startBlackjackJob(jobId: BlackjackJobId): void {
+    const spec = BLACKJACK_JOBS.find((j) => j.id === jobId) ?? BLACKJACK_JOBS[0];
+    this.clearClubJobMesh();
+    this.audio.unlock();
+
+    // Pick clean, dramatic, accessible world coordinates for each contract type
+    const targetPos =
+      jobId === 'tech_heist'
+        ? new THREE.Vector3(16, 1.4, -272) // Downtown Spire plaza
+        : jobId === 'car_boost'
+          ? new THREE.Vector3(148, 1.4, -148) // North-East avenue lot
+          : jobId === 'bike_snatch'
+            ? new THREE.Vector3(-148, 1.4, -148) // North-West avenue lot
+            : new THREE.Vector3(0, 48, -148); // Mid-sky cargo drone lane
+
+    // Build visible 3D target prop + beacon ring
+    const g = new THREE.Group();
+    const colHex = new THREE.Color(spec.accent).getHex();
+    const beacon = new THREE.Mesh(
+      new THREE.RingGeometry(2.6, 3.3, 28),
+      new THREE.MeshBasicMaterial({ color: colHex, side: THREE.DoubleSide, transparent: true, opacity: 0.85, toneMapped: false })
+    );
+    beacon.rotation.x = -Math.PI * 0.5;
+    beacon.position.y = jobId === 'drone_hijack' ? -1.4 : -0.8;
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.18, 0.18, 65, 8, 1, true),
+      new THREE.MeshBasicMaterial({ color: colHex, transparent: true, opacity: 0.16, depthWrite: false, toneMapped: false })
+    );
+    beam.position.y = 32;
+    g.add(beacon, beam);
+
+    if (jobId === 'car_boost') {
+      const car = buildExteriorVehicleMesh('phantomgt', colHex);
+      g.add(car);
+    } else if (jobId === 'bike_snatch') {
+      const bike = buildExteriorVehicleMesh('viperx', colHex);
+      g.add(bike);
+    } else if (jobId === 'drone_hijack') {
+      const core = new THREE.Mesh(
+        new THREE.OctahedronGeometry(1.1, 0),
+        new THREE.MeshStandardMaterial({ color: colHex, emissive: colHex, emissiveIntensity: 0.65, metalness: 0.6, roughness: 0.25 })
+      );
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(2.1, 0.14, 8, 22),
+        new THREE.MeshBasicMaterial({ color: 0xfbbf24, toneMapped: false })
+      );
+      ring.rotation.x = Math.PI * 0.5;
+      g.add(core, ring);
+    } else {
+      const crate = new THREE.Mesh(
+        new THREE.BoxGeometry(1.4, 1.0, 1.1),
+        new THREE.MeshStandardMaterial({ color: 0x0f172a, emissive: colHex, emissiveIntensity: 0.35, metalness: 0.6, roughness: 0.3 })
+      );
+      g.add(crate);
+    }
+    g.position.copy(targetPos);
+    this.scene.add(g);
+
+    this.activeClubJob = {
+      id: spec.id,
+      title: spec.title,
+      phase: 'pickup',
+      targetPos,
+      rewardHotCr: spec.rewardHotCr,
+      heatSpike: spec.heatSpike,
+      targetMesh: g,
+    };
+    this.pushCommsMessage('blackjack', `${spec.title} live. ${spec.subtitle}.`, 'brief');
+    this.audio.playChime(3);
+    this.showBanner('info', `Contract: ${spec.title}`, 'Follow the glowing city beacon to recover the target');
+    this.emitHud();
+  }
+
+  public cancelClubJob(): void {
+    this.clearClubJobMesh();
+    this.activeClubJob = null;
+    this.audio.playSwitchClick(false);
+    this.emitHud();
+  }
+
+  // ------------------------------------------------------------------
+  // Deployable FPV Mini-Drone (mode === 'drone')
+  // ------------------------------------------------------------------
+  public deployMiniDrone(): void {
+    if (!this.miniDrone || this.mode === 'drone' || this.mode === 'title' || this.mode === 'taxiRide') return;
+    this.audio.unlock();
+    this.dronePrevMode = this.mode === 'playing' ? 'playing' : 'onfoot';
+    this.droneAnchorPos.copy(this.position);
+    this.droneAnchorYaw = this.yaw;
+    const spawnPos = this.position.clone().add(new THREE.Vector3(-Math.sin(this.yaw) * 1.4, 0.2, -Math.cos(this.yaw) * 1.4));
+    this.miniDrone.spawnAt(spawnPos, this.yaw);
+    this.mode = 'drone';
+    this.watchOpen = false;
+    this.draggingHolo = false;
+    this.syncVehicleVisibility();
+    this.audio.playChime(3);
+    this.showBanner('info', 'Mini-Drone Deployed', '[V] Recall · [1-4] Payload · [T] Thermal · [F] Use Tool');
+    this.emitHud();
+  }
+
+  public recallMiniDrone(): void {
+    if (!this.miniDrone || this.mode !== 'drone') return;
+    this.miniDrone.hide();
+    this.mode = this.dronePrevMode;
+    this.position.copy(this.droneAnchorPos);
+    this.yaw = this.droneAnchorYaw;
+    this.pitch = 0;
+    this.roll = 0;
+    this.lookYaw = 0;
+    this.lookPitch = 0;
+    this.syncVehicleVisibility();
+    this.audio.playSwitchClick(false);
+    this.showBanner('info', 'Drone Recalled', 'Optical feed closed');
+    this.emitHud();
+  }
+
+  public setDronePayload(p: DronePayloadId): void {
+    this.miniDrone?.setPayload(p);
+    this.audio.playSwitchClick(true);
+    this.emitHud();
+  }
+
+  public toggleDroneThermal(): void {
+    this.miniDrone?.toggleThermal();
+    this.audio.playSwitchClick(true);
+    this.emitHud();
+  }
+
+  public triggerDroneAction(): void {
+    if (!this.miniDrone || this.mode !== 'drone') return;
+    const d = this.miniDrone;
+    if (d.payload === 'recon') {
+      d.taggedCount += 1;
+      d.statusHint = `TARGET TAGGED (#${d.taggedCount})`;
+      this.audio.playChime(4);
+    } else if (d.payload === 'smoke') {
+      d.spawnSmokeCloud(d.position.clone());
+      d.statusHint = 'SMOKE CLOUD DEPLOYED';
+      this.audio.playCloudWhoosh();
+    } else if (d.payload === 'dart') {
+      d.statusHint = 'MICRO-DART FIRED';
+      this.audio.playLaser(false);
+      // Quietly progress Drone Hijack contract if within dart range!
+      if (this.activeClubJob && this.activeClubJob.id === 'drone_hijack' && this.activeClubJob.phase === 'pickup') {
+        if (d.position.distanceTo(this.activeClubJob.targetPos) < 26) {
+          this.advanceClubJobToDeliver();
+        }
+      }
+    } else if (d.payload === 'drill') {
+      d.spawnDrillSpark(d.position.clone().add(new THREE.Vector3(-Math.sin(d.yaw) * 0.5, 0, -Math.cos(d.yaw) * 0.5)));
+      if (this.hangarClub && d.position.distanceTo(this.hangarClub.ventPos) < 5.5 && !this.clubVentBreached) {
+        d.drillProgress = Math.min(1, d.drillProgress + 0.36);
+        d.statusHint = `DRILLING VENT ${Math.round(d.drillProgress * 100)}%`;
+        if (d.drillProgress >= 1) {
+          this.clubVentBreached = true;
+          d.statusHint = 'VENT BREACHED — FLY INSIDE!';
+          this.audio.playMissionComplete();
+          this.showBanner('complete', 'Club Vent Breached', 'East vent shaft open for mini-drone infiltration');
+        }
+      } else {
+        d.statusHint = 'NO LOCKED GRATE IN RANGE';
+      }
+      this.audio.playBump();
+    }
+    this.emitHud();
+  }
+
+  public setTouchDroneUp(down: boolean): void {
+    this.touchDroneUp = down;
+  }
+
+  public setTouchDroneDown(down: boolean): void {
+    this.touchDroneDown = down;
+  }
+
+  private advanceClubJobToDeliver(): void {
+    if (!this.activeClubJob) return;
+    this.activeClubJob.phase = 'deliver';
+    this.clearClubJobMesh();
+    const isVeh = this.activeClubJob.id === 'car_boost' || this.activeClubJob.id === 'bike_snatch';
+    const dest = isVeh
+      ? (this.hangarClub?.padCenter.clone() ?? new THREE.Vector3(-68, 26.2, 74))
+      : (this.hangarClub?.blackjackPos.clone() ?? new THREE.Vector3(-74, 0.28, 55.5));
+    this.activeClubJob.targetPos.copy(dest);
+    this.addHeat(this.activeClubJob.heatSpike, `${this.activeClubJob.title} triggered alert`);
+    this.audio.playChime(4);
+    this.showBanner(
+      'info',
+      `${this.activeClubJob.title}: ESCAPE!`,
+      isVeh ? 'Deliver to THE HANGAR CLUB rooftop bay' : 'Return to BLACKJACK inside The Hangar Club'
+    );
     this.emitHud();
   }
 
@@ -3854,6 +4152,10 @@ export class SkylineEngine {
       this.camera.lookAt(
         this.shipRig.localToWorld(_targetLocal.set(0, 0.45, -1.2))
       );
+    } else if (this.mode === 'drone') {
+      this.camera.position.set(0, 0, 0);
+      _lookEuler.set(0, 0, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_lookEuler);
     } else {
       let shiftRoll = 0;
       let shiftPitch = 0;
@@ -4044,6 +4346,48 @@ export class SkylineEngine {
       commsUnread: countUnreadMessages((this.save.comms ?? createDefaultCommsSave()).messages),
       incomingCall: this.incomingCall ? { ...this.incomingCall } : null,
       activeCall: this.activeCall ? { ...this.activeCall } : null,
+      nearBlackjack: this.nearBlackjack,
+      nearClubElevator: this.nearClubElevator,
+      activeClubJob: this.activeClubJob
+        ? {
+            id: this.activeClubJob.id,
+            title: this.activeClubJob.title,
+            phase: this.activeClubJob.phase,
+            objective:
+              this.activeClubJob.phase === 'pickup'
+                ? 'Recover target at beacon'
+                : this.activeClubJob.id === 'car_boost' || this.activeClubJob.id === 'bike_snatch'
+                  ? 'Deliver to Hangar Club roof bay'
+                  : 'Return to Blackjack',
+            distanceM: Math.round(this.position.distanceTo(this.activeClubJob.targetPos)),
+            rewardHotCr: this.activeClubJob.rewardHotCr,
+          }
+        : null,
+      drone: this.miniDrone
+        ? {
+            active: this.mode === 'drone',
+            battery: Math.round(this.miniDrone.battery),
+            signal: Math.round(this.miniDrone.signal),
+            payload: this.miniDrone.payload,
+            thermalOn: this.miniDrone.thermalOn,
+            altitudeM: Math.round(this.miniDrone.position.y),
+            distanceM: Math.round(this.miniDrone.position.distanceTo(this.droneAnchorPos)),
+            drillProgress: this.miniDrone.drillProgress,
+            taggedCount: this.miniDrone.taggedCount,
+            statusHint: this.miniDrone.statusHint,
+          }
+        : {
+            active: false,
+            battery: 100,
+            signal: 100,
+            payload: 'recon',
+            thermalOn: false,
+            altitudeM: 0,
+            distanceM: 0,
+            drillProgress: 0,
+            taggedCount: 0,
+            statusHint: '',
+          },
       ...this.deskPc.getSnapshot(),
     });
   }
@@ -4205,8 +4549,11 @@ export class SkylineEngine {
         this.position.x += _forward.x * throttleInput * walkSpeed * dt;
         this.position.z += _forward.z * throttleInput * walkSpeed * dt;
 
-        // Solid collision against retro JET-RENT kiosks
+        // Solid collision against retro JET-RENT kiosks & The Hangar Club walls
         this.jetpacks?.resolveCollision(this.position, 0.72);
+        if (this.hangarClub && this.hangarClub.isInsideBounds(this.position)) {
+          this.hangarClub.resolveOnFootCollision(this.position, 0.72);
+        }
 
         let floorY = this.landedSurfaceY;
         const airborne = this.position.y > this.landedSurfaceY + 2.55 || wantsThrust || this.onFootVy > 0.2;
@@ -4316,8 +4663,10 @@ export class SkylineEngine {
         this.roll = 0;
         this.velocity.set(0, this.onFootVy, 0);
 
-        // Detect nearby JET-RENT kiosk
+        // Detect nearby JET-RENT kiosk, Blackjack NPC & Hangar Club elevator
         this.nearJetpackStall = this.jetpacks?.getNearestStall(this.position) ?? null;
+        this.nearBlackjack = this.hangarClub?.isNearBlackjack(this.position) ?? false;
+        this.nearClubElevator = this.hangarClub?.isNearElevator(this.position) ?? null;
       }
 
       // Slow automatic cell recharge after pausing fire
@@ -4352,6 +4701,42 @@ export class SkylineEngine {
         }
       }
       this.nearSpot = foundSpot;
+    } else if (this.mode === 'drone' && this.miniDrone) {
+      // Micro-collision FPV Mini-Drone flight loop (0.25m radius)
+      const d = this.miniDrone;
+      let fIn = 0;
+      let sIn = 0;
+      let vIn = 0;
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fIn += 1;
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fIn -= 1;
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) sIn += 1;
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) sIn -= 1;
+      if (this.keys.has('Space') || this.keys.has('KeyE') || this.touchDroneUp) vIn += 1;
+      if (this.keys.has('ShiftLeft') || this.keys.has('KeyQ') || this.touchDroneDown) vIn -= 1;
+      fIn = THREE.MathUtils.clamp(fIn + this.touch.throttle, -1, 1);
+      sIn = THREE.MathUtils.clamp(sIn + this.touch.steer, -1, 1);
+
+      d.yaw += sIn * 2.1 * dt;
+      d.pitch = THREE.MathUtils.clamp(this.lookPitch, -0.85, 0.65);
+      const speed = 17.5;
+      d.position.x += -Math.sin(d.yaw) * fIn * speed * dt;
+      d.position.z += -Math.cos(d.yaw) * fIn * speed * dt;
+      d.position.y = THREE.MathUtils.clamp(d.position.y + vIn * 12.0 * dt, 0.6, MAX_ALTITUDE);
+
+      // Signal tether & battery drain
+      const dist = d.position.distanceTo(this.droneAnchorPos);
+      d.signal = Math.max(0, Math.min(100, Math.round((1 - Math.max(0, dist - 80) / (DRONE_MAX_RANGE - 80)) * 100)));
+      d.battery = Math.max(0, d.battery - 1.1 * dt);
+      if (d.battery <= 0 || dist > DRONE_MAX_RANGE) {
+        this.recallMiniDrone();
+        this.showBanner('fail', dist > DRONE_MAX_RANGE ? 'Signal Lost' : 'Battery Depleted', 'Drone auto-returned to wrist link');
+      } else {
+        this.position.copy(d.position);
+        this.yaw = d.yaw;
+        this.pitch = d.pitch;
+        this.roll = 0;
+        this.velocity.set(0, 0, 0);
+      }
     } else if (this.mode === 'taxiRide') {
       // Smooth autonomous Aero-Taxi flight between start & destination
       this.taxiRideProgress = Math.min(1, this.taxiRideProgress + dt * 0.11);
@@ -5499,6 +5884,62 @@ export class SkylineEngine {
           : null;
     this.holoDeck?.update(dt, this.elapsed, watchState, liveWatchPos ?? null);
     this.jetpacks?.update(dt, this.elapsed);
+    this.hangarClub?.update(dt, this.elapsed, this.position, this.clubVentBreached);
+    this.miniDrone?.updateVisuals(dt, this.elapsed);
+
+    // Update active Blackjack theft contract (tech heist, car boost, bike snatch, drone hijack)
+    if (this.activeClubJob) {
+      const job = this.activeClubJob;
+      if (job.targetMesh) {
+        job.targetMesh.rotation.y = this.elapsed * (job.id === 'drone_hijack' ? 1.8 : 0.7);
+        if (job.id === 'drone_hijack') {
+          job.targetMesh.position.y = job.targetPos.y + Math.sin(this.elapsed * 2.0) * 1.4;
+        }
+      }
+      const dist = this.position.distanceTo(job.targetPos);
+      if (job.phase === 'pickup' && dist < (job.id === 'drone_hijack' ? 16 : 9.5)) {
+        this.advanceClubJobToDeliver();
+      } else if (job.phase === 'deliver') {
+        const isVeh = job.id === 'car_boost' || job.id === 'bike_snatch';
+        const arrived = isVeh
+          ? Boolean(this.hangarClub?.isInsideRoofHangar(this.position))
+          : dist < 6.5;
+        if (arrived) {
+          const rew = job.rewardHotCr;
+          const title = job.title;
+          this.clearClubJobMesh();
+          this.activeClubJob = null;
+          this.hotCredits += rew;
+          this.save.missionsCompleted += 1;
+          this.save.streak += 1;
+          this.pushCommsMessage(
+            'blackjack',
+            `${title} closed! Wired ${rew} HOT CR. Call me to collect your +50 HOT CR check-in bonus.`,
+            'receipt',
+            50
+          );
+          this.incomingCall = {
+            contactId: 'blackjack',
+            name: 'BLACKJACK',
+            role: 'Underground Fixer',
+            reason: `${title} payout (+50 HOT CR)`,
+            lines: [
+              `Solid haul on ${title}. ${rew} HOT CR just hit your encrypted account.`,
+              'Adding a 50 HOT CR fixer bonus for clean delivery to The Hangar.',
+              'Wash it on DISP-02 at SAFE-01 or grab another contract anytime.',
+            ],
+            bonusHotCr: 50,
+            bonusCleanCr: 0,
+            ttl: 28,
+          };
+          this.persistCurrentSave();
+          this.audio.playMissionComplete();
+          this.audio.playIncomingCall();
+          this.showBanner('complete', `${title} COMPLETE`, `+${rew} HOT CR wired · Blackjack is calling!`, rew);
+          this.emitHud();
+        }
+      }
+    }
 
     // Tick hands-free COMMS call timers
     if (this.incomingCall) {
@@ -5582,6 +6023,10 @@ export class SkylineEngine {
     this.safeHouse?.dispose();
     this.jetpacks?.dispose();
     this.jetpacks = null;
+    this.hangarClub?.dispose();
+    this.hangarClub = null;
+    this.miniDrone?.dispose();
+    this.miniDrone = null;
     this.city?.dispose();
     this.textures?.dispose();
     this.composer?.dispose();

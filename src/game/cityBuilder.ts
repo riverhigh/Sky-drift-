@@ -967,6 +967,7 @@ export function buildCityWorld(
       const usableMaxZ = maxEdgeZ - roadHalf - SIDEWALK_MARGIN;
 
       const isSafeHouseCell = bx === 0 && bz === 0;
+      const isClubCell = bx === -1 && bz === 0;
       const cell: OccupancyCell = {
         bx,
         bz,
@@ -976,7 +977,7 @@ export function buildCityWorld(
         usableMaxX,
         usableMinZ,
         usableMaxZ,
-        reserved: isSafeHouseCell,
+        reserved: isSafeHouseCell || isClubCell,
         building: null,
       };
       cells.push(cell);
@@ -1010,6 +1011,24 @@ export function buildCityWorld(
   footprints.push(safeHouseFootprint);
   const shCell = cellMap.get('0,0');
   if (shCell) shCell.building = safeHouseFootprint;
+
+  // Reserve THE HANGAR CLUB footprint inside block (-1, 0) across the west avenue
+  const clubFootprint: PlacedFootprint = {
+    bx: -1,
+    bz: 0,
+    cx: -74,
+    cz: 74,
+    w: 62,
+    d: 58,
+    minX: -105,
+    maxX: -43,
+    minZ: 45,
+    maxZ: 103,
+    maxY: 36,
+  };
+  footprints.push(clubFootprint);
+  const clubCell = cellMap.get('-1,0');
+  if (clubCell) clubCell.building = clubFootprint;
 
   // Populate validated towers & rooftop landing pads across the 10x10 occupancy grid
   const spireMatrices: THREE.Matrix4[] = [];

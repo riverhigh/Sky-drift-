@@ -16,6 +16,7 @@ import {
   Navigation,
   Package,
   Plus,
+  Radio,
   RotateCcw,
   Shield,
   SlidersHorizontal,
@@ -44,6 +45,8 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import type { CitySpotInfo } from './game/citySpots';
 import { createDefaultBag, createDefaultFridge } from './game/inventory';
+import { BLACKJACK_JOBS } from './game/hangarClub';
+import { DRONE_PAYLOADS } from './game/miniDrone';
 
 const INITIAL_HUD: HudSnapshot = {
   mode: 'title',
@@ -195,6 +198,21 @@ const INITIAL_HUD: HudSnapshot = {
   commsUnread: 0,
   incomingCall: null,
   activeCall: null,
+  nearBlackjack: false,
+  nearClubElevator: null,
+  activeClubJob: null,
+  drone: {
+    active: false,
+    battery: 100,
+    signal: 100,
+    payload: 'recon',
+    thermalOn: false,
+    altitudeM: 0,
+    distanceM: 0,
+    drillProgress: 0,
+    taggedCount: 0,
+    statusHint: '',
+  },
 };
 
 function formatTime(sec: number): string {
@@ -246,6 +264,7 @@ export default function App() {
   const [taxiMenuOpen, setTaxiMenuOpen] = useState(false);
   const [activeSpot, setActiveSpot] = useState<CitySpotInfo | null>(null);
   const [bagMode, setBagMode] = useState<'closed' | 'bag' | 'fridge'>('closed');
+  const [blackjackOpen, setBlackjackOpen] = useState(false);
   const [titlePanel, setTitlePanel] = useState<'main' | 'new' | 'load'>('main');
   const [confirmOverwriteSlot, setConfirmOverwriteSlot] = useState<(1 | 2 | 3) | null>(null);
   const [isTouch, setIsTouch] = useState(false);
@@ -288,6 +307,7 @@ export default function App() {
         setTaxiMenuOpen(false);
         setActiveSpot(null);
         setBagMode('closed');
+        setBlackjackOpen(false);
         engineRef.current?.setFridgeOpen(false);
         setActiveSheet('none');
       }
@@ -328,6 +348,12 @@ export default function App() {
       } else if (hud.nearTerminal) {
         setActiveSheet('none');
         engineRef.current?.openDeskPc();
+      } else if (hud.nearBlackjack) {
+        setActiveSheet('none');
+        setBlackjackOpen(true);
+      } else if (hud.nearClubElevator) {
+        setActiveSheet('none');
+        engineRef.current?.rideClubElevator();
       } else if (hud.nearJetpackStall) {
         setActiveSheet('none');
         engineRef.current?.rentJetpack();
@@ -338,7 +364,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onInteractKey);
     return () => window.removeEventListener('keydown', onInteractKey);
-  }, [hud.mode, hud.nearTerminal, hud.nearWardrobe, hud.nearFridge, hud.nearSpot, hud.nearJetpackStall, hud.wakingUp, hud.pcFocused]);
+  }, [hud.mode, hud.nearTerminal, hud.nearWardrobe, hud.nearFridge, hud.nearSpot, hud.nearJetpackStall, hud.nearBlackjack, hud.nearClubElevator, hud.wakingUp, hud.pcFocused]);
 
   const getMinimapData = useCallback((): MinimapData | null => {
     return engineRef.current ? engineRef.current.getMinimapData() : null;
@@ -360,7 +386,14 @@ export default function App() {
         : 'Spectre V1';
 
   const anyModalOpen =
-    terminalOpen || wardrobeOpen || navOpen || taxiMenuOpen || activeSpot !== null || bagMode !== 'closed' || hud.pcFocused;
+    terminalOpen ||
+    wardrobeOpen ||
+    navOpen ||
+    taxiMenuOpen ||
+    blackjackOpen ||
+    activeSpot !== null ||
+    bagMode !== 'closed' ||
+    hud.pcFocused;
   const isDriver = hud.mode === 'playing' && hud.seat === 'driver';
   const isPassenger = hud.mode === 'playing' && hud.seat !== 'driver';
 
@@ -794,16 +827,41 @@ export default function App() {
 
               {/* Active Mode / Vehicle Line */}
               <div className="text-xs font-medium text-white/95 truncate">
-                {hud.mode === 'onfoot'
-                  ? hud.landedOnSafeHouse
-                    ? 'On Foot · AEGIS SAFE-01'
-                    : hud.altitudeM < 12
-                      ? 'On Foot · City Street'
-                      : 'On Foot · City Rooftop'
-                  : hud.mode === 'taxiRide'
-                    ? `Aero-Taxi → ${hud.taxiDestinationLabel}`
-                    : `${activeVehicleLabel} · ${hud.mission.label}`}
+                {hud.mode === 'drone'
+                  ? 'FPV Mini-Drone · Recon Link'
+                  : hud.mode === 'onfoot'
+                    ? hud.landedOnSafeHouse
+                      ? 'On Foot · AEGIS SAFE-01'
+                      : hud.altitudeM < 12
+                        ? 'On Foot · City Street'
+                        : 'On Foot · City Rooftop'
+                    : hud.mode === 'taxiRide'
+                      ? `Aero-Taxi → ${hud.taxiDestinationLabel}`
+                      : `${activeVehicleLabel} · ${hud.mission.label}`}
               </div>
+
+              {/* Active Blackjack Club Contract Tracker */}
+              {hud.activeClubJob && (
+                <div className="pointer-events-auto mt-1 inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-slate-950/90 border border-rose-400/55 text-[10px] font-display max-w-[260px]">
+                  <div className="min-w-0">
+                    <div className="font-bold tracking-wider text-rose-300 flex items-center gap-1.5">
+                      <span className="truncate">{hud.activeClubJob.title}</span>
+                      <span className="text-amber-300 shrink-0">{hud.activeClubJob.distanceM}m</span>
+                    </div>
+                    <div className="text-[10px] font-sans text-slate-200/90 truncate">
+                      {hud.activeClubJob.objective} · +{hud.activeClubJob.rewardHotCr} HOT
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.cancelClubJob()}
+                    className="text-slate-400 hover:text-white cursor-pointer shrink-0 p-0.5"
+                    aria-label="Cancel Blackjack contract"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
 
               {/* Compact In-Car WATCH & Driver Ceiling ROOF Pills (clear of FLY stick) */}
               {hud.mode === 'playing' && !anyModalOpen && !hud.wakingUp && (
@@ -1045,6 +1103,29 @@ export default function App() {
                   </button>
                 )}
 
+                {hud.mode === 'onfoot' && hud.nearBlackjack && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveSheet('none');
+                      setBlackjackOpen(true);
+                    }}
+                    className="font-display px-4 py-2 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap shadow-lg"
+                  >
+                    TALK TO BLACKJACK [E]
+                  </button>
+                )}
+
+                {hud.mode === 'onfoot' && hud.nearClubElevator && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.rideClubElevator()}
+                    className="font-display px-4 py-2 rounded-lg bg-fuchsia-400 hover:bg-fuchsia-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap shadow-lg"
+                  >
+                    {hud.nearClubElevator === 'ground' ? 'RIDE TO ROOF BAY [E]' : 'DOWN TO CLUB [E]'}
+                  </button>
+                )}
+
                 {hud.mode === 'onfoot' && hud.nearJetpackStall && (
                   <button
                     type="button"
@@ -1232,6 +1313,74 @@ export default function App() {
             </div>
           )}
 
+          {/* Compact Non-Scrolling BLACKJACK // JOBS Fixer Contract Modal */}
+          {blackjackOpen && (
+            <div className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-slate-950/70">
+              <div className="w-[min(390px,94vw)] rounded-xl bg-slate-950 border border-rose-500/50 p-4 space-y-2.5 shadow-2xl">
+                <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/10">
+                  <div>
+                    <div className="font-display text-sm font-bold tracking-wider text-rose-300">
+                      BLACKJACK // JOBS
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      The Hangar Club · Hot-credit theft contracts
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBlackjackOpen(false)}
+                    className="w-7 h-7 flex items-center justify-center rounded-md bg-slate-900 border border-white/10 text-slate-300 hover:text-white cursor-pointer"
+                    aria-label="Close Blackjack jobs"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {BLACKJACK_JOBS.map((job) => {
+                    const isCurrent = hud.activeClubJob?.id === job.id;
+                    return (
+                      <div
+                        key={job.id}
+                        className="flex items-center justify-between gap-2.5 p-2.5 rounded-lg bg-slate-900/95 border border-white/10"
+                        style={isCurrent ? { borderColor: job.accent } : undefined}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="font-display text-xs font-bold tracking-wide"
+                              style={{ color: job.accent }}
+                            >
+                              {job.title}
+                            </span>
+                            <span className="text-[10px] font-display font-bold text-rose-400">
+                              +{job.heatSpike} HEAT
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-300/90 truncate">{job.subtitle}</div>
+                          <div className="text-[10px] font-display font-bold text-amber-300 mt-0.5 tabular-nums">
+                            PAYOUT: +{job.rewardHotCr} HOT CR
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            engineRef.current?.startBlackjackJob(job.id);
+                            setBlackjackOpen(false);
+                          }}
+                          className="font-display px-3 py-1.5 rounded-md text-[10px] font-bold tracking-wider text-slate-950 cursor-pointer shrink-0"
+                          style={{ backgroundColor: job.accent }}
+                        >
+                          {isCurrent ? 'ACTIVE' : 'ACCEPT'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Safe House Garage & Mission Terminal Modal */}
           {terminalOpen && (
             <TerminalModal
@@ -1344,9 +1493,18 @@ export default function App() {
             </div>
           )}
 
-          {/* On-Foot Watch Toggle & Blaster Energy Cell Readout (bottom-right above bar — keeps left WALK joystick clear!) */}
+          {/* On-Foot Watch Toggle, Drone Link & Blaster Energy Cell Readout */}
           {hud.mode === 'onfoot' && !anyModalOpen && !hud.wakingUp && (
             <div className="fixed right-3 sm:right-5 bottom-[74px] z-20 flex flex-col items-end gap-1.5 pointer-events-auto">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.deployMiniDrone()}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border bg-slate-950/85 border-fuchsia-400/45 text-fuchsia-200 hover:bg-slate-900 text-[10px] font-display font-bold tracking-wider cursor-pointer whitespace-nowrap"
+                aria-label="Deploy FPV Mini-Drone"
+              >
+                <Radio className="w-3 h-3" />
+                <span>DRONE [V]</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1428,13 +1586,161 @@ export default function App() {
             </div>
           )}
 
+          {/* Deployable FPV Mini-Drone Optical Feed Overlay */}
+          {hud.mode === 'drone' && !anyModalOpen && (
+            <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between">
+              {/* Optical Tint + Signal Static Vignette */}
+              <div
+                className="fixed inset-0 pointer-events-none transition-colors"
+                style={{
+                  background: hud.drone.thermalOn
+                    ? 'radial-gradient(circle, rgba(251,146,60,0.06) 45%, rgba(124,45,18,0.42) 100%)'
+                    : 'radial-gradient(circle, rgba(34,211,238,0.04) 48%, rgba(2,6,23,0.48) 100%)',
+                  boxShadow: hud.drone.thermalOn
+                    ? 'inset 0 0 0 2px rgba(251,191,36,0.45)'
+                    : 'inset 0 0 0 2px rgba(34,211,238,0.4)',
+                }}
+              />
+              {hud.drone.signal < 55 && (
+                <div
+                  className="fixed inset-0 pointer-events-none"
+                  style={{
+                    opacity: Math.min(0.6, (55 - hud.drone.signal) / 65),
+                    backgroundImage:
+                      'repeating-linear-gradient(0deg, rgba(255,255,255,0.12) 0px, rgba(255,255,255,0.12) 1px, transparent 1px, transparent 4px)',
+                  }}
+                />
+              )}
+
+              {/* Center FPV Crosshair */}
+              <div className="fixed inset-0 flex items-center justify-center pointer-events-none">
+                <div className="relative w-12 h-12 rounded-full border border-cyan-300/65 flex items-center justify-center">
+                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-300" />
+                  <span className="absolute -left-3 w-3 h-px bg-cyan-300/80" />
+                  <span className="absolute -right-3 w-3 h-px bg-cyan-300/80" />
+                  <span className="absolute -top-3 h-3 w-px bg-cyan-300/80" />
+                  <span className="absolute -bottom-3 h-3 w-px bg-cyan-300/80" />
+                </div>
+              </div>
+
+              {/* Top-Center FPV Telemetry Bar */}
+              <div className="mx-auto mt-14 px-3 py-1 rounded-lg bg-slate-950/88 border border-cyan-400/40 font-display text-[10px] tracking-wider flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 tabular-nums">
+                <span className={hud.drone.battery < 20 ? 'text-rose-400 font-bold' : 'text-emerald-300 font-bold'}>
+                  BAT {hud.drone.battery}%
+                </span>
+                <span className={hud.drone.signal < 35 ? 'text-rose-400 font-bold' : 'text-cyan-300 font-bold'}>
+                  SIG {hud.drone.signal}%
+                </span>
+                <span className="text-slate-200">ALT {hud.drone.altitudeM}m</span>
+                <span className="text-slate-200">DIST {hud.drone.distanceM}m</span>
+                {hud.drone.taggedCount > 0 && (
+                  <span className="text-amber-300 font-bold">TAG {hud.drone.taggedCount}</span>
+                )}
+              </div>
+
+              {/* Status Hint + Bottom Payload & Altitude Controls */}
+              <div className="mb-[74px] flex flex-col items-center gap-2 px-3 pointer-events-auto">
+                {hud.drone.statusHint && (
+                  <div className="px-2.5 py-0.5 rounded bg-slate-950/90 border border-cyan-400/40 font-display text-[10px] font-bold tracking-wider text-cyan-200">
+                    {hud.drone.statusHint}
+                  </div>
+                )}
+                {hud.drone.drillProgress > 0 && hud.drone.drillProgress < 1 && (
+                  <div className="w-40 h-1.5 rounded bg-slate-900 overflow-hidden border border-amber-400/40">
+                    <div
+                      className="h-full bg-amber-400 transition-all"
+                      style={{ width: `${Math.round(hud.drone.drillProgress * 100)}%` }}
+                    />
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  {DRONE_PAYLOADS.map((p, idx) => {
+                    const active = hud.drone.payload === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => engineRef.current?.setDronePayload(p.id)}
+                        className={`font-display px-2.5 py-1.5 rounded-md border text-[10px] font-bold tracking-wider cursor-pointer ${
+                          active
+                            ? 'text-slate-950 border-white'
+                            : 'bg-slate-950/88 text-slate-200 border-white/20 hover:bg-slate-900'
+                        }`}
+                        style={active ? { backgroundColor: p.accent } : undefined}
+                      >
+                        {idx + 1} {p.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.triggerDroneAction()}
+                    className="font-display px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-[10px] tracking-wider cursor-pointer"
+                  >
+                    USE TOOL [F]
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.toggleDroneThermal()}
+                    className={`font-display px-2.5 py-1.5 rounded-md border text-[10px] font-bold tracking-wider cursor-pointer ${
+                      hud.drone.thermalOn
+                        ? 'bg-amber-400 border-amber-200 text-slate-950'
+                        : 'bg-slate-950/88 border-white/20 text-slate-200'
+                    }`}
+                  >
+                    THERMAL [T]
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchDroneUp(true);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchDroneUp(false);
+                    }}
+                    onPointerCancel={() => engineRef.current?.setTouchDroneUp(false)}
+                    className="font-display px-2.5 py-1.5 rounded-md bg-slate-950/88 border border-white/25 text-white text-[10px] font-bold cursor-pointer touch-none"
+                  >
+                    UP
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchDroneDown(true);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.setTouchDroneDown(false);
+                    }}
+                    onPointerCancel={() => engineRef.current?.setTouchDroneDown(false)}
+                    className="font-display px-2.5 py-1.5 rounded-md bg-slate-950/88 border border-white/25 text-white text-[10px] font-bold cursor-pointer touch-none"
+                  >
+                    DN
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.recallMiniDrone()}
+                    className="font-display px-3 py-1.5 rounded-md bg-rose-500 hover:bg-rose-400 text-white font-bold text-[10px] tracking-wider cursor-pointer"
+                  >
+                    RECALL [V]
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Mobile Touch Controls (Seat-Gated: hidden completely in Passenger/Rear seats!) */}
           {isTouch && showControls && hud.mode !== 'taxiRide' && !isPassenger && !anyModalOpen && !hud.wakingUp && (
             <div className="fixed inset-x-3.5 bottom-[114px] z-20 flex items-end justify-between pointer-events-none">
               <div className="pointer-events-auto">
                 <Thumbstick
                   onChange={handleThumbChange}
-                  label={hud.mode === 'onfoot' ? 'WALK' : 'FLY'}
+                  label={hud.mode === 'onfoot' ? 'WALK' : hud.mode === 'drone' ? 'DRONE' : 'FLY'}
                 />
               </div>
 
