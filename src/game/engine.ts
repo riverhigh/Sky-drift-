@@ -106,6 +106,12 @@ import {
   type ScanSummary,
   type ScanTarget,
 } from './pulseScan';
+import {
+  createPrologueSystem,
+  type PrologueHudState,
+  type ProloguePhase,
+  type PrologueSystem,
+} from './prologue';
 import type { CitySpotInfo, CitySpotItem } from './citySpots';
 import {
   BAG_SIZE,
@@ -181,6 +187,7 @@ function cloneDefaultSave(): SaveData {
     fridgeSlots: createDefaultFridge(),
     comms: createDefaultCommsSave(),
     unlockedDronePayloads: ['recon'],
+    prologueComplete: false,
     updatedAt: Date.now(),
   };
 }
@@ -258,6 +265,7 @@ function parseSaveData(raw: string | null): SaveData | null {
             ])
           ) as DronePayloadId[])
         : ['recon'],
+      prologueComplete: p.prologueComplete === true,
       updatedAt: typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt) ? p.updatedAt : Date.now(),
     };
   } catch {
@@ -523,6 +531,14 @@ export class SkylineEngine {
   private touchDroneUp = false;
   private touchDroneDown = false;
 
+  // PROLOGUE: HOT CARGO state (rendezvous -> border scan/bribe -> 2-wave ambush -> Spectre V1)
+  private prologue: PrologueSystem | null = null;
+  private prologuePhase: ProloguePhase = 'inactive';
+  private prologueScanTimer = 0;
+  private prologueDialogue = '';
+  private drivingPrologueCar = false;
+  private groundBlend = 0; // 0 = full flight, 1 = ground cruise
+
   // Player flight / on-foot state
   private shipRig = new THREE.Group();
   private position = new THREE.Vector3(0, 48, 210);
@@ -782,6 +798,7 @@ export class SkylineEngine {
       this.city.minimapBuildings.push({ x: -74, z: 74, w: 56, d: 52 });
       this.miniDrone = createMiniDroneSystem(this.scene);
       this.pulseScan = createPulseScanSystem(this.scene);
+      this.prologue = createPrologueSystem(this.scene);
 
       this.cockpit = createCockpitRig(this.save.accent, this.save.equippedSuit);
       this.cockpit.setVehicleView(this.save.activeVehicle);
@@ -1087,8 +1104,16 @@ export class SkylineEngine {
       if (code === 'KeyR') this.respawn();
       if (code === 'KeyM') this.toggleMute();
       if (code === 'KeyV') this.toggleSwitch('windowsDown');
-      if (code === 'KeyC' || code === 'ControlLeft') this.fireWeapon();
-      if (code === 'KeyE' && this.canLandPad) this.exitToOnFoot();
+      if (code === 'KeyC' || code === 'ControlLeft' || (this.prologuePhase === 'wave2' && code === 'Space')) {
+        this.fireWeapon();
+      }
+      if (code === 'KeyE') {
+        if (this.prologuePhase === 'border_bribe_take' || this.prologuePhase === 'border_bribe_hand') {
+          this.interactPrologue();
+        } else if (this.canLandPad && !this.drivingPrologueCar) {
+          this.exitToOnFoot();
+        }
+      }
     } else if (this.mode === 'onfoot' && !this.wakeUpActive && !this.pendingRest) {
       if (this.pcFocused) {
         if (code === 'KeyE') this.stepBackFromDeskPc();
@@ -1096,7 +1121,9 @@ export class SkylineEngine {
       }
       if (code === 'KeyP') this.toggleWatch();
       if (code === 'KeyV') this.deployMiniDrone();
-      if (code === 'KeyE' && this.nearParkedVehicle) this.boardVehicle();
+      if (code === 'KeyE' && (this.prologuePhase === 'rendezvous_crate' || this.prologuePhase === 'rendezvous_board')) {
+        this.interactPrologue();
+      } else if (code === 'KeyE' && this.nearParkedVehicle) this.boardVehicle();
       else if (code === 'KeyE' && this.nearHijackCar) this.hijackStreetCar();
       else if (code === 'KeyE' && this.nearClubElevator) this.rideClubElevator();
       else if (code === 'KeyE' && this.nearElevator) this.rideElevator();
@@ -1453,9 +1480,10 @@ export class SkylineEngine {
     this.audio.unlock();
     this.activeSlot = slot;
     this.save = cloneDefaultSave();
+    this.save.prologueComplete = false;
     this.persistCurrentSave();
     this.applyLoadedSaveState();
-    this.startWakeUp(true);
+    this.startPrologue();
   }
 
   public loadGame(slot: 1 | 2 | 3): void {
@@ -1465,7 +1493,14 @@ export class SkylineEngine {
     this.save = loaded ?? cloneDefaultSave();
     if (!loaded) this.persistCurrentSave();
     this.applyLoadedSaveState();
-    this.startWakeUp(true);
+    if (this.save.prologueComplete === false) {
+      this.startPrologue();
+    } else {
+      this.prologuePhase = 'inactive';
+      this.drivingPrologueCar = false;
+      this.prologue?.setActiveVisible(false);
+      this.startWakeUp(true);
+    }
   }
 
   public deleteSlot(slot: 1 | 2 | 3): void {
@@ -2116,6 +2151,11 @@ export class SkylineEngine {
 
   public toggleSwitch(id: SwitchId): void {
     this.audio.unlock();
+    if (this.drivingPrologueCar && (id === 'autopilot' || id === 'stealth' || id === 'scanner' || id === 'hoverLock')) {
+      this.showBanner('info', 'Starter Rig Limited', 'PROLOGUE_CAR has no Autopilot, Stealth, Scanner, or Flight');
+      this.emitHud();
+      return;
+    }
     if (this.mode === 'playing' && this.seat !== 'driver') {
       this.showBanner('info', 'Driver Seat Required', 'Move to the driver seat to operate cockpit switches');
       this.emitHud();
@@ -2731,6 +2771,27 @@ export class SkylineEngine {
   public fireWeapon(): void {
     if (!this.combat || this.fireCooldown > 0) return;
     this.audio.unlock();
+
+    // During PROLOGUE Wave 2, player leans out the passenger window shooting Tech Pirates!
+    if (this.mode === 'playing' && this.prologuePhase === 'wave2' && this.prologue) {
+      this.fireCooldown = 0.2;
+      this.audio.playLaser(false);
+      _pointerNdc.set(0, 0);
+      _raycaster.setFromCamera(_pointerNdc, this.camera);
+      const res = this.prologue.firePlayerShot(_raycaster.ray.origin, _raycaster.ray.direction);
+      this.recoilKickPitch += 0.01;
+      this.bumpShake = Math.max(this.bumpShake, res.killed ? 0.28 : 0.09);
+      if (res.killed) {
+        this.audio.playExplosion();
+        const left = this.prologue.getAlivePirateCount();
+        this.prologueDialogue = left > 0 ? `VEX: Good shot! ${left} left!` : 'VEX: All clear! Heading into SAFE-01!';
+        if (left === 0) {
+          this.completePrologue();
+        }
+      }
+      this.emitHud();
+      return;
+    }
 
     if (this.mode === 'playing') {
       if (this.seat !== 'driver') {
@@ -3355,6 +3416,128 @@ export class SkylineEngine {
     this.clearClubJobMesh();
     this.activeClubJob = null;
     this.audio.playSwitchClick(false);
+    this.emitHud();
+  }
+
+  // ------------------------------------------------------------------
+  // PROLOGUE: HOT CARGO (Rendezvous -> Border Bribe -> 2-Wave Ambush -> Spectre V1)
+  // ------------------------------------------------------------------
+  public startPrologue(): void {
+    if (!this.prologue) return;
+    this.audio.unlock();
+    this.prologuePhase = 'rendezvous_crate';
+    this.prologueScanTimer = 0;
+    this.prologueDialogue = 'VEX: Load the illegal tech crate into the trunk. Border gate is dead ahead.';
+    this.drivingPrologueCar = true;
+    this.wakeUpActive = false;
+    this.pendingRest = false;
+    this.sleepFade = 0;
+    this.mode = 'onfoot';
+    this.seat = 'driver';
+    this.watchOpen = false;
+    this.switches.autopilot = false;
+    this.switches.stealth = false;
+    this.switches.scanner = false;
+    this.switches.hoverLock = false;
+    this.switches.ignition = true;
+    this.switches.windowsDown = true;
+    this.prologue.setActiveVisible(true);
+    this.prologue.setCrateStowed(false);
+    this.prologue.setScanState('idle');
+    this.prologue.clearPirates();
+    this.position.set(-2.2, 2.53, 417.5);
+    this.landedSurfaceY = 0.28;
+    this.yaw = -0.78;
+    this.pitch = 0;
+    this.roll = 0;
+    this.lookYaw = 0;
+    this.lookPitch = -0.05;
+    this.velocity.set(0, 0, 0);
+    this.syncVehicleVisibility();
+    this.showBanner('info', 'PROLOGUE: HOT CARGO', 'Meet VEX and stow the illegal tech crate [E]');
+    this.emitHud();
+  }
+
+  public interactPrologue(): void {
+    if (!this.prologue) return;
+    this.audio.unlock();
+    if (this.prologuePhase === 'rendezvous_crate') {
+      this.prologue.setCrateStowed(true);
+      this.prologuePhase = 'rendezvous_board';
+      this.prologueDialogue = 'VEX: Stowed! Hop in the driver seat—no flight gear on this old rig.';
+      this.audio.playSwitchClick(true);
+      this.showBanner('info', 'Illegal Tech Stowed', 'Board PROLOGUE_CAR [E] and drive north');
+      this.emitHud();
+    } else if (this.prologuePhase === 'rendezvous_board') {
+      this.prologuePhase = 'border_drive';
+      this.drivingPrologueCar = true;
+      this.mode = 'playing';
+      this.seat = 'driver';
+      this.cameraMode = 'cockpit';
+      this.position.set(0, 1.45, 412);
+      this.yaw = 0;
+      this.pitch = 0;
+      this.roll = 0;
+      this.lookYaw = 0;
+      this.lookPitch = -0.06;
+      this.velocity.set(0, 0, 0);
+      this.switches.ignition = true;
+      this.switches.autopilot = false;
+      this.switches.stealth = false;
+      this.switches.scanner = false;
+      this.switches.hoverLock = false;
+      this.prologueDialogue = 'VEX: Drive into Border Gate 04 ahead. Keep it smooth.';
+      this.syncVehicleVisibility();
+      this.audio.playIgnitionOn();
+      this.showBanner('info', 'Border Gate Ahead', 'Drive north (W) into the 3D scanner arch');
+      this.emitHud();
+    } else if (this.prologuePhase === 'border_bribe_take') {
+      this.prologuePhase = 'border_bribe_hand';
+      this.prologueDialogue = 'VEX: Hidden bribe chip is tucked under the ID. Hand the stack to the officer.';
+      this.audio.playSwitchClick(true);
+      this.emitHud();
+    } else if (this.prologuePhase === 'border_bribe_hand') {
+      this.prologue.setScanState('cleared');
+      this.prologuePhase = 'wave1';
+      this.prologue.spawnWave(1, this.position);
+      this.prologueDialogue = 'VEX: Clear! Wait—Tech Pirates on the highway! Drive, I got the passenger gun!';
+      this.audio.playMissionComplete();
+      this.showBanner('fail', 'AMBUSH: WAVE 1', 'Drive north manually while VEX returns fire!');
+      this.emitHud();
+    }
+  }
+
+  public skipPrologue(): void {
+    if (this.prologuePhase === 'inactive') return;
+    this.completePrologue(true);
+  }
+
+  private completePrologue(skipped = false): void {
+    this.prologuePhase = 'inactive';
+    this.drivingPrologueCar = false;
+    this.prologueDialogue = '';
+    this.prologue?.clearPirates();
+    this.prologue?.setActiveVisible(false);
+    this.save.prologueComplete = true;
+    this.save.activeVehicle = 'spectre';
+    if (!this.save.ownedVehicles.includes('spectre')) this.save.ownedVehicles.push('spectre');
+    this.switches.autopilot = false;
+    this.switches.hoverLock = true;
+    this.switches.windowsDown = false;
+    this.seat = 'driver';
+    this.pushCommsMessage(
+      'blackjack',
+      'VEX tells me you handled the border run. Keys to Spectre V1 are on SAFE-01. Drop by The Hangar Club when ready.',
+      'brief'
+    );
+    this.persistCurrentSave();
+    this.startWakeUp(true);
+    this.audio.playMissionComplete();
+    this.showBanner(
+      'complete',
+      skipped ? 'Prologue Skipped' : 'AEGIS SAFE-01 REACHED',
+      'Spectre V1 unlocked (Flight, Autopilot, Stealth, Scanner) · Blackjack added!'
+    );
     this.emitHud();
   }
 
@@ -4373,6 +4556,62 @@ export class SkylineEngine {
     return 'Upper Sky';
   }
 
+  private buildPrologueHud(): PrologueHudState {
+    const p = this.prologuePhase;
+    const active = p !== 'inactive';
+    const objective =
+      p === 'rendezvous_crate'
+        ? 'Load illegal tech crate into trunk'
+        : p === 'rendezvous_board'
+          ? 'Board PROLOGUE_CAR'
+          : p === 'border_drive'
+            ? 'Drive north into Border Gate 04'
+            : p === 'border_scan'
+              ? 'Hold for cargo laser scan...'
+              : p === 'border_bribe_take'
+                ? 'Take ID + hidden Bribe Chip from VEX'
+                : p === 'border_bribe_hand'
+                  ? 'Hand chip stack to Border Officer'
+                  : p === 'wave1'
+                    ? 'Drive north manually · VEX shoots!'
+                    : p === 'wave2'
+                      ? 'Shoot Wave 2 Tech Pirates!'
+                      : '';
+    const promptLabel =
+      p === 'rendezvous_crate'
+        ? 'STOW ILLEGAL TECH [E]'
+        : p === 'rendezvous_board'
+          ? 'BOARD PROLOGUE_CAR [E]'
+          : p === 'border_bribe_take'
+            ? 'TAKE CHIP STACK [E]'
+            : p === 'border_bribe_hand'
+              ? 'HAND BRIBE CHIP [E]'
+              : '';
+    const scanAlert: PrologueHudState['scanAlert'] =
+      p === 'border_scan'
+        ? 'scanning'
+        : p === 'border_bribe_take' || p === 'border_bribe_hand'
+          ? 'alert'
+          : p === 'wave1' || p === 'wave2'
+            ? 'cleared'
+            : 'idle';
+    return {
+      active,
+      phase: p,
+      title: 'PROLOGUE: HOT CARGO',
+      objective,
+      promptLabel,
+      dialogue: this.prologueDialogue,
+      piratesRemaining: this.prologue?.getAlivePirateCount() ?? 0,
+      piratesTotal: this.prologue?.getWaveTotal() ?? 0,
+      waveNumber: p === 'wave1' ? 1 : p === 'wave2' ? 2 : 0,
+      scanAlert,
+      usingPrologueCar: this.drivingPrologueCar,
+      gunnerMode: p === 'wave2',
+      groundBlend: this.groundBlend,
+    };
+  }
+
   private emitHud(): void {
     _forward.set(0, 0, -1).applyQuaternion(this.shipRig.quaternion).normalize();
     const headingDeg = (THREE.MathUtils.radToDeg(Math.atan2(-_forward.x, -_forward.z)) + 360) % 360;
@@ -4563,6 +4802,7 @@ export class SkylineEngine {
             remainingSec: 0,
             cooldownSec: 0,
           },
+      prologue: this.buildPrologueHud(),
       ...this.deskPc.getSnapshot(),
     });
   }
@@ -4936,17 +5176,31 @@ export class SkylineEngine {
       const spec = VEHICLE_SPECS.find((v) => v.id === this.save.activeVehicle) ?? VEHICLE_SPECS[0];
       const isDriver = this.seat === 'driver';
 
-      if (isDriver) {
+      if (this.prologuePhase === 'wave2' && this.mode === 'playing') {
+        // Role Swap Wave 2: VEX drives evasively north along the highway while player aims & shoots!
+        this.seat = 'passenger';
+        throttleInput = 0;
+        steerInput = 0;
+        verticalInput = 0;
+        this.throttleSetting = 0;
+        this.switches.ignition = true;
+        this.switches.autopilot = false;
+        this.switches.windowsDown = true;
+      } else if (isDriver) {
         if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) throttleInput += 1;
         if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) throttleInput -= 1;
         if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) steerInput += 1;
         if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) steerInput -= 1;
-        if (this.keys.has('Space') || this.keys.has('KeyE')) verticalInput += 1;
-        if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyQ')) verticalInput -= 1;
+        if (!this.drivingPrologueCar) {
+          if (this.keys.has('Space') || this.keys.has('KeyE')) verticalInput += 1;
+          if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyQ')) verticalInput -= 1;
+        }
 
         throttleInput = THREE.MathUtils.clamp(throttleInput + this.touch.throttle + this.throttleSetting, -1, 1);
         steerInput = THREE.MathUtils.clamp(steerInput + this.touch.steer, -1, 1);
-        verticalInput = THREE.MathUtils.clamp(verticalInput + this.touch.vertical, -1, 1);
+        verticalInput = this.drivingPrologueCar
+          ? 0
+          : THREE.MathUtils.clamp(verticalInput + this.touch.vertical, -1, 1);
 
         if (this.roofFocused && (Math.abs(steerInput) > 0.14 || Math.abs(this.touch.throttle) > 0.14)) {
           this.roofFocused = false;
@@ -5216,7 +5470,28 @@ export class SkylineEngine {
         this.boostCharge = Math.min(1, this.boostCharge + regenRate * dt);
       }
 
-      this.yaw += steerInput * spec.turnRate * dt;
+      // Sample live ground height to drive continuous groundBlend (0 = full flight, 1 = ground cruise)
+      const groundSurf = this.sampleGroundSurface(this.position.x, this.position.z, this.position.y);
+      const rideOffset = this.drivingPrologueCar ? 1.15 : this.getLandingHeightOffset();
+      const aglNow = Math.max(0, this.position.y - groundSurf.y - rideOffset);
+      const targetGroundBlend = this.drivingPrologueCar ? 1 : THREE.MathUtils.clamp(1 - aglNow / 8.0, 0, 1);
+      this.groundBlend = THREE.MathUtils.damp(this.groundBlend, targetGroundBlend, 7.5, dt);
+
+      // Blend tighter steering & grounded roll on road vs wide banking arcs in flight
+      const blendedTurnRate = spec.turnRate * (1 + this.groundBlend * 0.28);
+      const blendedBank = spec.bankAngle * (1 - this.groundBlend * 0.48);
+
+      if (this.prologuePhase === 'wave2' && this.mode === 'playing') {
+        // VEX evasive AI steering north along highway lane while player shoots!
+        const evadeX = Math.sin(this.elapsed * 0.95) * 6.5;
+        this.position.x = THREE.MathUtils.damp(this.position.x, evadeX, 2.2, dt);
+        this.yaw = THREE.MathUtils.damp(this.yaw, 0, 4.5, dt);
+        this.roll = THREE.MathUtils.damp(this.roll, Math.cos(this.elapsed * 0.95) * 0.08, 4, dt);
+        this.pitch = THREE.MathUtils.damp(this.pitch, 0, 6, dt);
+        throttleInput = 0.68;
+      } else {
+        this.yaw += steerInput * blendedTurnRate * dt;
+      }
       if (!this.switches.ignition && !this.autoLanded) {
         // Dramatic unpowered falling attitude: nose dips toward the ground with air-buffet sway
         const fallRatio = THREE.MathUtils.clamp(-this.velocity.y / 38, 0, 1);
@@ -5227,22 +5502,31 @@ export class SkylineEngine {
         if (fallRatio > 0.2) {
           this.bumpShake = Math.max(this.bumpShake, fallRatio * 0.16);
         }
-      } else {
-        this.roll = THREE.MathUtils.damp(this.roll, steerInput * spec.bankAngle, this.switches.hoverLock ? 7.5 : 4.2, dt);
+      } else if (this.prologuePhase !== 'wave2') {
+        this.roll = THREE.MathUtils.damp(
+          this.roll,
+          steerInput * blendedBank,
+          this.drivingPrologueCar ? 9.5 : this.switches.hoverLock ? 7.5 : 4.2,
+          dt
+        );
 
-        // Natural aerodynamic pitch: nose UP (+22°) when climbing, nose DOWN (-26°) when diving!
-        const vertPitch =
-          verticalInput > 0
-            ? verticalInput * 0.39 // +22.3° nose-up climb!
+        // Natural aerodynamic pitch: flare toward level as groundBlend approaches 1!
+        const vertPitch = this.drivingPrologueCar
+          ? 0
+          : verticalInput > 0
+            ? verticalInput * 0.39
             : verticalInput < 0
-              ? verticalInput * 0.46 // -26.4° nose-down dive!
+              ? verticalInput * 0.46
               : 0;
-        const cruiseNosePitch = Math.abs(verticalInput) < 0.05 && !this.switches.hoverLock ? -throttleInput * (spec.isBike ? 0.09 : 0.05) : 0;
-        const targetPitch = THREE.MathUtils.clamp(vertPitch + cruiseNosePitch, -0.48, 0.42);
+        const cruiseNosePitch = Math.abs(verticalInput) < 0.05 && !this.switches.hoverLock && !this.drivingPrologueCar
+          ? -throttleInput * (spec.isBike ? 0.09 : 0.05)
+          : 0;
+        const flareScale = 1 - this.groundBlend * 0.65;
+        const targetPitch = THREE.MathUtils.clamp((vertPitch + cruiseNosePitch) * flareScale, -0.48, 0.42);
         this.pitch = THREE.MathUtils.damp(
           this.pitch,
           targetPitch,
-          Math.abs(verticalInput) > 0.05 ? 5.6 : this.switches.hoverLock ? 7.2 : 4.2,
+          this.drivingPrologueCar ? 10 : Math.abs(verticalInput) > 0.05 ? 5.6 : this.switches.hoverLock ? 7.2 : 4.2,
           dt
         );
       }
@@ -5262,37 +5546,65 @@ export class SkylineEngine {
       this.velocity.x += _forward.x * (throttleInput * accel + diveAccel) * dt;
       this.velocity.z += _forward.z * (throttleInput * accel + diveAccel) * dt;
 
-      // Active Hover Lock vs Freefall Gravity when Ignition is OFF
-      const vertMult = verticalInput < 0 ? 1.28 : 1.0;
-      if (!this.switches.ignition) {
-        if (!this.autoLanded) {
-          this.velocity.y -= 28.0 * dt;
-        } else {
-          this.velocity.y = 0;
-        }
-      } else if (this.switches.hoverLock) {
-        if (Math.abs(verticalInput) > 0.05) {
-          this.velocity.y += verticalInput * spec.verticalSpeed * vertMult * dt;
-          this.hoverAltitude = this.position.y;
-        } else {
-          this.velocity.y = 0;
-          if (!this.autoLanded) {
-            this.position.y = THREE.MathUtils.damp(this.position.y, this.hoverAltitude, 8.5, dt);
+      // Active Ground-Only PROLOGUE_CAR lock vs Spectre V1 Ground-Effect Flare & Flight
+      if (this.drivingPrologueCar) {
+        this.velocity.y = 0;
+        const roadY = groundSurf.y + rideOffset;
+        // Clamp strictly to road/terrain height + fixed ride height with smooth suspension
+        this.position.y = THREE.MathUtils.damp(this.position.y, roadY, 12.0, dt);
+        this.hoverAltitude = roadY;
+        if (this.prologuePhase === 'border_drive' || this.prologuePhase === 'border_scan' || this.prologuePhase === 'border_bribe_take' || this.prologuePhase === 'border_bribe_hand') {
+          // Hold car cleanly at the border gate until bribe clears it
+          if (this.prologuePhase !== 'border_drive' && this.position.z < 362) {
+            this.position.z = 362;
+            this.velocity.z = Math.max(0, this.velocity.z);
           }
         }
       } else {
-        this.velocity.y += verticalInput * spec.verticalSpeed * vertMult * dt;
-        // Gentle gravity settle when hovering freely with Hover Lock OFF
-        if (Math.abs(verticalInput) < 0.05 && !this.autoLanded) {
-          this.velocity.y -= 2.2 * dt;
+        const vertMult = verticalInput < 0 ? 1.28 : 1.0;
+        if (!this.switches.ignition) {
+          if (!this.autoLanded) {
+            this.velocity.y -= 28.0 * dt;
+          } else {
+            this.velocity.y = 0;
+          }
+        } else if (this.switches.hoverLock) {
+          if (Math.abs(verticalInput) > 0.05) {
+            this.velocity.y += verticalInput * spec.verticalSpeed * vertMult * dt;
+            this.hoverAltitude = this.position.y;
+          } else {
+            this.velocity.y = 0;
+            if (!this.autoLanded) {
+              this.position.y = THREE.MathUtils.damp(this.position.y, this.hoverAltitude, 8.5, dt);
+            }
+          }
+        } else {
+          this.velocity.y += verticalInput * spec.verticalSpeed * vertMult * dt;
+          // Gentle gravity settle when hovering freely with Hover Lock OFF
+          if (Math.abs(verticalInput) < 0.05 && !this.autoLanded) {
+            this.velocity.y -= 2.2 * dt;
+          }
+        }
+
+        // Ground-effect flare cushion when descending below 8m AGL (smooth settle, zero hard snap!)
+        if (aglNow < 8.0 && this.velocity.y < 0 && this.switches.ignition) {
+          const flareStrength = (1 - aglNow / 8.0) * 5.2;
+          this.velocity.y *= Math.exp(-flareStrength * dt);
+        }
+        const minCushionY = groundSurf.y + rideOffset;
+        if (this.position.y < minCushionY + 0.35 && this.switches.ignition && verticalInput <= 0) {
+          const springForce = (minCushionY - this.position.y) * 18.0 - this.velocity.y * 5.5;
+          this.velocity.y += springForce * dt;
+          this.position.y = Math.max(minCushionY - 0.15, this.position.y);
+          this.hoverAltitude = Math.max(this.hoverAltitude, minCushionY);
         }
       }
 
-      const hDamp = Math.exp(-(!this.switches.ignition ? 0.28 : this.switches.hoverLock ? 2.2 : 1.48) * dt);
+      const hDamp = Math.exp(-(!this.switches.ignition ? 0.28 : this.drivingPrologueCar ? 2.4 : this.switches.hoverLock ? 2.2 : 1.48) * dt);
       const vDamp = Math.exp(-(!this.switches.ignition ? 0.16 : verticalInput < 0 ? 2.0 : this.switches.hoverLock ? 4.2 : 2.0) * dt);
       this.velocity.x *= hDamp;
       this.velocity.z *= hDamp;
-      this.velocity.y *= vDamp;
+      this.velocity.y *= this.drivingPrologueCar ? 0 : vDamp;
 
       const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
       if (hSpeed > maxSpeed) {
@@ -5303,11 +5615,15 @@ export class SkylineEngine {
 
       const prevVy = this.velocity.y;
       this.position.addScaledVector(this.velocity, dt);
+      if (this.drivingPrologueCar) {
+        // Re-lock vertically right after position integration so road hugging stays rock-solid
+        this.position.y = THREE.MathUtils.damp(this.position.y, groundSurf.y + rideOffset, 16.0, dt);
+      }
       if (this.city) {
         this.resolveCollisions(this.city.colliders);
         if (this.trafficHeatCooldown > 0) this.trafficHeatCooldown -= dt;
         const speedNow = Math.hypot(this.velocity.x, this.velocity.z);
-        if (speedNow > 24 && this.trafficHeatCooldown <= 0 && this.city.checkTrafficCollision(this.position, 4.4)) {
+        if (speedNow > 24 && this.trafficHeatCooldown <= 0 && !this.drivingPrologueCar && this.city.checkTrafficCollision(this.position, 4.4)) {
           this.trafficHeatCooldown = 5.5;
           this.bumpShake = Math.max(this.bumpShake, 0.72);
           this.audio.playBump();
@@ -6062,6 +6378,46 @@ export class SkylineEngine {
     this.hangarClub?.update(dt, this.elapsed, this.position, this.clubVentBreached);
     this.miniDrone?.updateVisuals(dt, this.elapsed);
     this.pulseScan?.update(dt, performance.now(), this.collectScanTargets());
+    if (this.prologue && this.prologuePhase !== 'inactive') {
+      this.prologue.update(dt, this.elapsed, this.position, this.prologuePhase);
+      if (this.prologuePhase === 'border_drive' && this.mode === 'playing' && this.position.z < 370) {
+        this.prologuePhase = 'border_scan';
+        this.prologueScanTimer = 2.1;
+        this.prologue.setScanState('scanning');
+        this.prologueDialogue = 'BORDER OS: Scanning vehicle cargo bay... hold position.';
+        this.audio.playChime(2);
+        this.emitHud();
+      } else if (this.prologuePhase === 'border_scan') {
+        this.prologueScanTimer -= dt;
+        if (this.prologueScanTimer <= 0) {
+          this.prologuePhase = 'border_bribe_take';
+          this.prologue.setScanState('alert');
+          this.prologueDialogue = 'VEX: Flagged the tech! Take this ID chip—there’s a bribe chip hidden underneath.';
+          this.audio.playBump();
+          this.emitHud();
+        }
+      } else if (this.prologuePhase === 'wave1' && this.mode === 'playing') {
+        const res = this.prologue.fireVexTracer(
+          this.position.clone().add(new THREE.Vector3(1.1, 0.1, -1.2)),
+          dt
+        );
+        if (res.killed > 0) this.audio.playExplosion();
+        if (this.prologue.getAlivePirateCount() === 0 || this.position.z < 195) {
+          this.prologuePhase = 'wave2';
+          this.seat = 'passenger';
+          this.switches.windowsDown = true;
+          this.prologue.spawnWave(2, this.position);
+          this.prologueDialogue = 'VEX: Swap! Take the piece—I’ll drive! Shoot those Wave 2 pirates!';
+          this.audio.playChime(4);
+          this.showBanner('fail', 'ROLE SWAP · WAVE 2', 'VEX is driving! Click / Space / FIRE to shoot pirates!');
+          this.emitHud();
+        }
+      } else if (this.prologuePhase === 'wave2' && this.mode === 'playing') {
+        if (this.position.z < 88 || this.prologue.getAlivePirateCount() === 0) {
+          this.completePrologue(false);
+        }
+      }
+    }
 
     // Update active Blackjack theft contract (tech heist, car boost, bike snatch, drone hijack)
     if (this.activeClubJob) {
@@ -6223,6 +6579,8 @@ export class SkylineEngine {
     this.miniDrone = null;
     this.pulseScan?.dispose();
     this.pulseScan = null;
+    this.prologue?.dispose();
+    this.prologue = null;
     this.city?.dispose();
     this.textures?.dispose();
     this.composer?.dispose();

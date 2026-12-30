@@ -223,6 +223,21 @@ const INITIAL_HUD: HudSnapshot = {
     remainingSec: 0,
     cooldownSec: 0,
   },
+  prologue: {
+    active: false,
+    phase: 'inactive',
+    title: 'PROLOGUE: HOT CARGO',
+    objective: '',
+    promptLabel: '',
+    dialogue: '',
+    piratesRemaining: 0,
+    piratesTotal: 0,
+    waveNumber: 0,
+    scanAlert: 'idle',
+    usingPrologueCar: false,
+    gunnerMode: false,
+    groundBlend: 0,
+  },
 };
 
 function formatTime(sec: number): string {
@@ -687,8 +702,9 @@ export default function App() {
       {/* ACTIVE HUD (Playing / On-Foot / Taxi Ride) */}
       {hud.mode !== 'title' && !hud.webglError && (
         <>
-          {/* Center Holographic Targeting Crosshair Reticle */}
+          {/* Center Holographic Targeting Crosshair Reticle (includes PROLOGUE Wave 2 Gunner Seat!) */}
           {((isDriver && hud.switches.weaponsArmed) ||
+            hud.prologue.gunnerMode ||
             (hud.mode === 'onfoot' && hud.weaponEquipped && hud.equippedWeapon !== null && !hud.wakingUp)) &&
             !anyModalOpen && !hud.watchOpen && !hud.roofFocused && (
               <div className="fixed inset-0 z-10 pointer-events-none flex items-center justify-center">
@@ -1001,17 +1017,68 @@ export default function App() {
             </div>
           )}
 
-          {/* Contextual Action Prompts (Land/Exit, Board, Terminal, Wardrobe, Rest Bed, Taxi) */}
+          {/* PROLOGUE: HOT CARGO Objective Pill, VEX Dialogue & Subtle Skip Button */}
+          {hud.prologue.active && !anyModalOpen && (
+            <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 w-[min(440px,92vw)] pointer-events-auto flex flex-col items-center gap-1.5">
+              <div
+                className={`w-full rounded-xl bg-slate-950/92 border px-3.5 py-2 shadow-2xl ${
+                  hud.prologue.scanAlert === 'alert' || hud.prologue.waveNumber > 0
+                    ? 'border-rose-400/70'
+                    : hud.prologue.scanAlert === 'cleared'
+                      ? 'border-emerald-400/70'
+                      : 'border-amber-400/60'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-display text-[11px] font-bold tracking-wider text-amber-300 truncate">
+                    {hud.prologue.title}
+                    {hud.prologue.waveNumber > 0 && (
+                      <span className="ml-2 text-rose-400">
+                        WAVE {hud.prologue.waveNumber} · {hud.prologue.piratesRemaining}/{hud.prologue.piratesTotal}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.skipPrologue()}
+                    className="font-display px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[9px] font-bold tracking-wider text-slate-300 cursor-pointer shrink-0"
+                  >
+                    SKIP PROLOGUE
+                  </button>
+                </div>
+                <div className="text-xs font-semibold text-white mt-0.5">
+                  {hud.prologue.objective}
+                </div>
+                {hud.prologue.dialogue && (
+                  <div className="text-[11px] text-sky-200/90 mt-0.5 leading-snug">
+                    {hud.prologue.dialogue}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Contextual Action Prompts (Land/Exit, Board, Terminal, Wardrobe, Rest Bed, Taxi, Prologue) */}
           {!anyModalOpen && !hud.wakingUp && (
             <div className="fixed left-1/2 -translate-x-1/2 bottom-[72px] z-30 flex flex-col items-center gap-2 max-w-[92vw]">
-              {hud.mode === 'playing' && hud.approachingSafeHouse && !hud.autoLanded && (
+              {hud.prologue.active && hud.prologue.promptLabel && (
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.interactPrologue()}
+                  className="font-display px-5 py-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs tracking-wider cursor-pointer whitespace-nowrap shadow-xl"
+                >
+                  {hud.prologue.promptLabel}
+                </button>
+              )}
+
+              {hud.mode === 'playing' && hud.approachingSafeHouse && !hud.autoLanded && !hud.prologue.active && (
                 <div className="font-display px-3 py-1 rounded-md bg-slate-950/88 border border-sky-400/50 text-[11px] font-bold tracking-wider text-sky-300 whitespace-nowrap">
                   SAFE-01 — SLOW DOWN TO LAND ({hud.safeHouseDist}m)
                 </div>
               )}
 
               <div className="flex flex-wrap items-center justify-center gap-2">
-                {hud.mode === 'playing' && hud.canLandPad && (
+                {hud.mode === 'playing' && hud.canLandPad && !hud.prologue.usingPrologueCar && (
                   <button
                     type="button"
                     onClick={() => engineRef.current?.exitToOnFoot()}
@@ -1512,19 +1579,39 @@ export default function App() {
             />
           )}
 
-          {/* Passenger / Rear Seat Bar: sleek badge + TAKE DRIVER SEAT pill (zero flight inputs!) */}
+          {/* Passenger / Rear Seat Bar OR PROLOGUE Wave 2 Gunner Fire Controls */}
           {isPassenger && !anyModalOpen && (
-            <div className="fixed bottom-[76px] left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 pointer-events-auto">
-              <div className="px-3 py-1.5 rounded-lg bg-slate-950/90 border border-amber-400/40 font-display text-[10px] font-bold tracking-wider text-amber-200 whitespace-nowrap">
-                {hud.seat === 'rear' ? 'REAR VIEW' : 'PASSENGER VIEW'} · AUTO ON
-              </div>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.setSeat('driver')}
-                className="px-3 py-1.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-display text-[10px] font-bold tracking-wider cursor-pointer whitespace-nowrap"
-              >
-                TAKE DRIVER SEAT
-              </button>
+            <div className="fixed bottom-[76px] left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 pointer-events-auto">
+              {hud.prologue.gunnerMode ? (
+                <>
+                  <div className="px-3 py-1.5 rounded-lg bg-slate-950/90 border border-rose-400/60 font-display text-[10px] font-bold tracking-wider text-rose-300 whitespace-nowrap">
+                    VEX DRIVING · GUNNER SEAT
+                  </div>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      engineRef.current?.fireWeapon();
+                    }}
+                    className="px-5 py-2.5 rounded-lg bg-rose-500 hover:bg-rose-400 active:bg-amber-400 text-white font-display text-xs font-bold tracking-wider cursor-pointer whitespace-nowrap shadow-xl"
+                  >
+                    FIRE [SPACE / C]
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="px-3 py-1.5 rounded-lg bg-slate-950/90 border border-amber-400/40 font-display text-[10px] font-bold tracking-wider text-amber-200 whitespace-nowrap">
+                    {hud.seat === 'rear' ? 'REAR VIEW' : 'PASSENGER VIEW'} · AUTO ON
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.setSeat('driver')}
+                    className="px-3 py-1.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-display text-[10px] font-bold tracking-wider cursor-pointer whitespace-nowrap"
+                  >
+                    TAKE DRIVER SEAT
+                  </button>
+                </>
+              )}
             </div>
           )}
 
@@ -1907,40 +1994,42 @@ export default function App() {
                     <span>BOOST</span>
                   </button>
 
-                  <div className="flex flex-col rounded-xl overflow-hidden border border-white/20 bg-slate-950/75">
-                    <button
-                      type="button"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        engineRef.current?.setTouchInput({ vertical: 1 });
-                      }}
-                      onPointerUp={(e) => {
-                        e.stopPropagation();
-                        engineRef.current?.setTouchInput({ vertical: 0 });
-                      }}
-                      onPointerCancel={() => engineRef.current?.setTouchInput({ vertical: 0 })}
-                      className="w-13 h-11 flex items-center justify-center text-white active:bg-sky-500/50 border-b border-white/15 touch-none"
-                      aria-label="Ascend"
-                    >
-                      <ArrowUp className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        engineRef.current?.setTouchInput({ vertical: -1 });
-                      }}
-                      onPointerUp={(e) => {
-                        e.stopPropagation();
-                        engineRef.current?.setTouchInput({ vertical: 0 });
-                      }}
-                      onPointerCancel={() => engineRef.current?.setTouchInput({ vertical: 0 })}
-                      className="w-13 h-11 flex items-center justify-center text-white active:bg-sky-500/50 touch-none"
-                      aria-label="Descend"
-                    >
-                      <ArrowDown className="w-4 h-4" />
-                    </button>
-                  </div>
+                  {!hud.prologue.usingPrologueCar && (
+                    <div className="flex flex-col rounded-xl overflow-hidden border border-white/20 bg-slate-950/75">
+                      <button
+                        type="button"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          engineRef.current?.setTouchInput({ vertical: 1 });
+                        }}
+                        onPointerUp={(e) => {
+                          e.stopPropagation();
+                          engineRef.current?.setTouchInput({ vertical: 0 });
+                        }}
+                        onPointerCancel={() => engineRef.current?.setTouchInput({ vertical: 0 })}
+                        className="w-13 h-11 flex items-center justify-center text-white active:bg-sky-500/50 border-b border-white/15 touch-none"
+                        aria-label="Ascend"
+                      >
+                        <ArrowUp className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          engineRef.current?.setTouchInput({ vertical: -1 });
+                        }}
+                        onPointerUp={(e) => {
+                          e.stopPropagation();
+                          engineRef.current?.setTouchInput({ vertical: 0 });
+                        }}
+                        onPointerCancel={() => engineRef.current?.setTouchInput({ vertical: 0 })}
+                        className="w-13 h-11 flex items-center justify-center text-white active:bg-sky-500/50 touch-none"
+                        aria-label="Descend"
+                      >
+                        <ArrowDown className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -2148,18 +2237,20 @@ export default function App() {
               {hud.mode === 'playing' && (
                 <>
                   <div className="grid grid-cols-3 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => engineRef.current?.toggleSwitch('hoverLock')}
-                      className={`flex items-center justify-center gap-1 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
-                        hud.switches.hoverLock
-                          ? 'bg-sky-400 text-slate-950 border-sky-300'
-                          : 'bg-slate-900 text-sky-200 border-white/10'
-                      }`}
-                    >
-                      <Zap className="w-3.5 h-3.5" />
-                      <span>Hover</span>
-                    </button>
+                    {!hud.prologue.usingPrologueCar && (
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.toggleSwitch('hoverLock')}
+                        className={`flex items-center justify-center gap-1 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+                          hud.switches.hoverLock
+                            ? 'bg-sky-400 text-slate-950 border-sky-300'
+                            : 'bg-slate-900 text-sky-200 border-white/10'
+                        }`}
+                      >
+                        <Zap className="w-3.5 h-3.5" />
+                        <span>Hover</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => engineRef.current?.toggleSwitch('weaponsArmed')}

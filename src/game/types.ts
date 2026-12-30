@@ -7,6 +7,7 @@ import type { ActiveCallState, CommsSaveData, IncomingCallState } from './comms'
 import type { BlackjackJobId } from './hangarClub';
 import type { DroneHudState, DronePayloadId } from './miniDrone';
 import type { ScanSummary } from './pulseScan';
+import type { PrologueHudState } from './prologue';
 
 export type TimeOfDay = 'dusk' | 'sunset' | 'day';
 
@@ -521,6 +522,7 @@ export interface HudSnapshot {
   } | null;
   drone: DroneHudState;
   scanSummary: ScanSummary;
+  prologue: PrologueHudState;
 }
 
 export interface SaveSlotMeta {
@@ -569,6 +571,7 @@ export interface SaveData {
   launderQueue?: number;
   comms?: CommsSaveData;
   unlockedDronePayloads?: DronePayloadId[];
+  prologueComplete?: boolean;
 }
 
 export interface TouchInputState {
