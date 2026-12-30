@@ -11,10 +11,15 @@ import type {
   WeatherKind,
 } from './types';
 import { ACCENT_PRESETS, SUIT_TIERS, VEHICLE_SPECS, WEAPON_SPECS } from './types';
+import { COMMS_CONTACTS, countUnreadMessages, type CommsContactId, type CommsMessage } from './comms';
 
 export type WatchAction =
   | { type: 'openWatch' }
   | { type: 'openMissions' }
+  | { type: 'openMessages'; contactId?: CommsContactId }
+  | { type: 'openContacts' }
+  | { type: 'callContact'; contactId: CommsContactId }
+  | { type: 'markCommsRead'; contactId?: CommsContactId }
   | { type: 'openNav' }
   | { type: 'toggleSummon' }
   | { type: 'cancelSummon' }
@@ -71,6 +76,8 @@ export interface HoloWatchState {
   hotCredits?: number;
   heatLevel?: number;
   heatState?: 'clear' | 'searching' | 'pursuit';
+  commsMessages?: CommsMessage[];
+  commsUnread?: number;
 }
 
 interface HitRect {
@@ -410,7 +417,8 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
   const _upY = new THREE.Vector3();
 
   let hitRects: HitRect[] = [];
-  let subView: 'home' | 'summon' | 'missions' = 'home';
+  let subView: 'home' | 'summon' | 'missions' | 'messages' | 'contacts' = 'home';
+  let activeMsgFilter: CommsContactId | null = null;
   let activePage: 0 | 1 | 2 = 0; // 0 = APPS, 1 = WORLD, 2 = STATS
   let slideOffset = 0; // subtle visual slide feedback when swiping
   let openAnim = 0;
@@ -608,12 +616,12 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
         !state.onFoot && state.summonStatus === 'idle'
       );
 
-      // 3. MISSIONS (full-width hero tile opening standard + underground contracts)
+      // 3. MISSIONS (compact wide hero tile leaving clean room for COMMS row)
       drawTile(
         gx0,
-        322,
+        312,
         448,
-        134,
+        88,
         'MISSIONS',
         'UNDERGROUND & JOBS',
         '#fbbf24',
@@ -621,9 +629,36 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
         { type: 'openMissions' }
       );
 
+      // 4. COMMS row: MESSAGES (with unread badge!) & CONTACTS
+      const unread = state.commsUnread ?? 0;
+      const commY = 412;
+      const commH = 74;
+      drawTile(
+        gx0,
+        commY,
+        colW,
+        commH,
+        unread > 0 ? `MESSAGES (${unread})` : 'MESSAGES',
+        unread > 0 ? 'UNREAD INTEL' : 'INBOX & BRIEFS',
+        unread > 0 ? '#fb7185' : '#38bdf8',
+        unread > 0 ? 'rgba(244, 63, 94, 0.16)' : 'rgba(15, 23, 42, 0.72)',
+        { type: 'openMessages' }
+      );
+      drawTile(
+        gx1,
+        commY,
+        colW,
+        commH,
+        'CONTACTS',
+        'CALL BLACKJACK',
+        '#c084fc',
+        'rgba(15, 23, 42, 0.72)',
+        { type: 'openContacts' }
+      );
+
       // Quick mission & taxi row
-      const quickY = 478;
-      const quickH = 112;
+      const quickY = 498;
+      const quickH = 98;
       const qw = 140;
       const drawQuick = (x: number, title: string, sub: string, col: string, action: WatchAction) => {
         roundRectPath(x, quickY, qw, quickH, 16);
@@ -636,7 +671,7 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = '#f8fafc';
-        ctx.font = '700 19px Oxanium, system-ui, sans-serif';
+        ctx.font = '700 18px Oxanium, system-ui, sans-serif';
         ctx.fillText(title, x + qw * 0.5, quickY + quickH * 0.42);
         ctx.fillStyle = col;
         ctx.font = '600 13px "Plus Jakarta Sans", system-ui, sans-serif';
@@ -1009,6 +1044,129 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
         'rgba(30, 41, 59, 0.85)',
         { type: 'openWatch' }
       );
+    } else if (subView === 'contacts') {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '700 15px Oxanium, system-ui, sans-serif';
+      ctx.fillText('ENCRYPTED CONTACTS', 34, 152);
+
+      const msgs = state.commsMessages ?? [];
+      let cy = 172;
+      for (const c of COMMS_CONTACTS) {
+        const cUnread = countUnreadMessages(msgs, c.id);
+        roundRectPath(32, cy, 448, 102, 14);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+        ctx.fill();
+        ctx.strokeStyle = c.accent;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '700 20px Oxanium, system-ui, sans-serif';
+        ctx.fillText(c.name, 50, cy + 32);
+        if (cUnread > 0) {
+          ctx.fillStyle = '#fb7185';
+          ctx.font = '700 13px Oxanium, system-ui, sans-serif';
+          ctx.fillText(`${cUnread} NEW`, 210, cy + 32);
+        }
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '600 13px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText(`${c.role} · ${c.tagline}`, 50, cy + 62);
+
+        // 1-tap CALL button
+        roundRectPath(318, cy + 20, 72, 62, 10);
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.22)';
+        ctx.fill();
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '700 14px Oxanium, system-ui, sans-serif';
+        ctx.fillText('CALL', 354, cy + 52);
+        hitRects.push({ x0: 318, y0: cy + 20, x1: 390, y1: cy + 82, action: { type: 'callContact', contactId: c.id } });
+
+        // MSG button
+        roundRectPath(400, cy + 20, 68, 62, 10);
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
+        ctx.fill();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText('MSG', 434, cy + 52);
+        hitRects.push({ x0: 400, y0: cy + 20, x1: 468, y1: cy + 82, action: { type: 'openMessages', contactId: c.id } });
+
+        cy += 114;
+      }
+
+      drawTile(32, 526, 216, 74, 'MESSAGES', 'OPEN INBOX', '#38bdf8', 'rgba(15, 23, 42, 0.85)', { type: 'openMessages' });
+      drawTile(264, 526, 216, 74, 'BACK', 'HOME DECK', '#94a3b8', 'rgba(30, 41, 59, 0.85)', { type: 'openWatch' });
+    } else if (subView === 'messages') {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '700 15px Oxanium, system-ui, sans-serif';
+      const headLabel = activeMsgFilter ? `THREAD // ${activeMsgFilter.toUpperCase()}` : 'ENCRYPTED MESSAGES';
+      ctx.fillText(headLabel, 34, 152);
+
+      const allMsgs = state.commsMessages ?? [];
+      const shown = (activeMsgFilter ? allMsgs.filter((m) => m.contactId === activeMsgFilter) : allMsgs).slice(0, 3);
+      if (shown.length === 0) {
+        ctx.fillStyle = '#64748b';
+        ctx.font = '600 16px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText('No messages yet.', 36, 230);
+      } else {
+        let my = 172;
+        for (const m of shown) {
+          const borderCol = m.contactId === 'blackjack' ? '#fb7185' : m.contactId === 'safeos' ? '#38bdf8' : '#fbbf24';
+          roundRectPath(32, my, 448, 108, 12);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+          ctx.fill();
+          ctx.strokeStyle = m.read ? 'rgba(148,163,184,0.3)' : borderCol;
+          ctx.lineWidth = m.read ? 1.5 : 2.5;
+          ctx.stroke();
+
+          ctx.textAlign = 'left';
+          ctx.fillStyle = borderCol;
+          ctx.font = '700 14px Oxanium, system-ui, sans-serif';
+          ctx.fillText(m.sender, 48, my + 24);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = '#64748b';
+          ctx.font = '600 13px monospace';
+          ctx.fillText(m.clock, 464, my + 24);
+
+          // Wrap message text neatly into 2 lines max
+          ctx.textAlign = 'left';
+          ctx.fillStyle = '#e2e8f0';
+          ctx.font = '600 14px "Plus Jakarta Sans", system-ui, sans-serif';
+          const words = m.text.split(' ');
+          let line1 = '';
+          let line2 = '';
+          for (const w of words) {
+            if ((line1 + ' ' + w).trim().length <= 44) line1 = (line1 + ' ' + w).trim();
+            else if ((line2 + ' ' + w).trim().length <= 44) line2 = (line2 + ' ' + w).trim();
+          }
+          ctx.fillText(line1, 48, my + 56);
+          if (line2) ctx.fillText(line2, 48, my + 80);
+
+          my += 116;
+        }
+      }
+
+      const callTarget: CommsContactId = activeMsgFilter ?? 'blackjack';
+      drawTile(
+        32,
+        526,
+        216,
+        74,
+        `CALL ${callTarget === 'safeos' ? 'SAFE-01' : callTarget.toUpperCase()}`,
+        'HANDS-FREE LINK',
+        '#34d399',
+        'rgba(52, 211, 153, 0.16)',
+        { type: 'callContact', contactId: callTarget }
+      );
+      drawTile(264, 526, 216, 74, 'BACK', 'HOME DECK', '#94a3b8', 'rgba(30, 41, 59, 0.85)', { type: 'openWatch' });
     }
 
     // Swipe hint / page dots footer
@@ -1068,8 +1226,22 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
           lastRedraw = -10;
           return { type: 'openWatch' };
         }
+        if (r.action.type === 'openContacts') {
+          subView = 'contacts';
+          lastSig = '';
+          lastRedraw = -10;
+          return { type: 'openWatch' };
+        }
+        if (r.action.type === 'openMessages') {
+          subView = 'messages';
+          activeMsgFilter = r.action.contactId ?? null;
+          lastSig = '';
+          lastRedraw = -10;
+          return { type: 'markCommsRead', contactId: r.action.contactId };
+        }
         if (r.action.type === 'openWatch') {
           subView = 'home';
+          activeMsgFilter = null;
           lastSig = '';
           lastRedraw = -10;
           return { type: 'openWatch' };
@@ -1216,6 +1388,9 @@ export function createHoloPhoneDeck(): HoloPhoneDeck {
       state.hotCredits ?? 0,
       state.heatLevel ?? 0,
       state.heatState ?? 'clear',
+      state.commsUnread ?? 0,
+      state.commsMessages?.length ?? 0,
+      activeMsgFilter ?? '',
     ].join('|');
 
     if (sig !== lastSig && elapsed - lastRedraw > 0.08) {

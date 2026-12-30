@@ -188,6 +188,13 @@ const INITIAL_HUD: HudSnapshot = {
   thirst: 86,
   bagSlots: createDefaultBag(),
   fridgeSlots: createDefaultFridge(),
+  jetpackActive: false,
+  jetpackFuel: 0,
+  jetpackThrusting: false,
+  nearJetpackStall: null,
+  commsUnread: 0,
+  incomingCall: null,
+  activeCall: null,
 };
 
 function formatTime(sec: number): string {
@@ -321,6 +328,9 @@ export default function App() {
       } else if (hud.nearTerminal) {
         setActiveSheet('none');
         engineRef.current?.openDeskPc();
+      } else if (hud.nearJetpackStall) {
+        setActiveSheet('none');
+        engineRef.current?.rentJetpack();
       } else if (hud.nearSpot) {
         setActiveSheet('none');
         setActiveSpot(hud.nearSpot);
@@ -328,7 +338,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onInteractKey);
     return () => window.removeEventListener('keydown', onInteractKey);
-  }, [hud.mode, hud.nearTerminal, hud.nearWardrobe, hud.nearFridge, hud.nearSpot, hud.wakingUp, hud.pcFocused]);
+  }, [hud.mode, hud.nearTerminal, hud.nearWardrobe, hud.nearFridge, hud.nearSpot, hud.nearJetpackStall, hud.wakingUp, hud.pcFocused]);
 
   const getMinimapData = useCallback((): MinimapData | null => {
     return engineRef.current ? engineRef.current.getMinimapData() : null;
@@ -1035,6 +1045,18 @@ export default function App() {
                   </button>
                 )}
 
+                {hud.mode === 'onfoot' && hud.nearJetpackStall && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.rentJetpack()}
+                    className="font-display px-4 py-2 rounded-lg bg-teal-400 hover:bg-teal-300 text-slate-950 font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap shadow-lg"
+                  >
+                    {hud.credits >= hud.nearJetpackStall.costCr
+                      ? `RENT JETPACK (${hud.nearJetpackStall.costCr} CR) [E]`
+                      : 'TEST JETPACK (0 CR) [E]'}
+                  </button>
+                )}
+
                 {hud.mode === 'onfoot' && hud.nearSummonedTaxi && (
                   <button
                     type="button"
@@ -1054,6 +1076,124 @@ export default function App() {
                     Skip / Arrive ({Math.round(hud.taxiRideProgress * 100)}%)
                   </button>
                 )}
+              </div>
+            </div>
+          )}
+
+          {/* Hands-Free COMMS Incoming Call Pill (non-blocking) */}
+          {hud.incomingCall && !hud.activeCall && (
+            <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 pointer-events-auto">
+              <div className="flex items-center gap-3 px-3.5 py-2 rounded-xl bg-slate-950/92 border border-rose-400/70 shadow-2xl">
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-400 animate-pulse shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-display text-xs font-bold tracking-wider text-white">
+                    {hud.incomingCall.name} CALLING
+                  </div>
+                  <div className="text-[10px] text-rose-200/90 truncate max-w-[160px] sm:max-w-[220px]">
+                    {hud.incomingCall.reason}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.answerIncomingCall()}
+                  className="font-display px-3 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-[10px] tracking-wider cursor-pointer"
+                >
+                  ANSWER
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.ignoreIncomingCall()}
+                  className="font-display px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10px] tracking-wider cursor-pointer"
+                >
+                  IGNORE
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Hands-Free Active Call Voice-Wave Pill (does NOT block movement or driving!) */}
+          {hud.activeCall && (
+            <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 pointer-events-auto w-[min(420px,92vw)]">
+              <div
+                className="rounded-xl bg-slate-950/92 border px-3.5 py-2.5 shadow-2xl space-y-1.5"
+                style={{ borderColor: hud.activeCall.accent }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex items-end gap-0.5 h-3.5 shrink-0">
+                      {[0.6, 1, 0.75, 0.9, 0.55].map((h, i) => (
+                        <span
+                          key={i}
+                          className="w-1 rounded-full animate-pulse"
+                          style={{
+                            height: `${Math.round(h * 14)}px`,
+                            backgroundColor: hud.activeCall?.accent ?? '#34d399',
+                            animationDelay: `${i * 110}ms`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <span className="font-display text-xs font-bold tracking-wider text-white truncate">
+                      {hud.activeCall.name}
+                    </span>
+                    <span className="text-[10px] text-slate-400 hidden sm:inline truncate">
+                      {hud.activeCall.role}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.endActiveCall()}
+                    className="font-display px-2.5 py-1 rounded-md bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/50 text-rose-200 font-bold text-[10px] cursor-pointer shrink-0"
+                  >
+                    END CALL
+                  </button>
+                </div>
+                <div className="text-xs text-slate-100 leading-snug">
+                  “{hud.activeCall.lines[hud.activeCall.lineIndex] ?? ''}”
+                </div>
+                {hud.activeCall.bonusClaimed && hud.activeCall.bonusHotCr > 0 && (
+                  <div className="text-[10px] font-display font-bold text-amber-300">
+                    +{hud.activeCall.bonusHotCr} HOT CR check-in bonus wired!
+                  </div>
+                )}
+                {hud.activeCall.canRequestContract && hud.activeCall.lineIndex >= hud.activeCall.lines.length - 1 && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.requestNextContractFromCall()}
+                    className="font-display w-full py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[10px] tracking-wider cursor-pointer"
+                  >
+                    QUEUE NEXT CONTRACT
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Compact Jetpack Fuel Bar on foot */}
+          {hud.mode === 'onfoot' && hud.jetpackActive && (
+            <div className="fixed left-3 bottom-32 z-20 pointer-events-auto">
+              <div className="rounded-lg bg-slate-950/88 border border-teal-400/55 px-3 py-2 space-y-1.5 w-36 shadow-lg">
+                <div className="flex items-center justify-between text-[10px] font-display font-bold">
+                  <span className="text-teal-300">JETPACK FUEL</span>
+                  <span className={hud.jetpackFuel < 20 ? 'text-rose-400 tabular-nums' : 'text-white tabular-nums'}>
+                    {hud.jetpackFuel}%
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-100 ${
+                      hud.jetpackFuel < 20 ? 'bg-rose-500' : hud.jetpackThrusting ? 'bg-amber-400' : 'bg-teal-400'
+                    }`}
+                    style={{ width: `${hud.jetpackFuel}%` }}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.dropJetpack()}
+                  className="font-display w-full py-1 rounded bg-slate-800 hover:bg-slate-700 text-[9px] font-bold tracking-wider text-slate-200 cursor-pointer"
+                >
+                  DROP PACK
+                </button>
               </div>
             </div>
           )}
@@ -1320,6 +1460,29 @@ export default function App() {
                     >
                       <Crosshair className="w-4 h-4" />
                       <span>FIRE</span>
+                    </button>
+                  )}
+                  {hud.jetpackActive && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.setTouchJetpackThrust(true);
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        engineRef.current?.setTouchJetpackThrust(false);
+                      }}
+                      onPointerCancel={() => engineRef.current?.setTouchJetpackThrust(false)}
+                      className={`w-16 h-12 rounded-xl border flex flex-col items-center justify-center text-[9px] font-display font-bold tracking-wider touch-none ${
+                        hud.jetpackThrusting
+                          ? 'bg-amber-400 border-white text-slate-950'
+                          : 'bg-teal-500/85 border-teal-200/70 text-slate-950 active:bg-amber-300'
+                      }`}
+                      aria-label="Jetpack Thrust"
+                    >
+                      <ArrowUp className="w-4 h-4" />
+                      <span>THRUST</span>
                     </button>
                   )}
                   <button

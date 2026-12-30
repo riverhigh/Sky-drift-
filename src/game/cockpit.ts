@@ -1964,27 +1964,195 @@ export function createCockpitRig(
   });
 
   // ==================================================================
-  // C. AERO-TAXI SEALED PASSENGER CABIN
+  // C. AERO-TAXI PANORAMIC PASSENGER CABIN (Matches Exterior Gunmetal & Gold Aero-Taxi)
   // ==================================================================
-  const taxiFloor = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.12, 2.6), carbonMat);
-  taxiFloor.position.set(0, -0.84, 0.15);
-  const taxiRoof = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.08, 2.2), headlinerMat);
-  taxiRoof.position.set(0, 0.68, 0.15);
-  const taxiRear = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.4, 0.16), leatherMat);
-  taxiRear.position.set(0, -0.15, 1.38);
-  const taxiDash = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.36, 0.56), leatherMat);
-  taxiDash.position.set(0, -0.45, -1.0);
-  const taxiBar = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.025, 0.03), new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
-  taxiBar.position.set(0, -0.26, -0.72);
-  const taxiLight = new THREE.PointLight(0xfde68a, 1.4, 4.5);
-  taxiLight.position.set(0, 0.4, 0.2);
-  const droidBody = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.48, 0.24), aluminumMat);
-  droidBody.position.set(-0.42, -0.28, -0.72);
-  const droidHead = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10), aluminumMat);
-  droidHead.position.set(-0.42, 0.02, -0.72);
-  const droidEye = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.025, 0.05), new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
-  droidEye.position.set(-0.42, 0.03, -0.6);
-  taxiGroup.add(taxiFloor, taxiRoof, taxiRear, taxiDash, taxiBar, taxiLight, droidBody, droidHead, droidEye);
+  const taxiGunmetalMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4250,
+    roughness: 0.38,
+    metalness: 0.72,
+  });
+  const taxiDarkMat = new THREE.MeshStandardMaterial({
+    color: 0x161b24,
+    roughness: 0.44,
+    metalness: 0.78,
+  });
+  const taxiGoldMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    roughness: 0.28,
+    metalness: 0.62,
+  });
+  const taxiUpholsteryMat = new THREE.MeshStandardMaterial({
+    color: 0x1b2230,
+    roughness: 0.86,
+    metalness: 0.08,
+  });
+  const taxiAmberGlow = new THREE.MeshBasicMaterial({
+    color: 0xfbbf24,
+    toneMapped: false,
+  });
+  const taxiWarmStrip = new THREE.MeshBasicMaterial({
+    color: 0xfde68a,
+    toneMapped: false,
+  });
+  const taxiPartitionGlass = new THREE.MeshPhysicalMaterial({
+    color: 0x94a3b8,
+    roughness: 0.08,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.2,
+    depthWrite: false,
+  });
+
+  // Floor tub with ribbed anti-slip tread mat & gold entry sills
+  const taxiFloor = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.14, 2.86), taxiGunmetalMat);
+  taxiFloor.position.set(0, -0.84, 0.08);
+  const taxiMat = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.03, 1.9), taxiUpholsteryMat);
+  taxiMat.position.set(0, -0.76, 0.18);
+  taxiGroup.add(taxiFloor, taxiMat);
+
+  for (const side of [-1, 1]) {
+    // Gold door entry sill + ambient warm footwell strip
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 2.48), taxiGoldMat);
+    sill.position.set(side * 1.12, -0.74, 0.12);
+    const footLed = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.02, 1.75), taxiAmberGlow);
+    footLed.position.set(side * 0.99, -0.71, 0.18);
+
+    // Lower sculpted door panel + gold accent rail + padded armrest
+    const doorLower = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.56, 2.65), taxiGunmetalMat);
+    doorLower.position.set(side * 1.18, -0.44, 0.08);
+    const doorTrim = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.075, 2.58), taxiGoldMat);
+    doorTrim.position.set(side * 1.11, -0.2, 0.08);
+    const armRest = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.92, 6, 10), taxiUpholsteryMat);
+    armRest.rotation.x = Math.PI * 0.5;
+    armRest.position.set(side * 1.07, -0.27, 0.24);
+    const doorLed = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.018, 1.6), taxiAmberGlow);
+    doorLed.position.set(side * 1.08, -0.38, 0.14);
+
+    // Curved gold-trimmed panoramic bubble-glass A-pillars & canopy ribs
+    const aPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.064, 1.68, 10), taxiGoldMat);
+    aPillar.position.set(side * 0.94, 0.16, -0.96);
+    aPillar.rotation.set(0.54, 0, side * 0.28);
+    const bPillar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.38, 0.16), taxiGunmetalMat);
+    bPillar.position.set(side * 1.12, 0.14, 0.88);
+    bPillar.rotation.z = side * 0.18;
+    const roofRail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.09, 2.15), taxiGoldMat);
+    roofRail.position.set(side * 0.88, 0.72, 0.08);
+    roofRail.rotation.x = -0.06;
+
+    // Exterior side ducted-rotor nacelle shroud glimpsed through side glass (matches exterior!)
+    const extPod = new THREE.Mesh(new THREE.TorusGeometry(0.52, 0.11, 10, 20), taxiGoldMat);
+    extPod.position.set(side * 1.62, -0.08, 0.65);
+    const extBarrel = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.54, 0.54, 0.58, 14, 1, true),
+      taxiDarkMat
+    );
+    extBarrel.rotation.x = Math.PI * 0.5;
+    extBarrel.position.set(side * 1.62, -0.08, 0.65);
+    const extWing = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.07, 0.52), taxiDarkMat);
+    extWing.position.set(side * 1.56, -0.18, 1.18);
+
+    // Grab handle strap suspended from roof rail
+    const handleBar = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.014, 6, 14), taxiDarkMat);
+    handleBar.position.set(side * 0.72, 0.56, -0.18);
+    handleBar.rotation.y = Math.PI * 0.5;
+
+    taxiGroup.add(sill, footLed, doorLower, doorTrim, armRest, doorLed, aPillar, bPillar, roofRail, extPod, extBarrel, extWing, handleBar);
+  }
+
+  // Curved panoramic canopy roof spine + overhead amber dome strip (matches exterior spine)
+  const taxiRoofSpine = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.16, 2.18), taxiGunmetalMat);
+  taxiRoofSpine.position.set(0, 0.78, 0.16);
+  const roofGoldFront = new THREE.Mesh(new THREE.TorusGeometry(0.92, 0.042, 8, 22, Math.PI), taxiGoldMat);
+  roofGoldFront.position.set(0, 0.62, -0.58);
+  roofGoldFront.rotation.x = -0.35;
+  roofGoldFront.scale.set(1.02, 0.42, 1.0);
+  const roofDomeLed = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.025, 1.45), taxiWarmStrip);
+  roofDomeLed.position.set(0, 0.69, 0.12);
+  taxiGroup.add(taxiRoofSpine, roofGoldFront, roofDomeLed);
+
+  // Rear bulkhead + sculpted passenger bench behind camera
+  const taxiRear = new THREE.Mesh(new THREE.BoxGeometry(2.34, 1.56, 0.18), taxiGunmetalMat);
+  taxiRear.position.set(0, -0.05, 1.38);
+  const rearGoldStripe = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.06, 0.04), taxiGoldMat);
+  rearGoldStripe.position.set(0, 0.22, 1.28);
+  const rearSeatPan = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.24, 0.66), taxiUpholsteryMat);
+  rearSeatPan.position.set(0, -0.62, 0.94);
+  const rearSeatBack = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.78, 0.22), taxiUpholsteryMat);
+  rearSeatBack.position.set(0, -0.18, 1.18);
+  rearSeatBack.rotation.x = -0.14;
+  taxiGroup.add(taxiRear, rearGoldStripe, rearSeatPan, rearSeatBack);
+
+  // Forward passenger divider console + sculpted gunmetal dashboard cowl
+  const taxiDash = new THREE.Mesh(new THREE.BoxGeometry(2.24, 0.42, 0.54), taxiGunmetalMat);
+  taxiDash.position.set(0, -0.52, -0.82);
+  const taxiDashCap = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.06, 0.46), taxiDarkMat);
+  taxiDashCap.position.set(0, -0.3, -0.82);
+  const taxiBar = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.032, 0.04), taxiAmberGlow);
+  taxiBar.position.set(0, -0.32, -0.54);
+  const taxiPartition = new THREE.Mesh(new THREE.PlaneGeometry(1.92, 0.56), taxiPartitionGlass);
+  taxiPartition.position.set(0, -0.02, -0.56);
+  const partitionRail = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.045, 0.05), taxiGoldMat);
+  partitionRail.position.set(0, 0.26, -0.56);
+  taxiGroup.add(taxiDash, taxiDashCap, taxiBar, taxiPartition, partitionRail);
+
+  // Live passenger-facing AERO-TAXI fare meter / route screen
+  const meterCanvas = document.createElement('canvas');
+  meterCanvas.width = 256;
+  meterCanvas.height = 96;
+  const mctx = meterCanvas.getContext('2d')!;
+  mctx.fillStyle = '#090f1a';
+  mctx.fillRect(0, 0, 256, 96);
+  mctx.strokeStyle = '#f59e0b';
+  mctx.lineWidth = 4;
+  mctx.strokeRect(4, 4, 248, 88);
+  mctx.fillStyle = '#fbbf24';
+  mctx.font = '700 22px Oxanium, system-ui, sans-serif';
+  mctx.fillText('AERO-TAXI // SKY-04', 18, 34);
+  mctx.fillStyle = '#34d399';
+  mctx.font = '600 18px monospace';
+  mctx.fillText('EN ROUTE · AUTO PILOT', 18, 62);
+  mctx.fillStyle = '#f59e0b';
+  mctx.fillRect(18, 72, 180, 8);
+  mctx.fillStyle = '#1e293b';
+  mctx.fillRect(198, 72, 40, 8);
+  const meterTex = new THREE.CanvasTexture(meterCanvas);
+  meterTex.colorSpace = THREE.SRGBColorSpace;
+  const meterScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.68, 0.25),
+    new THREE.MeshBasicMaterial({ map: meterTex, toneMapped: false })
+  );
+  meterScreen.position.set(0.32, -0.44, -0.53);
+  const grabRail = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.88, 10), taxiGoldMat);
+  grabRail.rotation.z = Math.PI * 0.5;
+  grabRail.position.set(0.32, -0.22, -0.52);
+  taxiGroup.add(meterScreen, grabRail);
+
+  // Subtle warm interior fill light (bounded range so no harsh exterior spill)
+  const taxiLight = new THREE.PointLight(0xfde68a, 1.15, 3.8);
+  taxiLight.position.set(0, 0.5, 0.1);
+  taxiGroup.add(taxiLight);
+
+  // Sculpted Aero-Droid Chauffeur seated up front beyond the divider
+  const droidGroup = new THREE.Group();
+  droidGroup.position.set(-0.44, -0.34, -0.84);
+  const droidTorso = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.26, 8, 12), taxiGunmetalMat);
+  const droidCollar = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.03, 8, 16), taxiGoldMat);
+  droidCollar.rotation.x = Math.PI * 0.5;
+  droidCollar.position.set(0, 0.21, 0);
+  const droidHead = new THREE.Mesh(new THREE.SphereGeometry(0.135, 16, 12), taxiGunmetalMat);
+  droidHead.scale.set(0.95, 1.05, 1.12);
+  droidHead.position.set(0, 0.38, 0);
+  const droidVisor = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.052, 0.08), taxiDarkMat);
+  droidVisor.position.set(0, 0.39, 0.11);
+  const droidEye = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.022, 0.04), taxiAmberGlow);
+  droidEye.position.set(0, 0.39, 0.14);
+  for (const s of [-1, 1]) {
+    const sh = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), taxiGoldMat);
+    sh.position.set(s * 0.22, 0.16, 0);
+    droidGroup.add(sh);
+  }
+  droidGroup.add(droidTorso, droidCollar, droidHead, droidVisor, droidEye);
+  taxiGroup.add(droidGroup);
 
   // Floating 3D Holographic Waypoint Chevron
   const waypointArrow = new THREE.Group();

@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { PcAppId, PcHashChallenge, PcLogEntry, PcState, PcThrottleMode } from './deskPc';
 import type { CitySpotInfo } from './citySpots';
 import type { InventorySlot } from './inventory';
+import type { JetpackStallInfo } from './jetpack';
+import type { ActiveCallState, CommsSaveData, IncomingCallState } from './comms';
 
 export type TimeOfDay = 'dusk' | 'sunset' | 'day';
 
@@ -487,6 +489,13 @@ export interface HudSnapshot {
   thirst: number; // 0..100
   bagSlots: (InventorySlot | null)[];
   fridgeSlots: (InventorySlot | null)[];
+  jetpackActive: boolean;
+  jetpackFuel: number;
+  jetpackThrusting: boolean;
+  nearJetpackStall: JetpackStallInfo | null;
+  commsUnread: number;
+  incomingCall: IncomingCallState | null;
+  activeCall: ActiveCallState | null;
 }
 
 export interface SaveSlotMeta {
@@ -533,6 +542,7 @@ export interface SaveData {
   fridgeSlots?: (InventorySlot | null)[];
   hotCredits?: number;
   launderQueue?: number;
+  comms?: CommsSaveData;
 }
 
 export interface TouchInputState {

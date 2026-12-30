@@ -70,6 +70,23 @@ import {
   type PcSecAppId,
   type PcThrottleMode,
 } from './deskPc';
+import {
+  buildJetpackSystem,
+  type JetpackStallInfo,
+  type JetpackSystem,
+} from './jetpack';
+import {
+  buildCallLinesForContact,
+  countUnreadMessages,
+  createDefaultCommsSave,
+  getContactById,
+  normalizeCommsSave,
+  type ActiveCallState,
+  type CommsContactId,
+  type CommsMessage,
+  type CommsSaveData,
+  type IncomingCallState,
+} from './comms';
 import type { CitySpotInfo, CitySpotItem } from './citySpots';
 import {
   BAG_SIZE,
@@ -95,10 +112,10 @@ const SAVE_SLOT_IDS: (1 | 2 | 3)[] = [1, 2, 3];
 const MAX_ALTITUDE = 480;
 
 export const TAXI_DESTINATIONS: TaxiDestination[] = [
-  { id: 'safehouse', label: 'AEGIS SAFE-01', subtitle: 'Home pad · 204m', position: new THREE.Vector3(60, 210, 94) },
-  { id: 'clouds', label: 'Above the Clouds', subtitle: 'Starlight deck · 320m', position: new THREE.Vector3(0, 320, -148) },
-  { id: 'downtown', label: 'Downtown Spire', subtitle: 'Holo globe district · 132m', position: new THREE.Vector3(0, 132, -296) },
-  { id: 'park', label: 'Ground Park', subtitle: 'Central avenue · 14m', position: new THREE.Vector3(0, 14, 148) },
+  { id: 'safehouse', label: 'AEGIS SAFE-01', subtitle: 'Penthouse pad · 204m', position: new THREE.Vector3(60, 210, 94) },
+  { id: 'aegis_plaza', label: 'AEGIS Ground Plaza', subtitle: 'Lobby & JET-RENT · Street', position: new THREE.Vector3(84, 0.28, 121.6) },
+  { id: 'downtown', label: 'Downtown Spire', subtitle: 'Holo globe plaza · Street', position: new THREE.Vector3(16, 0.28, -276) },
+  { id: 'park', label: 'Central Avenue Park', subtitle: 'Avenue plaza & JET-RENT', position: new THREE.Vector3(18, 0.28, 130) },
 ];
 
 const DEFAULT_SAVE: SaveData = {
@@ -143,6 +160,7 @@ function cloneDefaultSave(): SaveData {
     thirst: 86,
     bagSlots: createDefaultBag(),
     fridgeSlots: createDefaultFridge(),
+    comms: createDefaultCommsSave(),
     updatedAt: Date.now(),
   };
 }
@@ -211,6 +229,7 @@ function parseSaveData(raw: string | null): SaveData | null {
       fridgeSlots: Array.isArray(p.fridgeSlots) ? normalizeGrid(p.fridgeSlots, FRIDGE_SIZE, true) : createDefaultFridge(),
       hotCredits: typeof p.hotCredits === 'number' && Number.isFinite(p.hotCredits) ? Math.max(0, Math.floor(p.hotCredits)) : 0,
       launderQueue: typeof p.launderQueue === 'number' && Number.isFinite(p.launderQueue) ? Math.max(0, Math.floor(p.launderQueue)) : 0,
+      comms: normalizeCommsSave(p.comms),
       updatedAt: typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt) ? p.updatedAt : Date.now(),
     };
   } catch {
@@ -434,6 +453,22 @@ export class SkylineEngine {
   private taxiRideDest = new THREE.Vector3();
   private taxiRideProgress = 0;
   private taxiDestinationLabel = '';
+
+  // Retro JET-RENT Jetpack & real on-foot gravity state
+  private jetpacks: JetpackSystem | null = null;
+  private jetpackActive = false;
+  private jetpackFuel = 0; // 0..100
+  private jetpackThrusting = false;
+  private touchJetpackThrust = false;
+  private jetpackPuffAccum = 0;
+  private jetpackSfxAccum = 0;
+  private onFootVy = 0;
+  private fallStartY = 0;
+  private nearJetpackStall: JetpackStallInfo | null = null;
+
+  // Wrist-watch COMMS (Contacts, Messages, Hands-free Calls)
+  private incomingCall: IncomingCallState | null = null;
+  private activeCall: ActiveCallState | null = null;
 
   // Player flight / on-foot state
   private shipRig = new THREE.Group();
@@ -687,6 +722,7 @@ export class SkylineEngine {
       this.city.colliders.push(this.safeHouse.collider);
       this.city.landingPads.push(this.safeHouse.padInfo);
       this.city.minimapBuildings.push({ x: 88, z: 83, w: 94, d: 72 });
+      this.jetpacks = buildJetpackSystem(this.scene);
 
       this.cockpit = createCockpitRig(this.save.accent, this.save.equippedSuit);
       this.cockpit.setVehicleView(this.save.activeVehicle);
@@ -1260,6 +1296,7 @@ export class SkylineEngine {
     this.save.fridgeSlots = this.fridgeSlots.map((s) => (s ? { ...s } : null));
     this.save.hotCredits = Math.floor(this.hotCredits);
     this.save.launderQueue = Math.floor(this.launderQueue);
+    this.save.comms = this.save.comms ?? createDefaultCommsSave();
     this.save.updatedAt = Date.now();
     writeSlotSave(this.activeSlot, this.save);
   }
@@ -2195,6 +2232,12 @@ export class SkylineEngine {
       case 'rechargeAmmo':
         this.reloadWeapon();
         break;
+      case 'markCommsRead':
+        this.markCommsRead(action.contactId);
+        break;
+      case 'callContact':
+        this.callContact(action.contactId);
+        break;
       case 'swipePage':
       case 'gotoPage':
         this.audio.playSwitchClick(true);
@@ -2545,6 +2588,9 @@ export class SkylineEngine {
     ws.hotCredits = Math.floor(this.hotCredits);
     ws.heatLevel = Math.floor(this.heatLevel);
     ws.heatState = this.heatState;
+    const comms = this.save.comms ?? createDefaultCommsSave();
+    ws.commsMessages = comms.messages;
+    ws.commsUnread = countUnreadMessages(comms.messages);
     return ws;
   }
 
@@ -2887,18 +2933,199 @@ export class SkylineEngine {
   }
 
   private finishTaxiRide(): void {
+    // Always drop the player ON FOOT while keeping their personal vehicle parked wherever they left it!
     const atSafeHouse = this.safeHouse && this.taxiRideDest.distanceTo(this.safeHouse.padCenter) < 20;
-    if (atSafeHouse) {
-      this.exitToOnFoot();
+    this.mode = 'onfoot';
+    this.autoLanded = false;
+    this.isSprinting = false;
+    this.touchSprint = false;
+    this.throttleSetting = 0;
+    this.switches.autopilot = false;
+    this.velocity.set(0, 0, 0);
+    this.onFootVy = 0;
+    this.pitch = 0;
+    this.roll = 0;
+    this.lookYaw = 0;
+    this.lookPitch = -0.04;
+
+    if (atSafeHouse && this.safeHouse) {
+      this.landedOnSafeHouse = true;
+      this.landedSurfaceY = this.safeHouse.roofY + 0.1;
+      this.landedSurfaceName = 'AEGIS SAFE-01';
+      this.position.set(this.safeHouse.padCenter.x + 7.4, this.safeHouse.roofY + 2.35, this.safeHouse.padCenter.z);
+      this.yaw = -Math.PI * 0.5;
     } else {
-      this.mode = 'playing';
-      this.position.copy(this.taxiRideDest);
-      this.velocity.set(0, 0, -10);
-      this.cockpit?.setVehicleView(this.save.activeVehicle);
-      this.syncVehicleVisibility();
-      this.audio.playChime(4);
+      const surf = this.sampleGroundSurface(this.taxiRideDest.x, this.taxiRideDest.z, this.taxiRideDest.y + 8);
+      const dropY = Math.max(0.28, surf.y);
+      this.landedOnSafeHouse = false;
+      this.landedSurfaceY = dropY;
+      this.landedSurfaceName = this.taxiDestinationLabel;
+      this.position.set(this.taxiRideDest.x, dropY + 2.25, this.taxiRideDest.z);
     }
-    this.showBanner('info', 'Arrived', this.taxiDestinationLabel);
+
+    this.fallStartY = this.position.y;
+    // Restore active cockpit preset for later boarding, keep parked vehicle mesh untouched!
+    this.cockpit?.setVehicleView(this.save.activeVehicle);
+    this.syncVehicleVisibility();
+    this.audio.playChime(4);
+    this.showBanner('info', `Arrived · ${this.taxiDestinationLabel}`, 'Dropped off on foot · your car stayed parked');
+    this.emitHud();
+  }
+
+  // ------------------------------------------------------------------
+  // Retro JET-RENT Jetpack Controls
+  // ------------------------------------------------------------------
+  public rentJetpack(): void {
+    if (this.mode !== 'onfoot') return;
+    this.audio.unlock();
+    const cost = this.nearJetpackStall?.costCr ?? 50;
+    const isFreeTest = this.save.credits < cost;
+    if (!isFreeTest) {
+      this.save.credits -= cost;
+      this.persistCurrentSave();
+    }
+    this.jetpackActive = true;
+    this.jetpackFuel = 100;
+    this.onFootVy = 0;
+    this.fallStartY = this.position.y;
+    this.audio.playJetpackBurst();
+    this.showBanner(
+      'complete',
+      isFreeTest ? 'JET-RENT Test Pack' : 'JET-RENT Equipped',
+      'Hold [SPACE] or THRUST to fly · watch your fuel!',
+      isFreeTest ? 0 : -cost
+    );
+    this.emitHud();
+  }
+
+  public dropJetpack(): void {
+    if (!this.jetpackActive) return;
+    this.jetpackActive = false;
+    this.jetpackFuel = 0;
+    this.jetpackThrusting = false;
+    this.touchJetpackThrust = false;
+    this.audio.playSwitchClick(false);
+    this.showBanner('info', 'Jetpack Returned', 'Pack detached safely');
+    this.emitHud();
+  }
+
+  public setTouchJetpackThrust(down: boolean): void {
+    this.touchJetpackThrust = down;
+  }
+
+  // ------------------------------------------------------------------
+  // Wrist-Watch COMMS (Messages, Contacts & Hands-Free Calls)
+  // ------------------------------------------------------------------
+  private ensureComms(): CommsSaveData {
+    if (!this.save.comms) this.save.comms = createDefaultCommsSave();
+    return this.save.comms;
+  }
+
+  public pushCommsMessage(
+    contactId: CommsContactId,
+    text: string,
+    kind: CommsMessage['kind'] = 'update',
+    bonusCr?: number
+  ): void {
+    const comms = this.ensureComms();
+    const contact = getContactById(contactId);
+    const msg: CommsMessage = {
+      id: `m-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+      contactId,
+      sender: contact.name,
+      clock: formatGameClock(this.save.dayTime),
+      text,
+      read: false,
+      kind,
+      bonusCr,
+    };
+    comms.messages.unshift(msg);
+    if (comms.messages.length > 30) comms.messages.length = 30;
+    this.persistCurrentSave();
+  }
+
+  public markCommsRead(contactId?: CommsContactId): void {
+    const comms = this.ensureComms();
+    let changed = false;
+    for (const m of comms.messages) {
+      if (!m.read && (!contactId || m.contactId === contactId)) {
+        m.read = true;
+        changed = true;
+      }
+    }
+    if (changed) this.persistCurrentSave();
+    this.emitHud();
+  }
+
+  public callContact(contactId: CommsContactId): void {
+    this.audio.unlock();
+    const contact = getContactById(contactId);
+    const missionActive = this.missions ? this.missions.getHudState(this.position, _forward).active : false;
+    const isPendingBlackjackBonus =
+      contactId === 'blackjack' && this.incomingCall && this.incomingCall.contactId === 'blackjack';
+
+    const script = isPendingBlackjackBonus && this.incomingCall
+      ? { lines: this.incomingCall.lines, canRequestContract: true }
+      : buildCallLinesForContact(contactId, {
+          hotCredits: Math.floor(this.hotCredits),
+          heatLevel: Math.floor(this.heatLevel),
+          safeHouseCompromised: this.safeHouseCompromised,
+          missionActive,
+          minedBalance: this.deskPc.getSnapshot().pcMinedBalance,
+        });
+
+    const bonusHotCr = isPendingBlackjackBonus && this.incomingCall ? this.incomingCall.bonusHotCr : 0;
+    const bonusCleanCr = isPendingBlackjackBonus && this.incomingCall ? this.incomingCall.bonusCleanCr : 0;
+    this.incomingCall = null;
+
+    if (bonusHotCr > 0) this.hotCredits += bonusHotCr;
+    if (bonusCleanCr > 0) this.save.credits += bonusCleanCr;
+    if (bonusHotCr > 0 || bonusCleanCr > 0) this.persistCurrentSave();
+
+    this.activeCall = {
+      contactId,
+      name: contact.name,
+      role: contact.role,
+      accent: contact.accent,
+      lines: script.lines,
+      lineIndex: 0,
+      lineTimer: 0,
+      bonusHotCr,
+      bonusCleanCr,
+      bonusClaimed: bonusHotCr > 0 || bonusCleanCr > 0,
+      canRequestContract: script.canRequestContract,
+    };
+    const comms = this.ensureComms();
+    comms.lastCalledAt[contactId] = formatGameClock(this.save.dayTime);
+    this.watchOpen = false;
+    this.draggingHolo = false;
+    this.audio.playChime(2);
+    this.persistCurrentSave();
+    this.emitHud();
+  }
+
+  public answerIncomingCall(): void {
+    if (!this.incomingCall) return;
+    this.callContact(this.incomingCall.contactId);
+  }
+
+  public ignoreIncomingCall(): void {
+    this.incomingCall = null;
+    this.audio.playSwitchClick(false);
+    this.emitHud();
+  }
+
+  public endActiveCall(): void {
+    this.activeCall = null;
+    this.audio.playSwitchClick(false);
+    this.emitHud();
+  }
+
+  public requestNextContractFromCall(): void {
+    this.activeCall = null;
+    const pool: MissionKind[] = ['contraband', 'boost', 'heist'];
+    const next = pool[this.save.missionsCompleted % pool.length];
+    this.startMission(next);
     this.emitHud();
   }
 
@@ -3810,6 +4037,13 @@ export class SkylineEngine {
       thirst: Math.round(this.thirst),
       bagSlots: this.bagSlots.map((s) => (s ? { ...s } : null)),
       fridgeSlots: this.fridgeSlots.map((s) => (s ? { ...s } : null)),
+      jetpackActive: this.jetpackActive,
+      jetpackFuel: Math.round(this.jetpackFuel),
+      jetpackThrusting: this.jetpackThrusting,
+      nearJetpackStall: this.nearJetpackStall,
+      commsUnread: countUnreadMessages((this.save.comms ?? createDefaultCommsSave()).messages),
+      incomingCall: this.incomingCall ? { ...this.incomingCall } : null,
+      activeCall: this.activeCall ? { ...this.activeCall } : null,
       ...this.deskPc.getSnapshot(),
     });
   }
@@ -3956,32 +4190,50 @@ export class SkylineEngine {
         const wantsSprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint;
         this.isSprinting = wantsSprint && movingAmt > 0.15;
 
+        const wantsThrust =
+          this.jetpackActive &&
+          this.jetpackFuel > 0 &&
+          (this.keys.has('Space') || this.touchJetpackThrust);
+        this.jetpackThrusting = wantsThrust;
+
         const prevX = this.position.x;
         const prevZ = this.position.z;
         const sprintBoost = this.sprintBuffSec > 0 ? 1.28 : 1.0;
         const tiredPenalty = this.hunger < 20 || this.thirst < 20 ? 0.78 : 1.0;
-        const walkSpeed = (this.isSprinting ? 18.8 : 11.2) * sprintBoost * tiredPenalty;
+        const airMult = wantsThrust || this.position.y - this.landedSurfaceY > 2.8 ? 1.48 : 1.0;
+        const walkSpeed = (this.isSprinting ? 18.8 : 11.2) * sprintBoost * tiredPenalty * airMult;
         this.position.x += _forward.x * throttleInput * walkSpeed * dt;
         this.position.z += _forward.z * throttleInput * walkSpeed * dt;
 
+        // Solid collision against retro JET-RENT kiosks
+        this.jetpacks?.resolveCollision(this.position, 0.72);
+
         let floorY = this.landedSurfaceY;
-        if (this.landedOnSafeHouse) {
+        const airborne = this.position.y > this.landedSurfaceY + 2.55 || wantsThrust || this.onFootVy > 0.2;
+        if (this.landedOnSafeHouse && !this.jetpackActive) {
           const wb = this.safeHouse.walkBounds;
           this.position.x = THREE.MathUtils.clamp(this.position.x, wb.minX, wb.maxX);
           this.position.z = THREE.MathUtils.clamp(this.position.z, wb.minZ, wb.maxZ);
-          // Solid AABB wall, railing, hangar, sofa, holotable, stairs, elevator, wardrobe & terminal collision sliding!
           this.safeHouse.resolveOnFootCollision(this.position, 0.72);
           floorY = this.safeHouse.getFloorHeight(this.position.x, this.position.z, this.position.y - 2.25);
+        } else if (this.landedOnSafeHouse && this.jetpackActive) {
+          const wb = this.safeHouse.walkBounds;
+          if (this.position.x >= wb.minX && this.position.x <= wb.maxX && this.position.z >= wb.minZ && this.position.z <= wb.maxZ) {
+            floorY = this.safeHouse.getFloorHeight(this.position.x, this.position.z, this.position.y - 2.25);
+          } else {
+            this.landedOnSafeHouse = false;
+            const surf = this.sampleGroundSurface(this.position.x, this.position.z, this.position.y - 2.25 + 1.2);
+            floorY = Math.max(0.28, surf.y);
+          }
         } else {
           this.position.x = THREE.MathUtils.clamp(this.position.x, -880, 880);
           this.position.z = THREE.MathUtils.clamp(this.position.z, -880, 880);
-          // Enforce solid ground-floor elevator shaft & lobby pier collisions while roaming near SAFE-01
           if (this.position.y < 14 && this.position.x >= 54 && this.position.x <= 118 && this.position.z >= 54 && this.position.z <= 114) {
             this.safeHouse.resolveOnFootCollision(this.position, 0.72);
           }
           const surf = this.sampleGroundSurface(this.position.x, this.position.z, this.position.y - 2.25 + 1.2);
-          // Keep player safely on rooftop ledges instead of accidentally stepping off into thin air
-          if (this.landedSurfaceY > 4 && surf.y < this.landedSurfaceY - 2.5) {
+          // Prevent walking off tall ledges unless flying with a jetpack
+          if (!this.jetpackActive && !airborne && this.landedSurfaceY > 4 && surf.y < this.landedSurfaceY - 2.5) {
             this.position.x = prevX;
             this.position.z = prevZ;
           } else {
@@ -3991,7 +4243,7 @@ export class SkylineEngine {
         }
 
         let bobY = 0;
-        if (movingAmt > 0.12) {
+        if (!airborne && movingAmt > 0.12) {
           const freq = this.isSprinting ? 11.5 : 7.0;
           this.stepPhase += dt * freq;
           const stepSin = Math.sin(this.stepPhase);
@@ -4004,10 +4256,68 @@ export class SkylineEngine {
         }
 
         const targetEyeY = floorY + 2.25 + bobY;
-        this.position.y = THREE.MathUtils.damp(this.position.y, targetEyeY, 14, dt);
-        this.pitch = 0;
+        if (wantsThrust) {
+          // Ray Gunn jetpack thrust cancels gravity & resets fallStartY!
+          this.onFootVy = Math.min(26, this.onFootVy + 52 * dt);
+          this.position.y = Math.min(MAX_ALTITUDE, this.position.y + this.onFootVy * dt);
+          this.fallStartY = this.position.y;
+          this.jetpackFuel = Math.max(0, this.jetpackFuel - 13.5 * dt);
+          this.jetpackPuffAccum += dt;
+          this.jetpackSfxAccum += dt;
+          if (this.jetpackPuffAccum >= 0.075) {
+            this.jetpackPuffAccum = 0;
+            this.jetpacks?.spawnExhaustPuff(
+              new THREE.Vector3(this.position.x, this.position.y - 1.35, this.position.z),
+              this.jetpackFuel < 20 ? 0xfbbf24 : 0x22d3ee,
+              1.05
+            );
+          }
+          if (this.jetpackSfxAccum >= 0.22) {
+            this.jetpackSfxAccum = 0;
+            this.audio.playJetpackBurst();
+          }
+          if (this.jetpackFuel <= 0) {
+            this.showBanner('fail', 'JETPACK FUEL EMPTY', 'Gravity engaged — brace for impact!');
+          }
+          this.pitch = THREE.MathUtils.damp(this.pitch, 0.04, 6, dt);
+        } else if (this.position.y > targetEyeY + 0.18 || this.onFootVy > 0.2) {
+          // Real gravity & falling when airborne without thrust
+          if (this.fallStartY < this.position.y) this.fallStartY = this.position.y;
+          this.onFootVy = Math.max(-52, this.onFootVy - 28 * dt);
+          this.position.y += this.onFootVy * dt;
+          if (this.position.y <= targetEyeY) {
+            const dropDist = Math.max(0, this.fallStartY - targetEyeY);
+            const impactVy = this.onFootVy;
+            this.position.y = targetEyeY;
+            this.onFootVy = 0;
+            this.fallStartY = targetEyeY;
+            if (dropDist > 30 || impactVy < -30) {
+              this.audio.playFallThud(true);
+              this.bumpShake = 0.65;
+              this.showBanner('fail', 'Hard Impact — Medical Recovery', 'Respawned on street · feather jetpack before touchdown');
+              this.position.set(84, 2.53, 121.6);
+              this.landedOnSafeHouse = false;
+              this.landedSurfaceY = 0.28;
+              this.jetpackActive = false;
+              this.jetpackFuel = 0;
+              this.fallStartY = 2.53;
+            } else if (dropDist > 8) {
+              this.audio.playFallThud(false);
+              this.bumpShake = 0.18;
+            }
+          }
+          this.pitch = THREE.MathUtils.damp(this.pitch, 0, 8, dt);
+        } else {
+          this.position.y = THREE.MathUtils.damp(this.position.y, targetEyeY, 14, dt);
+          this.onFootVy = 0;
+          this.fallStartY = targetEyeY;
+          this.pitch = 0;
+        }
         this.roll = 0;
-        this.velocity.set(0, 0, 0);
+        this.velocity.set(0, this.onFootVy, 0);
+
+        // Detect nearby JET-RENT kiosk
+        this.nearJetpackStall = this.jetpacks?.getNearestStall(this.position) ?? null;
       }
 
       // Slow automatic cell recharge after pausing fire
@@ -4978,6 +5288,35 @@ export class SkylineEngine {
           }
           this.save.streak += 1;
           this.save.missionsCompleted += 1;
+          if (isDirty) {
+            this.pushCommsMessage(
+              'blackjack',
+              `Clean drop on ${kind.toUpperCase()} (+${reward} HOT CR). Call me to close the job for a +50 HOT CR bonus.`,
+              'receipt',
+              50
+            );
+            this.incomingCall = {
+              contactId: 'blackjack',
+              name: 'BLACKJACK',
+              role: 'Underground Fixer',
+              reason: `${kind.toUpperCase()} wrap-up (+50 HOT CR)`,
+              lines: [
+                `Nice work on that ${kind} run. Wired ${reward} HOT CR to your encrypted ledger.`,
+                'Tacking on an extra 50 HOT CR bonus for checking in directly.',
+                'Wash it on DISP-02 at SAFE-01, or let me queue your next job right now.',
+              ],
+              bonusHotCr: 50,
+              bonusCleanCr: 0,
+              ttl: 28,
+            };
+            this.audio.playIncomingCall();
+          } else {
+            this.pushCommsMessage(
+              'dispatch',
+              `Completed ${kind.toUpperCase()} job. +${reward} clean CR credited to account.`,
+              'receipt'
+            );
+          }
           this.persistCurrentSave();
           this.audio.playMissionComplete();
           if (kind === 'taxi' && this.taxiDuty) {
@@ -5159,6 +5498,20 @@ export class SkylineEngine {
           ? this.cockpit?.getWatchWorldPos(this.watchWorldPos)
           : null;
     this.holoDeck?.update(dt, this.elapsed, watchState, liveWatchPos ?? null);
+    this.jetpacks?.update(dt, this.elapsed);
+
+    // Tick hands-free COMMS call timers
+    if (this.incomingCall) {
+      this.incomingCall.ttl -= dt;
+      if (this.incomingCall.ttl <= 0) this.incomingCall = null;
+    }
+    if (this.activeCall) {
+      this.activeCall.lineTimer += dt;
+      if (this.activeCall.lineTimer >= 3.6 && this.activeCall.lineIndex < this.activeCall.lines.length - 1) {
+        this.activeCall.lineTimer = 0;
+        this.activeCall.lineIndex += 1;
+      }
+    }
 
     const diveWindBoost = this.mode === 'playing' ? Math.max(0, -this.pitch) * 0.65 : 0;
     this.audio.update(
@@ -5227,6 +5580,8 @@ export class SkylineEngine {
     this.missions?.dispose();
     this.cockpit?.dispose();
     this.safeHouse?.dispose();
+    this.jetpacks?.dispose();
+    this.jetpacks = null;
     this.city?.dispose();
     this.textures?.dispose();
     this.composer?.dispose();
